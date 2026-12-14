@@ -13,10 +13,12 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
+use chrono::{DateTime, Utc};
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, MetricValue, NativeAppleHomeSupport, NetworkRequirement,
+    NormalizedLanClient, ResourceHealth, ResourceKind, SetupFlowDescriptor, TelemetrySample,
+    metrics,
 };
 
 use crate::contract::{
@@ -72,12 +74,22 @@ struct CachedUniFiSession {
 #[derive(Default, Clone)]
 pub struct UniFiNetworkProvider {
     sessions: Arc<RwLock<HashMap<IntegrationInstanceId, CachedUniFiSession>>>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
+    latest_lan_clients: Arc<std::sync::RwLock<Vec<NormalizedLanClient>>>,
 }
 
 impl UniFiNetworkProvider {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
+        }
     }
 
     async fn get_or_login_session(
@@ -761,6 +773,8 @@ impl IntegrationProvider for UniFiNetworkProvider {
             }),
             supported_capabilities: vec![
                 CapabilityKind::NetworkConnectivity,
+                CapabilityKind::NetworkGateway,
+                CapabilityKind::GuestWifi,
                 CapabilityKind::HealthReporting,
                 CapabilityKind::EnergyMonitoring,
                 CapabilityKind::Restartable,
@@ -773,6 +787,36 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 "network.authorize_guest".into(),
                 "network.unauthorize_guest".into(),
             ],
+            ui_schema: json!({
+                "category": "network_security",
+                "submit_label": "Connect UniFi Network",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "host", "label": "UniFi OS Console IP / Hostname", "type": "text", "required": true },
+                    { "key": "api_key", "label": "UniFi API Key", "type": "password" },
+                    { "key": "username", "label": "Local Admin Username", "type": "text" },
+                    { "key": "password", "label": "Local Admin Password", "type": "password" },
+                    { "key": "site", "label": "Site Name", "type": "text", "default": "default" },
+                    { "key": "verify_tls", "label": "Verify TLS Certificate", "type": "boolean", "default": false }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "unifi_network_form".into(),
+                title: "Connect UniFi OS Network".into(),
+                description: "Authenticate locally with your UniFi OS Console using a local admin account or UniFi API key.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["host"],
+                    "properties": {
+                        "host": { "type": "string" },
+                        "api_key": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect UniFi Network" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Gateway WAN health, ISP latency & uptime".into(),
@@ -944,6 +988,7 @@ impl IntegrationProvider for UniFiNetworkProvider {
             })
             .collect();
 
+        let mut normalized_clients: Vec<NormalizedLanClient> = Vec::new();
         let mut active_clients: Vec<Value> = clients_json
             .as_ref()
             .and_then(|v| v.get("data"))
@@ -1001,14 +1046,59 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         } else {
                             c.get("network").and_then(Value::as_str)
                         };
+                        let ip_opt = c
+                            .get("ip")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let wired = c.get("is_wired").and_then(Value::as_bool).unwrap_or(false);
+                        let signal_opt = c
+                            .get("signal")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i32::try_from(v).ok());
+                        let essid_opt = c
+                            .get("essid")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let last_seen_ts = c
+                            .get("last_seen")
+                            .and_then(Value::as_i64)
+                            .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0));
+                        let ap_or_sw = c
+                            .get("ap_mac")
+                            .or_else(|| c.get("sw_mac"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        normalized_clients.push(NormalizedLanClient {
+                            mac: mac.clone(),
+                            ip: ip_opt.clone(),
+                            hostname: Some(name.to_string()),
+                            vendor: c
+                                .get("oui")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            ssid: essid_opt.clone(),
+                            vlan_id: effective_vlan.and_then(|v| u32::try_from(v).ok()),
+                            vlan_name: effective_network.map(str::to_string),
+                            rssi_dbm: signal_opt,
+                            wired,
+                            ap_or_switch_id: ap_or_sw,
+                            last_seen: last_seen_ts.unwrap_or_else(Utc::now),
+                            source_provider: "unifi_network".into(),
+                        });
                         Some(json!({
                             "mac": mac,
                             "name": name,
-                            "ip": c.get("ip").and_then(Value::as_str).unwrap_or(""),
-                            "is_wired": c.get("is_wired").and_then(Value::as_bool).unwrap_or(false),
+                            "ip": ip_opt.unwrap_or_default(),
+                            "is_wired": wired,
                             "is_guest": c.get("is_guest").and_then(Value::as_bool).unwrap_or(false),
                             "signal": c.get("signal").and_then(Value::as_i64),
-                            "essid": c.get("essid").and_then(Value::as_str),
+                            "essid": essid_opt,
                             "network": effective_network,
                             "vlan": effective_vlan,
                             "virtual_network_override_enabled": override_enabled,
@@ -1019,6 +1109,9 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     .collect()
             })
             .unwrap_or_default();
+        if let Ok(mut guard) = self.latest_lan_clients.write() {
+            *guard = normalized_clients;
+        }
         active_clients.sort_by(|a, b| {
             let na = a
                 .get("name")
@@ -1115,6 +1208,8 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 state_map.insert("connected_clients".into(), json!(num_clients));
                 state_map.insert("uptime_seconds".into(), json!(uptime_secs));
                 if let Some(w) = poe_watts.filter(|&w| w > 0.0) {
+                    state_map.insert("power_w".into(), json!(w));
+                    state_map.insert("poe_power_w".into(), json!(w));
                     state_map.insert("power_watts".into(), json!(w));
                     state_map.insert("poe_watts".into(), json!(w));
                 }
@@ -1128,10 +1223,6 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     state_map.insert("temperature_c".into(), json!(t));
                 }
                 if dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg" {
-                    state_map.insert(
-                        "active_clients".into(),
-                        Value::Array(active_clients.clone()),
-                    );
                     state_map.insert("wlans".into(), Value::Array(wlans_public.clone()));
                     state_map.insert("networks".into(), Value::Array(networks_public.clone()));
                     state_map.insert(
@@ -1160,18 +1251,21 @@ impl IntegrationProvider for UniFiNetworkProvider {
                         if let Some(wan_ip) = wan.get("wan_ip").and_then(Value::as_str) {
                             state_map.insert("wan_ip".into(), json!(wan_ip));
                         }
+                        if let Some(rx_bps) = wan.get("rx_bytes-r").and_then(Value::as_f64) {
+                            let mbps = ((rx_bps * 8.0) / 1_000_000.0 * 100.0).round() / 100.0;
+                            state_map.insert("rx_mbps".into(), json!(mbps));
+                        }
+                        if let Some(tx_bps) = wan.get("tx_bytes-r").and_then(Value::as_f64) {
+                            let mbps = ((tx_bps * 8.0) / 1_000_000.0 * 100.0).round() / 100.0;
+                            state_map.insert("tx_mbps".into(), json!(mbps));
+                        }
                     }
                 }
 
-                let net_cap = if dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg" {
-                    Capability::new(CapabilityKind::NetworkConnectivity).with_commands([
-                        "network.get_guest_wifi",
-                        "network.set_wlan_enabled",
-                        "network.set_wlan_passphrase",
-                        "network.authorize_guest",
-                        "network.unauthorize_guest",
-                        "network.set_client_vlan_override",
-                    ])
+                let is_gateway = dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg";
+                let net_cap = if is_gateway {
+                    Capability::new(CapabilityKind::NetworkConnectivity)
+                        .with_commands(["network.set_client_vlan_override"])
                 } else {
                     Capability::new(CapabilityKind::NetworkConnectivity)
                 };
@@ -1180,6 +1274,18 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     Capability::new(CapabilityKind::HealthReporting),
                     Capability::new(CapabilityKind::Restartable).with_commands(["device.reboot"]),
                 ];
+                if is_gateway {
+                    caps.push(Capability::new(CapabilityKind::NetworkGateway));
+                    caps.push(Capability::new(CapabilityKind::GuestWifi).with_commands([
+                        "network.get_guest_wifi",
+                        "network.set_wlan_enabled",
+                        "network.set_wlan_passphrase",
+                        "network.authorize_guest",
+                        "network.unauthorize_guest",
+                    ]));
+                } else if dev_type == "uap" {
+                    caps.push(Capability::new(CapabilityKind::GuestWifi));
+                }
                 if poe_watts.is_some_and(|w| w > 0.0) {
                     caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
                 }
@@ -1189,8 +1295,35 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 metadata.insert("ip".into(), json!(ip));
                 metadata.insert("unifi_type".into(), json!(dev_type));
 
+                let ext_id = format!("unifi-dev:{mac}");
+                let now = Utc::now();
+                let emit = |metric: &str, val: f64| {
+                    self.emit_telemetry(
+                        TelemetrySample::new("unifi_network", metric, MetricValue::Number(val))
+                            .with_ts(now)
+                            .with_integration_instance_id(instance_id.as_uuid())
+                            .with_tag("external_id", ext_id.clone()),
+                    );
+                };
+                emit(metrics::CONNECTED_CLIENTS, num_clients as f64);
+                if let Some(w) = poe_watts.filter(|&w| w > 0.0) {
+                    emit(metrics::POWER_W, w);
+                    emit(metrics::POE_POWER_W, w);
+                }
+                if is_gateway {
+                    if let Some(lat) = state_map.get("wan_latency_ms").and_then(Value::as_f64) {
+                        emit(metrics::LATENCY_MS, lat);
+                    }
+                    if let Some(rx) = state_map.get("rx_mbps").and_then(Value::as_f64) {
+                        emit(metrics::WAN_DOWN_MBPS, rx);
+                    }
+                    if let Some(tx) = state_map.get("tx_mbps").and_then(Value::as_f64) {
+                        emit(metrics::WAN_UP_MBPS, tx);
+                    }
+                }
+
                 out.push(DiscoveredResource {
-                    external_id: format!("unifi-dev:{mac}"),
+                    external_id: ext_id,
                     name,
                     kind: ResourceKind::NetworkDevice,
                     manufacturer: Some("Ubiquiti".into()),
@@ -1675,6 +1808,61 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 command_name.to_string(),
             )),
         }
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
+    }
+
+    fn extract_lan_clients(&self, resources: &[DiscoveredResource]) -> Vec<NormalizedLanClient> {
+        if let Ok(guard) = self.latest_lan_clients.read()
+            && !guard.is_empty()
+        {
+            return guard.clone();
+        }
+        let mut out = Vec::new();
+        for res in resources {
+            let Some(arr) = res.state.get("active_clients").and_then(Value::as_array) else {
+                continue;
+            };
+            for c in arr {
+                let Some(mac) = c.get("mac").and_then(Value::as_str) else {
+                    continue;
+                };
+                out.push(NormalizedLanClient {
+                    mac: mac.to_string(),
+                    ip: c
+                        .get("ip")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    hostname: c.get("name").and_then(Value::as_str).map(str::to_string),
+                    vendor: None,
+                    ssid: c.get("essid").and_then(Value::as_str).map(str::to_string),
+                    vlan_id: c
+                        .get("vlan")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                    vlan_name: c.get("network").and_then(Value::as_str).map(str::to_string),
+                    rssi_dbm: c
+                        .get("signal")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                    wired: c.get("is_wired").and_then(Value::as_bool).unwrap_or(false),
+                    ap_or_switch_id: None,
+                    last_seen: c
+                        .get("last_seen")
+                        .and_then(Value::as_i64)
+                        .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0))
+                        .unwrap_or_else(Utc::now),
+                    source_provider: "unifi_network".into(),
+                });
+            }
+        }
+        out
     }
 }
 

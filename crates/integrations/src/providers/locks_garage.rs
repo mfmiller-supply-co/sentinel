@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -231,7 +231,23 @@ impl IntegrationProvider for LocksGarageProvider {
                 "type": "object",
                 "required": ["entries"],
                 "properties": {
-                    "entries": { "type": "array" }
+                    "entries": {
+                        "type": "array",
+                        "title": "Lock & Garage Door Controllers",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "name", "base_url"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "name": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["lock", "garage_door"], "default": "lock" },
+                                "backend": { "type": "string", "enum": ["http_rest", "ratgdo", "opengarage", "webhook"], "default": "http_rest" },
+                                "base_url": { "type": "string" },
+                                "api_token": { "type": "string", "format": "password" },
+                                "auto_lock_seconds": { "type": "integer", "default": 0 }
+                            }
+                        }
+                    }
                 }
             }),
             supported_capabilities: vec![
@@ -246,6 +262,28 @@ impl IntegrationProvider for LocksGarageProvider {
                 "garage.close".into(),
                 "garage.stop".into(),
             ],
+            ui_schema: json!({
+                "category": "network_security",
+                "submit_label": "Save Locks & Garage",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "entries", "label": "Lock / Garage Door Endpoints", "type": "json_array", "required": true }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "locks_garage_form".into(),
+                title: "Add Ratgdo, OpenGarage, or Lock Bridge".into(),
+                description: "Configure local smart lock or garage controller URLs with safety-gated unlock/open confirmation.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["entries"],
+                    "properties": { "entries": { "type": "array" } }
+                }),
+                ui_schema: json!({ "submit_label": "Save Locks & Garage" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Security-gated unlock & garage open with explicit confirmation".into(),

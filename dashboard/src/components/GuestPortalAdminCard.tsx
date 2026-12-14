@@ -213,7 +213,7 @@ function GuestPortalEditorForm({
 
             <Section
                 title="Access Control, QR Share & Captive Portal"
-                subtitle="Control how visitors unlock your Guest Portal and optionally integrate with UniFi External Captive Portal."
+                subtitle="Control how visitors unlock your Guest Portal and optionally integrate with an External Captive Portal."
             >
                 <div className="grid gap-5 lg:grid-cols-3">
                     <div className="space-y-4 lg:col-span-2">

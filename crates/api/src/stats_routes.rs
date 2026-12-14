@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use utoipa::ToSchema;
 
-use sentinel_core::{DomainEvent, PermissionScope, ResourceId, ResourceKind};
-use sentinel_storage::{FtsSearchHit, HouseholdStatsReport, Store};
+use sentinel_application::{AppService, TelemetrySeriesQuery};
+use sentinel_core::{ActorContext, DomainEvent, PermissionScope, ResourceId, ResourceKind};
+use sentinel_storage::{FtsSearchHit, HouseholdStatsReport, Store, TelemetryPointRow};
 
 use crate::{ApiError, ApiState, authenticate};
 
@@ -344,16 +345,48 @@ async fn get_energy_insights(
     headers: HeaderMap,
     method: Method,
 ) -> Result<Json<Value>, ApiError> {
-    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
-    let report = build_energy_insights(state.app.store())
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let report = build_energy_insights_with_app(&state.app, &actor)
         .await
         .map_err(|e| ApiError::internal(e, corr))?;
     Ok(Json(report))
 }
 
+async fn build_energy_insights_with_app(
+    app: &AppService,
+    actor: &ActorContext,
+) -> Result<Value, String> {
+    let now = Utc::now();
+    let telemetry_rows = app
+        .query_telemetry_series(
+            actor,
+            TelemetrySeriesQuery {
+                metrics: vec![
+                    "power_w".into(),
+                    "poe_power_w".into(),
+                    "energy_kwh".into(),
+                    "hvac_heat_run_min".into(),
+                    "hvac_cool_run_min".into(),
+                ],
+                from: now - Duration::days(30),
+                to: now,
+                resolution: Some("auto".into()),
+                bucket_minutes: Some(1440),
+                limit: Some(5000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_default();
+    build_energy_insights_inner(app.store(), &telemetry_rows).await
+}
+
 /// Computes whole-home live watt draw, Rack PoE + Smart Plug + HVAC estimated kWh & dollar cost,
 /// 14-day stacked series, and statistical baseline anomaly alerts.
-pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
+async fn build_energy_insights_inner(
+    store: &Store,
+    telemetry_rows: &[TelemetryPointRow],
+) -> Result<Value, String> {
     let settings = load_energy_settings(store).await;
     let now = Utc::now();
     let resources = store.list_resources().await.unwrap_or_default();
@@ -363,13 +396,18 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
     let mut hvac_active_kw = 0.0_f64;
     let mut live_devices: Vec<Value> = Vec::new();
     let mut thermostat_holds: Vec<String> = Vec::new();
+    let mut network_resource_ids: std::collections::HashSet<uuid::Uuid> =
+        std::collections::HashSet::new();
 
     for r in &resources {
+        if r.kind == ResourceKind::NetworkDevice {
+            network_resource_ids.insert(r.id.as_uuid());
+        }
         let poe = r
             .state
-            .get("poe_watts")
+            .get("poe_power_w")
+            .or_else(|| r.state.get("poe_watts"))
             .or_else(|| r.state.get("total_poe_watts"))
-            .or_else(|| r.state.get("poe_power_w"))
             .and_then(Value::as_f64)
             .filter(|w| *w > 0.0);
         if let Some(w) = poe {
@@ -384,7 +422,8 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
 
         let plug_w = r
             .state
-            .get("power_watts")
+            .get("power_w")
+            .or_else(|| r.state.get("power_watts"))
             .or_else(|| r.state.get("current_power_w"))
             .or_else(|| r.state.get("watts"))
             .and_then(Value::as_f64)
@@ -412,7 +451,11 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let cur = r.state.get("current_temp_f").and_then(Value::as_f64);
+            let cur = r
+                .state
+                .get("temp_f")
+                .or_else(|| r.state.get("current_temp_f"))
+                .and_then(Value::as_f64);
             let heat = r.state.get("target_heat_f").and_then(Value::as_f64);
             let cool = r.state.get("target_cool_f").and_then(Value::as_f64);
             let is_heating = action.contains("heat")
@@ -474,7 +517,47 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?;
 
-    // Compute per-day estimated kWh from pre-aggregated daily rollups (`avg_poe_watts` + climate activity)
+    // Index daily aggregates from `telemetry_points` primarily, falling back to `stats_daily_rollups`
+    let mut tp_poe_w_by_day: HashMap<String, (f64, usize)> = HashMap::new();
+    let mut tp_power_w_by_day: HashMap<String, (f64, usize)> = HashMap::new();
+    let mut tp_hvac_min_by_day: HashMap<String, f64> = HashMap::new();
+    for row in telemetry_rows {
+        let Some(val) = row.value_num else {
+            continue;
+        };
+        if !val.is_finite() {
+            continue;
+        }
+        let day = row.ts.format("%Y-%m-%d").to_string();
+        match row.metric.as_str() {
+            "poe_power_w" if val > 0.0 => {
+                let e = tp_poe_w_by_day.entry(day).or_insert((0.0, 0));
+                e.0 += val;
+                e.1 += 1;
+            }
+            "power_w" if val > 0.0 => {
+                if row
+                    .resource_id
+                    .is_some_and(|rid| network_resource_ids.contains(&rid))
+                {
+                    let e = tp_poe_w_by_day.entry(day).or_insert((0.0, 0));
+                    e.0 += val;
+                    e.1 += 1;
+                } else {
+                    let e = tp_power_w_by_day.entry(day).or_insert((0.0, 0));
+                    e.0 += val;
+                    e.1 += 1;
+                }
+            }
+            "hvac_heat_run_min" | "hvac_cool_run_min" if val > 0.0 => {
+                *tp_hvac_min_by_day.entry(day).or_insert(0.0) +=
+                    val * (row.sample_count.max(1) as f64);
+            }
+            _ => {}
+        }
+    }
+
+    // Compute per-day estimated kWh from `telemetry_points` first, falling back to pre-aggregated daily rollups
     let avg_hvac_kw = (settings.hvac_heat_kw + settings.hvac_cool_kw) / 2.0;
     let fallback_poe_w = if rack_poe_watts > 0.0 {
         rack_poe_watts
@@ -484,10 +567,21 @@ pub async fn build_energy_insights(store: &Store) -> Result<Value, String> {
 
     let mut daily_rows: Vec<(String, f64, f64, f64, f64)> = Vec::new();
     for pt in &stats_30d.days {
-        let poe_w = pt.avg_poe_watts.unwrap_or(fallback_poe_w);
-        let base_kwh =
-            ((poe_w + smart_plug_watts + settings.always_on_overhead_watts) * 24.0) / 1000.0;
-        let hvac_hours = if pt.climate_events > 0 {
+        let poe_w = tp_poe_w_by_day
+            .get(&pt.day)
+            .filter(|(_, n)| *n > 0)
+            .map(|(sum, n)| sum / (*n as f64))
+            .or(pt.avg_poe_watts)
+            .unwrap_or(fallback_poe_w);
+        let plug_w = tp_power_w_by_day
+            .get(&pt.day)
+            .filter(|(_, n)| *n > 0)
+            .map(|(sum, n)| sum / (*n as f64))
+            .unwrap_or(smart_plug_watts);
+        let base_kwh = ((poe_w + plug_w + settings.always_on_overhead_watts) * 24.0) / 1000.0;
+        let hvac_hours = if let Some(&mins) = tp_hvac_min_by_day.get(&pt.day) {
+            (mins / 60.0).min(24.0)
+        } else if pt.climate_events > 0 {
             // Heuristic runtime estimate from thermostat telemetry cycles (~0.25h per event, capped at 12h/day)
             ((pt.climate_events as f64) * 0.25).min(12.0)
         } else {
@@ -808,7 +902,7 @@ async fn get_climate_runtime(
     method: Method,
     Query(q): Query<ClimateRuntimeQuery>,
 ) -> Result<Json<ClimateRuntimeReport>, ApiError> {
-    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let hours = q.hours.unwrap_or(24).clamp(1, 168);
     let now = Utc::now();
     let window_start = now - Duration::hours(hours);
@@ -824,6 +918,26 @@ async fn get_climate_runtime(
         .filter(|r| r.kind == ResourceKind::Thermostat)
         .collect();
 
+    let telemetry_rows = state
+        .app
+        .query_telemetry_series(
+            &actor,
+            TelemetrySeriesQuery {
+                metrics: vec![
+                    "temp_f".into(),
+                    "hvac_heat_run_min".into(),
+                    "hvac_cool_run_min".into(),
+                ],
+                from: window_start,
+                to: now,
+                resolution: Some("auto".into()),
+                limit: Some(5000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_default();
+
     let events = state
         .app
         .store()
@@ -835,6 +949,50 @@ async fn get_climate_runtime(
     for ev in &events {
         if let Some(rid) = ev.resource_id {
             by_resource.entry(rid).or_default().push(ev);
+        }
+    }
+
+    let mut tp_temps: HashMap<uuid::Uuid, (Option<f64>, Option<f64>)> = HashMap::new();
+    let mut tp_run_mins: HashMap<uuid::Uuid, (f64, f64)> = HashMap::new();
+    for row in &telemetry_rows {
+        let Some(rid) = row.resource_id else {
+            continue;
+        };
+        match row.metric.as_str() {
+            "temp_f" => {
+                let lo = row.min_num.or(row.value_num);
+                let hi = row.max_num.or(row.value_num);
+                let entry = tp_temps.entry(rid).or_insert((None, None));
+                if let Some(v) = lo
+                    && v.is_finite()
+                {
+                    entry.0 = Some(entry.0.map_or(v, |cur| cur.min(v)));
+                }
+                if let Some(v) = hi
+                    && v.is_finite()
+                {
+                    entry.1 = Some(entry.1.map_or(v, |cur| cur.max(v)));
+                }
+            }
+            "hvac_heat_run_min" => {
+                if let Some(v) = row.value_num
+                    && v.is_finite()
+                    && v > 0.0
+                {
+                    tp_run_mins.entry(rid).or_insert((0.0, 0.0)).0 +=
+                        v * (row.sample_count.max(1) as f64);
+                }
+            }
+            "hvac_cool_run_min" => {
+                if let Some(v) = row.value_num
+                    && v.is_finite()
+                    && v > 0.0
+                {
+                    tp_run_mins.entry(rid).or_insert((0.0, 0.0)).1 +=
+                        v * (row.sample_count.max(1) as f64);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -854,9 +1012,13 @@ async fn get_climate_runtime(
             .and_then(Value::as_str)
             .unwrap_or("off")
             .to_string();
-        let live_temp = t.state.get("current_temp_f").and_then(Value::as_f64);
+        let live_temp = t
+            .state
+            .get("temp_f")
+            .or_else(|| t.state.get("current_temp_f"))
+            .and_then(Value::as_f64);
         let evs = by_resource.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
-        let tl = build_thermostat_runtime_timeline(
+        let mut tl = build_thermostat_runtime_timeline(
             t.id.to_string(),
             t.name,
             live_hvac,
@@ -865,6 +1027,26 @@ async fn get_climate_runtime(
             evs,
             (window_start, now),
         );
+        if let Some((tp_min, tp_max)) = tp_temps.get(&t.id.as_uuid()) {
+            if let Some(lo) = tp_min {
+                let r = (*lo * 10.0).round() / 10.0;
+                tl.min_temp_f = Some(tl.min_temp_f.map_or(r, |cur| cur.min(r)));
+            }
+            if let Some(hi) = tp_max {
+                let r = (*hi * 10.0).round() / 10.0;
+                tl.max_temp_f = Some(tl.max_temp_f.map_or(r, |cur| cur.max(r)));
+            }
+        }
+        if evs.is_empty()
+            && let Some((heat_m, cool_m)) = tp_run_mins.get(&t.id.as_uuid())
+        {
+            if *heat_m > 0.0 {
+                tl.heating_minutes = (*heat_m * 10.0).round() / 10.0;
+            }
+            if *cool_m > 0.0 {
+                tl.cooling_minutes = (*cool_m * 10.0).round() / 10.0;
+            }
+        }
         total_heating_minutes += tl.heating_minutes;
         total_cooling_minutes += tl.cooling_minutes;
         timelines.push(tl);
@@ -921,13 +1103,22 @@ fn downsample_evenly<T: Clone>(items: &[T], max_points: usize) -> Vec<T> {
     out
 }
 
+fn hvac_state_at_ts(segments: &[HvacRuntimeSegment], ts: DateTime<Utc>) -> String {
+    for seg in segments {
+        if ts >= seg.start && ts <= seg.end {
+            return seg.state.clone();
+        }
+    }
+    "idle".to_string()
+}
+
 async fn get_telemetry_series(
     State(state): State<ApiState>,
     headers: HeaderMap,
     method: Method,
     Query(q): Query<ClimateRuntimeQuery>,
 ) -> Result<Json<TelemetrySeriesReport>, ApiError> {
-    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let hours = q.hours.unwrap_or(24).clamp(1, 168);
     let now = Utc::now();
     let window_start = now - Duration::hours(hours);
@@ -943,6 +1134,36 @@ async fn get_telemetry_series(
         .filter(|r| r.kind == ResourceKind::Thermostat)
         .cloned()
         .collect();
+    let network_resource_ids: std::collections::HashSet<uuid::Uuid> = resources
+        .iter()
+        .filter(|r| r.kind == ResourceKind::NetworkDevice)
+        .map(|r| r.id.as_uuid())
+        .collect();
+
+    // Primary read from `telemetry_points` via `AppService::query_telemetry_series`
+    let telemetry_rows = state
+        .app
+        .query_telemetry_series(
+            &actor,
+            TelemetrySeriesQuery {
+                metrics: vec![
+                    "temp_f".into(),
+                    "target_temp_f".into(),
+                    "humidity_pct".into(),
+                    "latency_ms".into(),
+                    "connected_clients".into(),
+                    "power_w".into(),
+                    "poe_power_w".into(),
+                ],
+                from: window_start,
+                to: now,
+                resolution: Some("auto".into()),
+                limit: Some(5000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_default();
 
     let climate_events = state
         .app
@@ -955,6 +1176,47 @@ async fn get_telemetry_series(
     for ev in &climate_events {
         if let Some(rid) = ev.resource_id {
             by_resource.entry(rid).or_default().push(ev);
+        }
+    }
+
+    // Group thermostat telemetry_points by (resource_id, timestamp_sec)
+    #[derive(Default)]
+    struct ThermoTpBucket {
+        ts: Option<DateTime<Utc>>,
+        temp_f: Option<f64>,
+        target_f: Option<f64>,
+        humidity_pct: Option<f64>,
+    }
+    let mut thermo_tp_by_res: HashMap<uuid::Uuid, std::collections::BTreeMap<i64, ThermoTpBucket>> =
+        HashMap::new();
+    for row in &telemetry_rows {
+        let Some(rid) = row.resource_id else {
+            continue;
+        };
+        let Some(val) = row.value_num else {
+            continue;
+        };
+        if !val.is_finite() {
+            continue;
+        }
+        if !matches!(
+            row.metric.as_str(),
+            "temp_f" | "target_temp_f" | "humidity_pct"
+        ) {
+            continue;
+        }
+        let bucket_sec = row.ts.timestamp();
+        let entry = thermo_tp_by_res
+            .entry(rid)
+            .or_default()
+            .entry(bucket_sec)
+            .or_default();
+        entry.ts.get_or_insert(row.ts);
+        match row.metric.as_str() {
+            "temp_f" => entry.temp_f = Some(val),
+            "target_temp_f" => entry.target_f = Some(val),
+            "humidity_pct" => entry.humidity_pct = Some(val),
+            _ => {}
         }
     }
 
@@ -972,9 +1234,17 @@ async fn get_telemetry_series(
             .and_then(Value::as_str)
             .unwrap_or("off")
             .to_string();
-        let live_temp = t.state.get("current_temp_f").and_then(Value::as_f64);
+        let live_temp = t
+            .state
+            .get("temp_f")
+            .or_else(|| t.state.get("current_temp_f"))
+            .and_then(Value::as_f64);
         let live_target = t.state.get("target_temp_f").and_then(Value::as_f64);
-        let live_hum = t.state.get("humidity_pct").and_then(Value::as_f64);
+        let live_hum = t
+            .state
+            .get("humidity_pct")
+            .or_else(|| t.state.get("humidity"))
+            .and_then(Value::as_f64);
 
         let evs = by_resource.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
 
@@ -987,14 +1257,24 @@ async fn get_telemetry_series(
             evs,
             (window_start, now),
         );
-        for seg in tl.segments {
+        for seg in &tl.segments {
             if seg.state == "heating" || seg.state == "cooling" {
-                active_bands.push(seg);
+                active_bands.push(seg.clone());
             }
         }
 
-        let mut pts: Vec<ClimateSeriesPoint> = Vec::with_capacity(evs.len() + 1);
+        let mut pts: Vec<ClimateSeriesPoint> = Vec::new();
+        let tp_points = thermo_tp_by_res.get(&t.id.as_uuid());
+        let earliest_tp_ts =
+            tp_points.and_then(|m| m.values().find(|b| b.temp_f.is_some()).and_then(|b| b.ts));
+
+        // Fallback to `climate.updated` domain_events for pre-migration historical gaps
         for ev in evs {
+            if let Some(cutoff) = earliest_tp_ts
+                && ev.timestamp >= cutoff
+            {
+                continue;
+            }
             if let Some(tf) = extract_event_temp_f(&ev.payload) {
                 pts.push(ClimateSeriesPoint {
                     timestamp: ev.timestamp,
@@ -1008,6 +1288,29 @@ async fn get_telemetry_series(
                 });
             }
         }
+
+        if let Some(tp_map) = tp_points {
+            let mut last_target = pts.last().and_then(|p| p.target_f).or(live_target);
+            let mut last_hum = pts.last().and_then(|p| p.humidity_pct).or(live_hum);
+            for bucket in tp_map.values() {
+                if let Some(tg) = bucket.target_f {
+                    last_target = Some(tg);
+                }
+                if let Some(hm) = bucket.humidity_pct {
+                    last_hum = Some(hm);
+                }
+                if let (Some(ts), Some(tf)) = (bucket.ts, bucket.temp_f) {
+                    pts.push(ClimateSeriesPoint {
+                        timestamp: ts,
+                        temp_f: (tf * 10.0).round() / 10.0,
+                        target_f: last_target.map(|v| (v * 10.0).round() / 10.0),
+                        humidity_pct: last_hum.map(f64::round),
+                        hvac_state: hvac_state_at_ts(&tl.segments, ts),
+                    });
+                }
+            }
+        }
+
         if let Some(tf) = live_temp {
             pts.push(ClimateSeriesPoint {
                 timestamp: now,
@@ -1025,7 +1328,8 @@ async fn get_telemetry_series(
         });
     }
 
-    // WAN & ISP health history from `network.wan_probe`
+    // WAN & ISP health history: read primarily from `telemetry_points` (`latency_ms`,
+    // `connected_clients`, `poe_power_w`, `power_w`), with `network.wan_probe` domain_events fallback
     let wan_events = state
         .app
         .store()
@@ -1033,7 +1337,59 @@ async fn get_telemetry_series(
         .await
         .map_err(|e| ApiError::internal(corr, e.to_string()))?;
 
-    let mut raw_wan: Vec<WanProbePoint> = Vec::with_capacity(wan_events.len());
+    #[derive(Default)]
+    struct WanTpBucket {
+        ts: Option<DateTime<Utc>>,
+        latency_ms: Option<f64>,
+        clients: Option<i64>,
+        poe_watts: Option<f64>,
+    }
+    let mut wan_tp_map: std::collections::BTreeMap<i64, WanTpBucket> =
+        std::collections::BTreeMap::new();
+    for row in &telemetry_rows {
+        let Some(val) = row.value_num else {
+            continue;
+        };
+        if !val.is_finite() {
+            continue;
+        }
+        let bucket_sec = (row.ts.timestamp() / 30) * 30;
+        match row.metric.as_str() {
+            "latency_ms" => {
+                let entry = wan_tp_map.entry(bucket_sec).or_default();
+                entry.ts.get_or_insert(row.ts);
+                entry.latency_ms = Some(val);
+            }
+            "connected_clients" => {
+                let entry = wan_tp_map.entry(bucket_sec).or_default();
+                entry.ts.get_or_insert(row.ts);
+                entry.clients = Some(val.round() as i64);
+            }
+            "poe_power_w" => {
+                let entry = wan_tp_map.entry(bucket_sec).or_default();
+                entry.ts.get_or_insert(row.ts);
+                entry.poe_watts = Some(val);
+            }
+            "power_w"
+                if row
+                    .resource_id
+                    .is_some_and(|rid| network_resource_ids.contains(&rid)) =>
+            {
+                let entry = wan_tp_map.entry(bucket_sec).or_default();
+                entry.ts.get_or_insert(row.ts);
+                entry.poe_watts.get_or_insert(val);
+            }
+            _ => {}
+        }
+    }
+
+    let tp_wan_points: Vec<_> = wan_tp_map
+        .into_values()
+        .filter(|b| b.latency_ms.is_some() && b.ts.is_some())
+        .collect();
+    let earliest_tp_wan = tp_wan_points.first().and_then(|b| b.ts);
+
+    let mut raw_wan: Vec<WanProbePoint> = Vec::new();
     let mut up_count = 0usize;
     let mut lat_sum = 0.0f64;
     let mut lat_n = 0usize;
@@ -1042,7 +1398,13 @@ async fn get_telemetry_series(
     let mut dns_sum = 0.0f64;
     let mut dns_n = 0usize;
 
+    // Fallback to `network.wan_probe` domain_events for pre-migration historical gaps (or when telemetry_points has no latency rows)
     for ev in &wan_events {
+        if let Some(cutoff) = earliest_tp_wan
+            && ev.timestamp >= cutoff
+        {
+            continue;
+        }
         let p = &ev.payload;
         let status = p
             .get("status")
@@ -1078,6 +1440,60 @@ async fn get_telemetry_series(
                 .unwrap_or(0.0),
             clients: p.get("clients").and_then(Value::as_i64).unwrap_or(0),
             poe_watts: p.get("poe_watts").and_then(Value::as_f64).unwrap_or(0.0),
+        });
+    }
+
+    for bucket in tp_wan_points {
+        let Some(ts) = bucket.ts else {
+            continue;
+        };
+        let lat_opt = bucket.latency_ms;
+        let clients_opt = bucket.clients;
+        let poe_opt = bucket.poe_watts;
+        // Enrich with nearest matching `network.wan_probe` event within ±30s if available
+        let near_ev = wan_events
+            .iter()
+            .find(|ev| (ev.timestamp - ts).num_seconds().abs() <= 30);
+        let status = near_ev
+            .and_then(|ev| ev.payload.get("status").and_then(Value::as_str))
+            .unwrap_or("up")
+            .to_string();
+        if status != "down" {
+            up_count += 1;
+        }
+        if let Some(l) = lat_opt {
+            lat_sum += l;
+            lat_n += 1;
+            lat_min = Some(lat_min.map_or(l, |m| m.min(l)));
+            lat_max = Some(lat_max.map_or(l, |m| m.max(l)));
+        }
+        let dns = near_ev.and_then(|ev| ev.payload.get("dns_ms").and_then(Value::as_f64));
+        if let Some(d) = dns {
+            dns_sum += d;
+            dns_n += 1;
+        }
+        raw_wan.push(WanProbePoint {
+            timestamp: ts,
+            status,
+            cloudflare_ms: near_ev
+                .and_then(|ev| ev.payload.get("cloudflare_ms").and_then(Value::as_f64)),
+            google_ms: near_ev.and_then(|ev| ev.payload.get("google_ms").and_then(Value::as_f64)),
+            avg_latency_ms: lat_opt.map(|v| (v * 10.0).round() / 10.0),
+            dns_ms: dns,
+            jitter_ms: near_ev.and_then(|ev| ev.payload.get("jitter_ms").and_then(Value::as_f64)),
+            packet_loss_pct: near_ev
+                .and_then(|ev| ev.payload.get("packet_loss_pct").and_then(Value::as_f64))
+                .unwrap_or(0.0),
+            clients: clients_opt
+                .or_else(|| {
+                    near_ev.and_then(|ev| ev.payload.get("clients").and_then(Value::as_i64))
+                })
+                .unwrap_or(0),
+            poe_watts: poe_opt
+                .or_else(|| {
+                    near_ev.and_then(|ev| ev.payload.get("poe_watts").and_then(Value::as_f64))
+                })
+                .unwrap_or(0.0),
         });
     }
 
@@ -1200,9 +1616,9 @@ fn estimate_resource_live_watts(
 ) -> Option<(f64, &'static str)> {
     if let Some(w) = r
         .state
-        .get("poe_watts")
+        .get("poe_power_w")
+        .or_else(|| r.state.get("poe_watts"))
         .or_else(|| r.state.get("total_poe_watts"))
-        .or_else(|| r.state.get("poe_power_w"))
         .and_then(Value::as_f64)
         .filter(|w| *w > 0.0)
     {
@@ -1210,7 +1626,8 @@ fn estimate_resource_live_watts(
     }
     if let Some(w) = r
         .state
-        .get("power_watts")
+        .get("power_w")
+        .or_else(|| r.state.get("power_watts"))
         .or_else(|| r.state.get("current_power_w"))
         .or_else(|| r.state.get("watts"))
         .and_then(Value::as_f64)

@@ -841,7 +841,7 @@ export function HomeWrappedModal({
                             <MiniMetricTile
                                 label="Network Events"
                                 value={fmtCompact(r.network.network_events)}
-                                sub="UniFi telemetry"
+                                sub="Network telemetry"
                                 icon={Wifi}
                                 accent="var(--status-ok)"
                             />

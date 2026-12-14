@@ -26,23 +26,23 @@ import {
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { Badge, Button, HapticTapButton, Section } from "./ui";
+import { hasCap } from "./LightControls";
 
 const DEFAULT_SITTER_PROFILE: BabysitterProfile = {
     child_name: "",
     bedtime_hhmm: "19:00",
     monitor_notes:
         "Dedicated baby monitor is on the kitchen counter — no nursery cameras are exposed in this portal.",
-    bedtime_routine:
-        "Dim lights, start Hatch Rest sound machine, and check the room temperature sensor below.",
+    bedtime_routine: "Dim lights, start the sound machine, and check the room temperature sensor below.",
     allergies_notes: "",
     house_address: "",
     emergency_contacts: [],
     allowed_devices: [],
 };
 
-function isHatchResource(r: Resource): boolean {
-    const provider = String(r.metadata?.provider ?? "").toLowerCase();
-    return provider.includes("hatch") || r.name.toLowerCase().includes("hatch");
+function isSoundMachineResource(r: Resource): boolean {
+    const st = (r.state ?? {}) as Record<string, unknown>;
+    return hasCap(r, "sound_machine") || st.appliance_type === "sound_machine";
 }
 
 function isTempSensorResource(r: Resource): boolean {
@@ -53,7 +53,7 @@ function isTempSensorResource(r: Resource): boolean {
 
 /**
  * Babysitter / Sitter Mode Wizard & Pass Launcher:
- * Tailored specifically for Hatch Rest + Room Temp Sensor + Approved Lights + Bedtime & Emergency Card
+ * Tailored specifically for Sound Machine + Room Temp Sensor + Approved Lights + Bedtime & Emergency Card
  * (zero nursery cameras exposed!).
  */
 export function BabysitterModePanel({
@@ -111,7 +111,7 @@ export function BabysitterModePanel({
         () =>
             resources.filter(
                 (r) =>
-                    isHatchResource(r) ||
+                    isSoundMachineResource(r) ||
                     isTempSensorResource(r) ||
                     r.kind === "light" ||
                     r.kind === "light_group" ||
@@ -186,7 +186,7 @@ export function BabysitterModePanel({
                     allowed_devices: prev.allowed_devices.filter((d) => d.resource_id !== res.id),
                 };
             }
-            const hatch = isHatchResource(res);
+            const hatch = isSoundMachineResource(res);
             const sensor = isTempSensorResource(res);
             const nextDev: GuestAllowedDevice = {
                 resource_id: res.id,
@@ -223,7 +223,7 @@ export function BabysitterModePanel({
         if (!passShareUrl || !displayedPass) return;
         const result = await shareNativeOrCopy({
             title: `Sentinel Babysitter Pass · ${displayedPass.label}`,
-            text: `Tap to open our babysitter control panel (Hatch, room temp, lights & bedtime notes):`,
+            text: `Tap to open our babysitter control panel (sound machine, room temp, lights & bedtime notes):`,
             url: passShareUrl,
         });
         if (result === "copied") toast.ok("Copied Babysitter Pass link!");
@@ -231,8 +231,8 @@ export function BabysitterModePanel({
 
     return (
         <Section
-            title="Babysitter Mode (Hatch · Temp Sensor · Approved Lights)"
-            subtitle="Create a time-boxed QR or shareable link with Hatch sleep machine controls, read-only room temperature, approved lights, bedtime routine & 1-tap emergency numbers — zero cameras exposed."
+            title="Babysitter Mode (Sound Machine · Temp Sensor · Approved Lights)"
+            subtitle="Create a time-boxed QR or shareable link with sleep machine controls, read-only room temperature, approved lights, bedtime routine & 1-tap emergency numbers — zero cameras exposed."
             actions={
                 <Badge tone={activeSitterPasses.length > 0 ? "ok" : "neutral"}>
                     <Baby className="h-3 w-3" />
@@ -268,7 +268,7 @@ export function BabysitterModePanel({
                     </div>
 
                     <label className="block space-y-1 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                        <span>Bedtime Routine &amp; Hatch Instructions</span>
+                        <span>Bedtime Routine &amp; Sleep Instructions</span>
                         <textarea
                             rows={2}
                             value={profile.bedtime_routine}
@@ -362,11 +362,12 @@ export function BabysitterModePanel({
                         </div>
                     </div>
 
-                    {/* Scoped Sitter Devices (Hatch, Room Temp Sensor, Approved Lights — Zero Cameras) */}
+                    {/* Scoped Sitter Devices (Sound Machine, Room Temp Sensor, Approved Lights — Zero Cameras) */}
                     <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3">
                         <div className="flex items-center justify-between gap-2">
                             <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                                Allowed Devices (Leave empty to auto-include Hatch &amp; Nursery Sensor)
+                                Allowed Devices (Leave empty to auto-include Sound Machine &amp; Nursery
+                                Sensor)
                             </span>
                             <span className="text-[11px] text-[var(--text-muted)]">
                                 {profile.allowed_devices.length} selected
@@ -377,7 +378,7 @@ export function BabysitterModePanel({
                                 const selected = profile.allowed_devices.some(
                                     (d) => d.resource_id === res.id,
                                 );
-                                const hatch = isHatchResource(res);
+                                const hatch = isSoundMachineResource(res);
                                 const sensor = isTempSensorResource(res);
                                 return (
                                     <button

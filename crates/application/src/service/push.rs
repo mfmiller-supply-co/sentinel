@@ -151,7 +151,8 @@ impl AppService {
         {
             return Ok(thumb);
         }
-        self.fetch_resource_snapshot(&sys_actor, resource_id).await
+        self.fetch_resource_snapshot(&sys_actor, resource_id, Some("main"))
+            .await
     }
 
     pub async fn dispatch_push_for_event(&self, event: &DomainEvent) {

@@ -29,7 +29,9 @@ pub use pool::{Database, DatabaseConfig, DatabaseDiagnostics, StorageError, Stor
 pub use repositories::{
     AdminUserRecord, AuditRecord, HomeKitBridgeRecord, HomeKitPairingRecord,
     HomeKitPublishedAccessory, LinkedDeviceRecord, PushSubscriptionRecord, SessionRecord, Store,
-    UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord, UserPasskeyRecord,
+    TelemetryPointRow, TelemetrySeriesQuery, UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord,
+    UserPasskeyRecord, downsample_and_prune_telemetry_sync, insert_telemetry_batch_sync,
+    query_telemetry_series_sync,
 };
 pub use stats_repo::{
     ClimateStats, DailyStatPoint, DayHighlight, HourlyRhythmPoint, HouseholdStatsReport,

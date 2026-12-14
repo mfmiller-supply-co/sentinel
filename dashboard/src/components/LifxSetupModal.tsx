@@ -31,11 +31,12 @@ import {
     api,
     sentinelQueries,
     type DiscoveredLifxBulb,
+    type IntegrationDescriptor,
     type ParsedMatterQr,
     type Resource,
 } from "../api/client";
 import {
-    extractUniFiClientWifiMap,
+    buildLanClientWifiMap,
     extractUniFiNetworks,
     resolveBulbWifiInfo,
     type UniFiClientWifiMap,
@@ -65,10 +66,14 @@ function hsbkToCss(hueDeg: number, satPct: number, kelvin: number, on: boolean):
     return "#cfe8ff";
 }
 
-function getLifxSerial(r: Resource): string {
+function getLightSerial(r: Resource): string {
     const meta = (r.metadata ?? {}) as Record<string, unknown>;
-    if (typeof meta.lifx_serial === "string" && meta.lifx_serial.trim()) {
-        return meta.lifx_serial.trim().toLowerCase();
+    if (typeof meta.serial === "string" && meta.serial.trim()) {
+        return meta.serial.trim().toLowerCase();
+    }
+    const st = typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
+    if (typeof st.serial === "string" && st.serial.trim()) {
+        return st.serial.trim().toLowerCase();
     }
     if (r.external_id.startsWith("light:")) {
         return r.external_id.slice("light:".length).trim().toLowerCase();
@@ -76,13 +81,13 @@ function getLifxSerial(r: Resource): string {
     return "";
 }
 
-function getLifxIp(r: Resource): string {
-    const meta = (r.metadata ?? {}) as Record<string, unknown>;
-    if (typeof meta.lifx_ip === "string" && meta.lifx_ip.trim()) {
-        return meta.lifx_ip.trim();
-    }
+function getLightIp(r: Resource): string {
     const st = typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
-    return typeof st.ip === "string" ? st.ip.trim() : "";
+    if (typeof st.ip === "string" && st.ip.trim()) {
+        return st.ip.trim();
+    }
+    const meta = (r.metadata ?? {}) as Record<string, unknown>;
+    return typeof meta.ip === "string" ? meta.ip.trim() : "";
 }
 
 interface UniFiSsidOption {
@@ -544,8 +549,8 @@ function LifxWifiTransferPanel({
         if (!targetBulb) return null;
         return resolveBulbWifiInfo(
             {
-                serial: getLifxSerial(targetBulb),
-                ip: getLifxIp(targetBulb),
+                serial: getLightSerial(targetBulb),
+                ip: getLightIp(targetBulb),
                 metadata: (targetBulb.metadata ?? {}) as Record<string, unknown>,
                 state:
                     typeof targetBulb.state === "object" && targetBulb.state !== null
@@ -571,20 +576,27 @@ function LifxWifiTransferPanel({
             networkName: selectedNet.name,
             vlan: selectedNet.vlan,
             isIot: selectedNet.isIot,
-            ip: getLifxIp(targetBulb),
+            ip: getLightIp(targetBulb),
         });
         // Also optimistically patch TanStack Query cache so the Lights tile updates right away
         const patchResourcesCache = (netName: string, vlan: number | null, nextIp?: string) => {
             qc.setQueryData<Resource[]>(["resources"], (old) =>
                 old?.map((r) => {
                     if (r.id !== targetBulb.id) return r;
+                    const prevState =
+                        typeof r.state === "object" && r.state !== null
+                            ? (r.state as Record<string, unknown>)
+                            : {};
                     return {
                         ...r,
+                        state: {
+                            ...prevState,
+                            ...(nextIp ? { ip: nextIp } : {}),
+                        },
                         metadata: {
                             ...(r.metadata ?? {}),
                             wifi_network: netName,
                             wifi_vlan: vlan,
-                            ...(nextIp ? { lifx_ip: nextIp } : {}),
                         },
                     };
                 }),
@@ -598,12 +610,12 @@ function LifxWifiTransferPanel({
         try {
             const res = await api.moveLifxBulbVlan({
                 resource_id: targetBulb.id,
-                serial: getLifxSerial(targetBulb) || null,
+                serial: getLightSerial(targetBulb) || null,
                 network_id: selectedNet.id,
                 network_name: selectedNet.name,
                 clear: selectedNet.isDefault,
             });
-            const resolvedIp = res.bulb_ip ?? getLifxIp(targetBulb);
+            const resolvedIp = res.bulb_ip ?? getLightIp(targetBulb);
             setOptimisticVlan({
                 bulbId: targetBulb.id,
                 networkId: res.network_id || selectedNet.id,
@@ -625,7 +637,7 @@ function LifxWifiTransferPanel({
                 res.bulb_ip
                     ? `Moved "${targetBulb.name}" to ${res.network_name} (${res.bulb_ip})!`
                     : res.reconnected
-                      ? `Moved "${targetBulb.name}" to ${res.network_name} via UniFi!`
+                      ? `Moved "${targetBulb.name}" to ${res.network_name}!`
                       : `Assigned "${targetBulb.name}" to ${res.network_name} — applies when powered on`,
             );
             onMigrated();
@@ -639,7 +651,7 @@ function LifxWifiTransferPanel({
         } catch (err) {
             setOptimisticVlan(prevOptimistic);
             void qc.invalidateQueries({ queryKey: ["resources"] });
-            toast.err(err instanceof Error ? err.message : "Failed to move bulb VLAN on UniFi");
+            toast.err(err instanceof Error ? err.message : "Failed to move light VLAN");
         } finally {
             setMovingVlan(false);
         }
@@ -688,8 +700,8 @@ function LifxWifiTransferPanel({
         try {
             const res = await api.provisionLifxWifi({
                 resource_id: targetBulb?.id ?? null,
-                serial: targetBulb ? getLifxSerial(targetBulb) || null : null,
-                bulb_ip: targetBulb ? getLifxIp(targetBulb) || null : "172.16.0.1",
+                serial: targetBulb ? getLightSerial(targetBulb) || null : null,
+                bulb_ip: targetBulb ? getLightIp(targetBulb) || null : "172.16.0.1",
                 ssid: cleanSsid,
                 password: password || null,
                 security: password ? 5 : 0,
@@ -761,10 +773,10 @@ function LifxWifiTransferPanel({
                     <div className="flex flex-wrap gap-1.5">
                         {allLifxResources.map((b) => {
                             const active = targetBulb?.id === b.id;
-                            const ip = getLifxIp(b);
+                            const ip = getLightIp(b);
                             const wifi = resolveBulbWifiInfo(
                                 {
-                                    serial: getLifxSerial(b),
+                                    serial: getLightSerial(b),
                                     ip,
                                     metadata: (b.metadata ?? {}) as Record<string, unknown>,
                                     state:
@@ -853,9 +865,9 @@ function LifxWifiTransferPanel({
                         )}
                     </div>
                     <div className="flex items-center gap-1.5">
-                        {(activeOptimisticVlan?.ip || getLifxIp(targetBulb)) && (
+                        {(activeOptimisticVlan?.ip || getLightIp(targetBulb)) && (
                             <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {activeOptimisticVlan?.ip || getLifxIp(targetBulb)}
+                                {activeOptimisticVlan?.ip || getLightIp(targetBulb)}
                             </span>
                         )}
                         {(activeOptimisticVlan?.isIot ?? targetBulbWifi?.isIot) && (
@@ -1211,21 +1223,49 @@ export function LifxSetupModal({
     const qc = useQueryClient();
     const isEditMode = Boolean(initialBulb);
     const { data: allResources = [] } = useQuery(sentinelQueries.resources());
+    const { data: lanClientsResp } = useQuery({
+        queryKey: ["network-clients"],
+        queryFn: api.listLanClients,
+        staleTime: 30_000,
+    });
+    const { data: integrations = [] } = useQuery({
+        queryKey: ["integrations"],
+        queryFn: api.listIntegrations,
+        staleTime: 60_000,
+    });
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+        staleTime: 60_000,
+    });
+
+    const wifiCapableInstances = useMemo(() => {
+        const wifiKeys = new Set(
+            descriptors
+                .filter((d: IntegrationDescriptor) =>
+                    d.setup_flows?.some(
+                        (fl) => fl.flow_type === "wifi_migrate" || fl.flow_type === "qr_code",
+                    ),
+                )
+                .map((d) => d.provider_key),
+        );
+        return new Set(integrations.filter((i) => wifiKeys.has(i.provider_key)).map((i) => i.id));
+    }, [descriptors, integrations]);
 
     const existingLifxResources = useMemo(
         () =>
             allResources.filter((r) => {
                 if ((r.kind as string) !== "light") return false;
-                const m = (r.manufacturer ?? "").toLowerCase();
-                return m === "lifx" || getLifxSerial(r).length > 0;
+                if (wifiCapableInstances.has(r.integration_instance_id)) return true;
+                return getLightIp(r).length > 0 && getLightSerial(r).length > 0;
             }),
-        [allResources],
+        [allResources, wifiCapableInstances],
     );
 
     const addedSerials = useMemo(() => {
         const set = new Set<string>();
         for (const r of existingLifxResources) {
-            const s = getLifxSerial(r);
+            const s = getLightSerial(r);
             if (s) set.add(s);
         }
         return set;
@@ -1233,7 +1273,10 @@ export function LifxSetupModal({
 
     const unifiSsids = useMemo(() => extractUniFiSsids(allResources), [allResources]);
     const unifiNetworks = useMemo(() => extractUniFiNetworks(allResources), [allResources]);
-    const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
+    const wifiMap = useMemo(
+        () => buildLanClientWifiMap(lanClientsResp?.clients ?? [], allResources),
+        [allResources, lanClientsResp],
+    );
 
     type ModalTab = "qr" | "discover" | "wifi";
     const resolvedInitialTab: ModalTab =
@@ -1265,13 +1308,12 @@ export function LifxSetupModal({
         typeof initialBulb?.state === "object" && initialBulb.state !== null
             ? (initialBulb.state as Record<string, unknown>)
             : {};
-    const initialSerial = initialBulb ? getLifxSerial(initialBulb) : "";
-    const initialIp = initialBulb ? getLifxIp(initialBulb) : "";
+    const initialSerial = initialBulb ? getLightSerial(initialBulb) : "";
+    const initialIp = initialBulb ? getLightIp(initialBulb) : "";
     const initialRoom =
         initialMeta.sentinel_room_cleared === true
             ? ""
-            : (typeof initialMeta.lifx_room === "string" && initialMeta.lifx_room.trim()) ||
-              (typeof initialState.room_name === "string" && initialState.room_name.trim()) ||
+            : (typeof initialState.room_name === "string" && initialState.room_name.trim()) ||
               (typeof initialMeta.room_name === "string" && initialMeta.room_name.trim()) ||
               currentRoom.trim() ||
               "";
@@ -1420,7 +1462,7 @@ export function LifxSetupModal({
                                       existing.attachScannedQr || (idx === 0 && Boolean(scannedQrRaw)),
                               }
                             : {
-                                  name: b.label || `LIFX ${b.serial.slice(-4).toUpperCase()}`,
+                                  name: b.label || `Bulb ${b.serial.slice(-4).toUpperCase()}`,
                                   room: b.group_label && b.group_label !== "Unassigned" ? b.group_label : "",
                                   attachScannedQr: idx === 0 && Boolean(scannedQrRaw),
                                   saving: false,
@@ -1432,11 +1474,11 @@ export function LifxSetupModal({
                 const unseenCount = found.filter((b) => !addedSerials.has(b.serial.toLowerCase())).length;
                 if (!silent) {
                     if (unseenCount > 0) {
-                        toast.ok(`Found ${unseenCount} new LIFX ${unseenCount === 1 ? "bulb" : "bulbs"}`);
+                        toast.ok(`Found ${unseenCount} new Wi-Fi ${unseenCount === 1 ? "bulb" : "bulbs"}`);
                     } else if (found.length > 0) {
-                        toast.info(`All ${found.length} LIFX bulbs on network are already added`);
+                        toast.info(`All ${found.length} Wi-Fi bulbs on network are already added`);
                     } else {
-                        toast.info("No new LIFX bulbs answered yet");
+                        toast.info("No new Wi-Fi bulbs answered yet");
                     }
                 } else if (unseenCount > 0) {
                     hapticTap("success");
@@ -1444,7 +1486,7 @@ export function LifxSetupModal({
                 }
             } catch (err) {
                 if (!silent) {
-                    setDiscoverError(err instanceof Error ? err.message : "LIFX discovery failed");
+                    setDiscoverError(err instanceof Error ? err.message : "Wi-Fi bulb discovery failed");
                 }
             } finally {
                 if (!silent) {
@@ -1558,11 +1600,10 @@ export function LifxSetupModal({
         setBlinkingEdit(true);
         hapticTap("light");
         try {
-            await api.configureLifxBulb({
+            await api.executeCommand({
                 resource_id: initialBulb.id,
-                serial: initialSerial || null,
-                ip: initialIp || null,
-                identify: true,
+                command_name: "light.identify",
+                input: {},
             });
             toast.ok(`Blinked "${initialBulb.name}"`);
         } catch (err) {
@@ -1596,15 +1637,38 @@ export function LifxSetupModal({
         hapticTap("medium");
         try {
             if (needsBulbConfig) {
-                await api.configureLifxBulb({
-                    resource_id: initialBulb.id,
-                    serial: initialSerial || null,
-                    ip: initialIp || null,
-                    name: nameChanged ? cleanName : null,
-                    room_name: roomChanged ? cleanRoom : null,
-                    clear_room: wantsClearRoom,
-                    matter_code: matterChanged ? cleanMatter || null : null,
-                });
+                if (matterChanged) {
+                    await api.configureLifxBulb({
+                        resource_id: initialBulb.id,
+                        serial: initialSerial || null,
+                        ip: initialIp || null,
+                        name: nameChanged ? cleanName : null,
+                        room_name: roomChanged ? cleanRoom : null,
+                        clear_room: wantsClearRoom,
+                        matter_code: cleanMatter || null,
+                    });
+                } else {
+                    if (nameChanged) {
+                        await api.executeCommand({
+                            resource_id: initialBulb.id,
+                            command_name: "light.set_label",
+                            input: { name: cleanName },
+                        });
+                    }
+                    if (wantsClearRoom) {
+                        await api.executeCommand({
+                            resource_id: initialBulb.id,
+                            command_name: "light.set_room",
+                            input: { clear_room: true },
+                        });
+                    } else if (roomChanged) {
+                        await api.executeCommand({
+                            resource_id: initialBulb.id,
+                            command_name: "light.set_room",
+                            input: { room_name: cleanRoom },
+                        });
+                    }
+                }
             }
             if (vlanChanged && selectedEditNet) {
                 // Optimistically patch the bulb's VLAN in TanStack Query cache right away
@@ -1648,14 +1712,12 @@ export function LifxSetupModal({
                     `network → ${selectedEditNet.name}${selectedEditNet.vlan ? ` (VLAN ${selectedEditNet.vlan})` : ""}`,
                 );
             }
-            toast.ok(
-                summaryParts.length > 0 ? `Saved: ${summaryParts.join(" · ")}` : "Saved LIFX bulb changes",
-            );
+            toast.ok(summaryParts.length > 0 ? `Saved: ${summaryParts.join(" · ")}` : "Saved light changes");
             invalidateLighting();
             onOpenChange(false);
         } catch (err) {
             void qc.invalidateQueries({ queryKey: ["resources"] });
-            toast.err(err instanceof Error ? err.message : "Failed to update LIFX bulb");
+            toast.err(err instanceof Error ? err.message : "Failed to update light");
         } finally {
             setSavingEdit(false);
         }
@@ -1671,11 +1733,11 @@ export function LifxSetupModal({
             open={open}
             size="md"
             onOpenChange={onOpenChange}
-            title={isEditMode ? (initialBulb?.name ?? "Configure LIFX") : "Add Light · Matter QR"}
+            title={isEditMode ? (initialBulb?.name ?? "Configure Light") : "Add Light · Matter QR"}
             description={
                 isEditMode
                     ? "Rename, change room, or move this lamp to your IoT Wi-Fi."
-                    : "Scan a Matter or LIFX QR code directly in Sentinel, or discover bulbs on LAN & IoT."
+                    : "Scan a Matter QR code directly in Sentinel, or discover Wi-Fi bulbs on LAN & IoT."
             }
         >
             {isEditMode && initialBulb ? (
@@ -2040,10 +2102,10 @@ export function LifxSetupModal({
                                 <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] py-9 text-center">
                                     <Radar className="h-7 w-7 animate-spin text-[var(--accent)]" />
                                     <div className="text-sm font-semibold text-[var(--text-primary)]">
-                                        Looking for new LIFX bulbs…
+                                        Looking for new Wi-Fi bulbs…
                                     </div>
                                     <p className="text-xs text-[var(--text-muted)]">
-                                        Scanning LAN + UniFi IoT subnets
+                                        Scanning LAN + IoT subnets
                                     </p>
                                 </div>
                             ) : newBulbs.length === 0 ? (
@@ -2058,7 +2120,7 @@ export function LifxSetupModal({
                                                     All caught up
                                                 </div>
                                                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                                                    {alreadyAddedBulbs.length} LIFX{" "}
+                                                    {alreadyAddedBulbs.length} Wi-Fi{" "}
                                                     {alreadyAddedBulbs.length === 1 ? "bulb is" : "bulbs are"}{" "}
                                                     already added &amp; bridged to Apple Home.
                                                 </p>
@@ -2069,7 +2131,7 @@ export function LifxSetupModal({
                                             <Lightbulb className="mx-auto h-7 w-7 text-[var(--text-muted)]" />
                                             <div>
                                                 <div className="text-[15px] font-semibold text-[var(--text-primary)]">
-                                                    No new LIFX bulbs found
+                                                    No new Wi-Fi bulbs found
                                                 </div>
                                                 <p className="mt-1 text-xs text-[var(--text-muted)]">
                                                     Join a brand-new bulb to Wi-Fi without Apple Home in{" "}
@@ -2266,8 +2328,8 @@ export function LifxSetupModal({
                                             {existingLifxResources.map((res) => {
                                                 const resWifi = resolveBulbWifiInfo(
                                                     {
-                                                        serial: getLifxSerial(res),
-                                                        ip: getLifxIp(res),
+                                                        serial: getLightSerial(res),
+                                                        ip: getLightIp(res),
                                                         metadata: (res.metadata ?? {}) as Record<
                                                             string,
                                                             unknown
@@ -2304,7 +2366,7 @@ export function LifxSetupModal({
                                                                 )}
                                                             </div>
                                                             <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                                {getLifxIp(res) || "Connected"} · HomeKit
+                                                                {getLightIp(res) || "Connected"} · HomeKit
                                                             </div>
                                                         </div>
                                                         <Button

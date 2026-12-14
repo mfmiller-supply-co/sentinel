@@ -12,7 +12,7 @@ use sentinel_application::CameraTimelineEvent;
 use sentinel_core::{CapabilityKind, CorrelationId, Resource, ResourceId, ResourceKind};
 
 use crate::camera_hub::CameraStreamHub;
-use crate::media_cache::{ClipCache, SnapshotFrameCache, extract_jpeg_frame_from_mp4};
+use crate::media_cache::{ClipCache, SnapshotFrameCache};
 use crate::{ApiError, ApiState, authenticate};
 
 #[utoipa::path(get, path = "/api/v1/resources", responses((status = 200, body = Vec<Resource>)))]
@@ -58,6 +58,10 @@ impl CameraLensQuery {
             .as_deref()
             .is_some_and(|l| l.eq_ignore_ascii_case("package"))
     }
+
+    fn lens_id(&self) -> &'static str {
+        if self.is_package() { "package" } else { "main" }
+    }
 }
 
 pub(crate) async fn get_resource_snapshot(
@@ -70,7 +74,7 @@ pub(crate) async fn get_resource_snapshot(
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let jpeg = state
         .app
-        .fetch_resource_snapshot_lens(&actor, id, q.is_package())
+        .fetch_resource_snapshot(&actor, id, Some(q.lens_id()))
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok((
@@ -92,6 +96,22 @@ pub(crate) struct TimelineRangeQuery {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct SnapshotAtQuery {
     ts: i64,
+    #[serde(default)]
+    lens: Option<String>,
+}
+
+impl SnapshotAtQuery {
+    fn lens_id(&self) -> &'static str {
+        if self
+            .lens
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case("package"))
+        {
+            "package"
+        } else {
+            "main"
+        }
+    }
 }
 
 pub(crate) async fn get_resource_timeline(
@@ -112,7 +132,6 @@ pub(crate) async fn get_resource_timeline(
 
 pub(crate) async fn get_resource_snapshot_at(
     State(state): State<ApiState>,
-    Extension(clip_cache): Extension<Arc<ClipCache>>,
     Extension(snapshot_cache): Extension<Arc<SnapshotFrameCache>>,
     headers: HeaderMap,
     method: Method,
@@ -121,12 +140,13 @@ pub(crate) async fn get_resource_snapshot_at(
 ) -> Result<Response, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let now_ms = Utc::now().timestamp_millis();
+    let lens_id = q.lens_id();
 
     // Near-live timestamps (within 8s of now) or sandbox demo mode use the fast live snapshot endpoint.
     if state.demo_mode || q.ts >= now_ms - 8_000 {
         let jpeg = state
             .app
-            .fetch_resource_snapshot(&actor, id)
+            .fetch_resource_snapshot(&actor, id, Some(lens_id))
             .await
             .map_err(|e| ApiError::from_domain(e, corr))?;
         return Ok((
@@ -139,28 +159,14 @@ pub(crate) async fn get_resource_snapshot_at(
             .into_response());
     }
 
-    // UniFi Protect's `/cameras/{id}/snapshot?ts=...` ignores historical timestamps and returns
-    // the live image. Extract a true historical frame from recorded footage (reusing cached MP4s
-    // when available) and cache the decoded JPEG in 5-second buckets for instant scrubbing.
     let bucket_ts = (q.ts / 5_000) * 5_000;
     let app = state.app.clone();
-    let clip_cache_c = clip_cache.clone();
     let actor_c = actor.clone();
     let jpeg = snapshot_cache
-        .get_or_fetch((id, bucket_ts), || async move {
-            if let Some((clip_start, mp4)) = clip_cache_c.find_covering(id, bucket_ts).await {
-                let offset_secs = ((bucket_ts - clip_start).max(0) as f64) / 1000.0;
-                if let Ok(frame) = extract_jpeg_frame_from_mp4(&mp4, offset_secs).await {
-                    return Ok(frame);
-                }
-            }
-            let slice_start = bucket_ts - 1_500;
-            let slice_end = (bucket_ts + 2_500).min(Utc::now().timestamp_millis() - 500);
-            let mp4 = app
-                .export_camera_clip(&actor_c, id, slice_start, slice_end)
+        .get_or_fetch((id, lens_id.to_string(), bucket_ts), || async move {
+            app.fetch_resource_snapshot_at(&actor_c, id, Some(lens_id), bucket_ts)
                 .await
-                .map_err(|e| format!("no_recording:{e}"))?;
-            extract_jpeg_frame_from_mp4(&mp4, 1.5).await
+                .map_err(|e| format!("no_recording:{e}"))
         })
         .await
         .map_err(|msg| {
@@ -249,6 +255,7 @@ pub(crate) async fn get_resource_clip(
         .get_or_fetch((id, start_ms, end_ms), || async move {
             app.export_camera_clip(&actor, id, start_ms, end_ms)
                 .await
+                .map(|clip| clip.data)
                 .map_err(|e| e.to_string())
         })
         .await
@@ -320,16 +327,21 @@ pub(crate) async fn ws_resource_live(
 ) -> Result<Response, ApiError> {
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let package_lens = q.is_package();
+    let lens_id = q.lens_id();
     let rtsp_url = if hub.has_live_channel(id, package_lens).await {
         None
     } else {
-        Some(
-            state
-                .app
-                .resolve_resource_stream_url_lens(&actor, id, package_lens)
-                .await
-                .map_err(|e| ApiError::from_domain(e, corr))?,
-        )
+        let ep = state
+            .app
+            .provision_resource_stream(&actor, id, Some(lens_id), Some("high"))
+            .await
+            .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+        let url = ep
+            .source
+            .rtsp_url()
+            .unwrap_or_else(|| ep.source.url())
+            .to_string();
+        Some(url)
     };
 
     Ok(ws.on_upgrade(move |socket| async move {
@@ -382,7 +394,15 @@ pub(crate) async fn post_cameras_warm(
         let actor = actor.clone();
         let hub = hub.clone();
         tokio::spawn(async move {
-            if let Ok(rtsp_url) = app.resolve_resource_stream_url(&actor, id).await {
+            if let Ok(ep) = app
+                .provision_resource_stream(&actor, id, Some("main"), Some("high"))
+                .await
+            {
+                let rtsp_url = ep
+                    .source
+                    .rtsp_url()
+                    .unwrap_or_else(|| ep.source.url())
+                    .to_string();
                 hub.warm(id, rtsp_url).await;
             }
         });
@@ -412,11 +432,17 @@ pub(crate) async fn get_resource_stream(
         .lens
         .as_deref()
         .is_some_and(|l| l.eq_ignore_ascii_case("package"));
-    let rtsp_url = state
+    let lens_id = if package_lens { "package" } else { "main" };
+    let ep = state
         .app
-        .resolve_resource_stream_url_lens(&actor, id, package_lens)
+        .provision_resource_stream(&actor, id, Some(lens_id), q.quality.as_deref())
         .await
         .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+    let rtsp_url = ep
+        .source
+        .rtsp_url()
+        .unwrap_or_else(|| ep.source.url())
+        .to_string();
 
     // Tune resolution, FPS, and JPEG quantizer for fast, smooth mobile Wi-Fi playback
     // (cuts bandwidth ~10x from 37 Mbps down to ~3 Mbps while keeping crisp clarity)

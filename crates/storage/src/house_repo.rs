@@ -13,7 +13,7 @@ use sentinel_core::{
     HouseAttachmentCandidate, HouseCircuit, HouseDocument, HouseDocumentPageHit,
     HouseFieldConflict, HouseImportRunSummary, HouseLocation, HouseMaintenanceEntry,
     HouseMaintenanceTask, HouseObservation, HouseRelationship, HouseStorageRoot, HouseSystem,
-    HouseVerificationQuestion,
+    HouseVerificationQuestion, MetricValue, TelemetrySample, canonicalize_metric_name,
 };
 
 use crate::pool::{StorageError, StorageResult};
@@ -23,6 +23,7 @@ use crate::schema::{
     house_attachments, house_circuits, house_document_pages, house_documents, house_import_runs,
     house_locations, house_maintenance_entries, house_maintenance_tasks, house_observations,
     house_relationships, house_storage_roots, house_systems, house_verification_questions,
+    resources,
 };
 
 fn parse_dt(s: &str) -> DateTime<Utc> {
@@ -2316,27 +2317,116 @@ impl Store {
         let o = obs.clone();
         self.database()
             .run(move |conn| {
-                let val_s = json_string(&o.value);
-                let obs_at = fmt_dt(o.observed_at);
-                let meta_s = json_string(&o.metadata);
-                diesel::insert_into(house_observations::table)
-                    .values((
-                        house_observations::id.eq(&o.id),
-                        house_observations::asset_id.eq(&o.asset_id),
-                        house_observations::metric.eq(&o.metric),
-                        house_observations::value_json.eq(&val_s),
-                        house_observations::unit.eq(&o.unit),
-                        house_observations::source.eq(&o.source),
-                        house_observations::quality.eq(&o.quality),
-                        house_observations::observed_at.eq(&obs_at),
-                        house_observations::metadata_json.eq(&meta_s),
-                    ))
-                    .execute(conn)?;
-                let row = house_observations::table
-                    .find(&o.id)
-                    .select(HouseObservationRow::as_select())
-                    .first::<HouseObservationRow>(conn)?;
-                Ok(row.into())
+                conn.transaction::<_, StorageError, _>(|tx| {
+                    let val_s = json_string(&o.value);
+                    let obs_at = fmt_dt(o.observed_at);
+                    let meta_s = json_string(&o.metadata);
+                    diesel::insert_into(house_observations::table)
+                        .values((
+                            house_observations::id.eq(&o.id),
+                            house_observations::asset_id.eq(&o.asset_id),
+                            house_observations::metric.eq(&o.metric),
+                            house_observations::value_json.eq(&val_s),
+                            house_observations::unit.eq(&o.unit),
+                            house_observations::source.eq(&o.source),
+                            house_observations::quality.eq(&o.quality),
+                            house_observations::observed_at.eq(&obs_at),
+                            house_observations::metadata_json.eq(&meta_s),
+                        ))
+                        .execute(tx)?;
+
+                    // Mirror observation atomically into unified `telemetry_points`
+                    let candidate_resource_id = o
+                        .metadata
+                        .get("resource_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            house_assets::table
+                                .find(&o.asset_id)
+                                .select(house_assets::linked_resource_id)
+                                .first::<Option<String>>(tx)
+                                .ok()
+                                .flatten()
+                        });
+
+                    let resolved_resource = if let Some(ref rid) = candidate_resource_id {
+                        resources::table
+                            .find(rid)
+                            .select((resources::id, resources::integration_instance_id))
+                            .first::<(String, String)>(tx)
+                            .optional()?
+                    } else {
+                        None
+                    };
+
+                    let (resource_uuid, instance_uuid) = match resolved_resource {
+                        Some((rid, iid)) => (
+                            uuid::Uuid::parse_str(&rid).ok(),
+                            uuid::Uuid::parse_str(&iid).ok(),
+                        ),
+                        None => (None, None),
+                    };
+
+                    let metric_value = match &o.value {
+                        Value::Number(n) => n
+                            .as_f64()
+                            .filter(|v| v.is_finite())
+                            .map(MetricValue::Number)
+                            .unwrap_or_else(|| MetricValue::Text(val_s.clone())),
+                        Value::Bool(b) => MetricValue::Bool(*b),
+                        Value::String(s) => MetricValue::Text(s.clone()),
+                        _ => MetricValue::Text(val_s.clone()),
+                    };
+
+                    let mut tags = BTreeMap::new();
+                    if let Some(obj) = o.metadata.as_object() {
+                        for (k, v) in obj {
+                            match v {
+                                Value::String(s) => {
+                                    tags.insert(k.clone(), s.clone());
+                                }
+                                Value::Number(n) => {
+                                    tags.insert(k.clone(), n.to_string());
+                                }
+                                Value::Bool(b) => {
+                                    tags.insert(k.clone(), b.to_string());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !o.quality.trim().is_empty() && !tags.contains_key("quality") {
+                        tags.insert("quality".to_string(), o.quality.clone());
+                    }
+
+                    let provider_key = if o.source.trim().is_empty() {
+                        "house_observation".to_string()
+                    } else {
+                        o.source.trim().to_string()
+                    };
+
+                    let sample = TelemetrySample {
+                        id: o.id.clone(),
+                        ts: o.observed_at,
+                        resource_id: resource_uuid,
+                        asset_id: Some(o.asset_id.clone()),
+                        integration_instance_id: instance_uuid,
+                        provider_key,
+                        metric: canonicalize_metric_name(&o.metric).into_owned(),
+                        value: metric_value,
+                        unit: o.unit.clone(),
+                        tags,
+                        resolution: "raw".to_string(),
+                    };
+                    crate::repositories::insert_telemetry_batch_sync(tx, &[sample])?;
+
+                    let row = house_observations::table
+                        .find(&o.id)
+                        .select(HouseObservationRow::as_select())
+                        .first::<HouseObservationRow>(tx)?;
+                    Ok(row.into())
+                })
             })
             .await
     }

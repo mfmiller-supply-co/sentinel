@@ -919,7 +919,7 @@ export function GuestPortalPage() {
                     )}
                 </header>
 
-                {/* Dedicated Babysitter Mode Dashboard (Hatch Rest + Nursery Temp + Emergency Contacts · Zero Cameras) */}
+                {/* Dedicated Babysitter Mode Dashboard (Sound Machine + Nursery Temp + Emergency Contacts · Zero Cameras) */}
                 {(isSitterPass || hatchDevices.length > 0 || sensorDevices.length > 0) && (
                     <section className="space-y-4">
                         {isSitterPass && sitter && (
@@ -1099,7 +1099,7 @@ export function GuestPortalPage() {
                             </div>
                         )}
 
-                        {/* Full Hatch Rest Sleep Machine Control Panel */}
+                        {/* Full Sound Machine Control Panel */}
                         {hatchDevices.map((hatch) => (
                             <div
                                 key={hatch.id}

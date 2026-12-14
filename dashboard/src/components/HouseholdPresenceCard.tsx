@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Home, Plus, Search, Smartphone, Trash2, Wifi } from "lucide-react";
-import { api, sentinelQueries, type Resource } from "../api/client";
+import { api, type NormalizedLanClient } from "../api/client";
 import { toast } from "../store/toastStore";
 import { Badge, Button, ModalDialog } from "./ui";
 
@@ -29,7 +29,7 @@ export interface PresenceLiveState {
     occupied: boolean;
 }
 
-export interface UniFiActiveClient {
+export interface NormalizedClientSummary {
     mac: string;
     name: string;
     ip: string;
@@ -38,35 +38,32 @@ export interface UniFiActiveClient {
     essid?: string | null;
 }
 
-export function extractUniFiClients(resources: Resource[]): UniFiActiveClient[] {
-    const out: UniFiActiveClient[] = [];
+export function normalizeLanClientList(clients: NormalizedLanClient[]): NormalizedClientSummary[] {
+    const out: NormalizedClientSummary[] = [];
     const seen = new Set<string>();
-    for (const r of resources) {
-        if ((r.kind as string) !== "network_device") continue;
-        const st = (r.state ?? {}) as Record<string, unknown>;
-        if (!Array.isArray(st.active_clients)) continue;
-        for (const item of st.active_clients) {
-            if (!item || typeof item !== "object") continue;
-            const obj = item as Record<string, unknown>;
-            const mac = typeof obj.mac === "string" ? obj.mac.toLowerCase() : "";
-            if (!mac || seen.has(mac)) continue;
-            seen.add(mac);
-            out.push({
-                mac,
-                name: typeof obj.name === "string" && obj.name.length > 0 ? obj.name : mac,
-                ip: typeof obj.ip === "string" ? obj.ip : "",
-                is_wired: Boolean(obj.is_wired),
-                signal: typeof obj.signal === "number" ? obj.signal : null,
-                essid: typeof obj.essid === "string" ? obj.essid : null,
-            });
-        }
+    for (const c of clients) {
+        const mac = c.mac.toLowerCase();
+        if (!mac || seen.has(mac)) continue;
+        seen.add(mac);
+        out.push({
+            mac,
+            name: c.hostname && c.hostname.trim().length > 0 ? c.hostname.trim() : mac,
+            ip: c.ip ?? "",
+            is_wired: Boolean(c.wired),
+            signal: typeof c.rssi_dbm === "number" ? c.rssi_dbm : null,
+            essid: c.ssid ?? null,
+        });
     }
     return out;
 }
 
 export function HouseholdPresenceCard() {
     const qc = useQueryClient();
-    const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: lanClientsResp } = useQuery({
+        queryKey: ["network-clients"],
+        queryFn: api.listLanClients,
+        staleTime: 20_000,
+    });
     const { data: cfgRaw } = useQuery({
         queryKey: ["preference", "household_presence"],
         queryFn: () => api.getPreference("household_presence") as Promise<Partial<PresenceConfig> | null>,
@@ -91,7 +88,7 @@ export function HouseholdPresenceCard() {
         [cfgRaw],
     );
 
-    const clients = useMemo(() => extractUniFiClients(resources), [resources]);
+    const clients = useMemo(() => normalizeLanClientList(lanClientsResp?.clients ?? []), [lanClientsResp]);
     const connectedSet = useMemo(() => new Set(clients.map((c) => c.mac)), [clients]);
 
     const liveMembers = useMemo(() => {
@@ -172,7 +169,8 @@ export function HouseholdPresenceCard() {
                                 )}
                             </div>
                             <p className="text-[12.5px] text-[var(--text-muted)]">
-                                Automatic local Wi-Fi presence via UniFi — zero phone battery drain
+                                Automatic local Wi-Fi presence via your network gateway — zero phone battery
+                                drain
                             </p>
                         </div>
                     </div>

@@ -7,8 +7,13 @@ mod events_commands;
 mod homekit_prefs;
 mod integrations_resources;
 mod models;
+pub mod telemetry;
 
 pub use models::*;
+pub use telemetry::{
+    TelemetryPointRow, TelemetrySeriesQuery, downsample_and_prune_telemetry_sync,
+    insert_telemetry_batch_sync, query_telemetry_series_sync,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

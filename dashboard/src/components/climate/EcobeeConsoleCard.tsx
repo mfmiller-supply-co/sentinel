@@ -19,6 +19,7 @@ import type { Resource } from "../../api/client";
 import { CLIMATE_MAX_TEMP_F, CLIMATE_MIN_TEMP_F } from "../../climate/comfortSettings";
 import { useOptimisticValue } from "../../hooks/useOptimisticValue";
 import { ClimateOrbDial } from "../ClimateOrbDial";
+import { hasCap } from "../LightControls";
 import {
     CLIMATE_SORTABLE_TRANSITION,
     asBool,
@@ -54,7 +55,7 @@ export function EcobeeConsoleCard({
     });
 
     const st = asState(thermostat);
-    const curF = asNum(st.current_temp_f);
+    const curF = asNum(st.temp_f) ?? asNum(st.current_temp_f);
     const serverTargetF = asNum(st.target_temp_f) ?? curF ?? 70;
     const serverHeatF = Math.round(asNum(st.heat_setpoint_f) ?? 68);
     const serverCoolF = Math.round(asNum(st.cool_setpoint_f) ?? 74);
@@ -63,10 +64,12 @@ export function EcobeeConsoleCard({
     const occupied = asBool(st.occupied);
     const mode = (asStr(st.mode) ?? "heat").toLowerCase();
     const hvacState = (asStr(st.hvac_state) ?? "idle").toLowerCase();
-    const ecobeeMode = asStr(st.ecobee_mode);
+    const comfortMode = asStr(st.comfort_mode) ?? asStr(st.ecobee_mode);
     const holdActive = asBool(st.hold_active);
-    const supportsNativeComfort = asBool(st.supports_native_comfort) === true;
-    const supportsResumeSchedule = asBool(st.supports_resume_schedule) === true;
+    const hasScheduleCap = hasCap(thermostat, "climate_schedule");
+    const supportsNativeComfort =
+        asBool(st.supports_native_comfort) === true || (hasScheduleCap && Boolean(comfortMode));
+    const supportsResumeSchedule = asBool(st.supports_resume_schedule) === true || hasScheduleCap;
 
     const serverTargetRounded = Math.round(serverTargetF);
     const [displayTargetF, setOptTarget] = useOptimisticValue<number>(serverTargetRounded, 3000);
@@ -187,9 +190,9 @@ export function EcobeeConsoleCard({
                             <h2 className="truncate text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
                                 {thermostat.name}
                             </h2>
-                            {ecobeeMode && (
+                            {comfortMode && (
                                 <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 px-2 py-0.5 text-[10.5px] font-semibold capitalize text-[var(--text-secondary)]">
-                                    {ecobeeMode}
+                                    {comfortMode}
                                 </span>
                             )}
                         </div>
@@ -276,52 +279,53 @@ export function EcobeeConsoleCard({
                 onStepTarget={stepTarget}
             />
 
-            {/* Native Ecobee Resume Schedule / Comfort Strip (shown when HAP exposes vendor chars) */}
-            {(supportsResumeSchedule || holdActive || supportsNativeComfort) && !reorderMode && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2 text-xs">
-                    {supportsNativeComfort ? (
-                        <div className="flex items-center gap-1">
-                            {(["home", "sleep", "away"] as const).map((cm) => {
-                                const selected = ecobeeMode?.toLowerCase() === cm;
-                                return (
-                                    <button
-                                        key={cm}
-                                        type="button"
-                                        disabled={isPending}
-                                        onClick={() =>
-                                            onCommand("climate.set_comfort_mode", {
-                                                comfort_mode: cm,
-                                            })
-                                        }
-                                        className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-semibold capitalize transition ${
-                                            selected
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {cm}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    ) : (
-                        <span className="text-[11.5px] text-[var(--text-muted)]">
-                            {holdActive ? "Temporary hold active" : "Ecobee schedule"}
-                        </span>
-                    )}
-                    {supportsResumeSchedule && (
-                        <button
-                            type="button"
-                            disabled={isPending}
-                            onClick={() => onCommand("climate.resume_schedule", {})}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                        >
-                            <RotateCcw className="h-3 w-3" />
-                            Resume Schedule
-                        </button>
-                    )}
-                </div>
-            )}
+            {/* Comfort Schedule & Hold Strip (gated on climate_schedule capability) */}
+            {(hasScheduleCap || supportsResumeSchedule || holdActive || supportsNativeComfort) &&
+                !reorderMode && (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2 text-xs">
+                        {supportsNativeComfort ? (
+                            <div className="flex items-center gap-1">
+                                {(["home", "sleep", "away"] as const).map((cm) => {
+                                    const selected = comfortMode?.toLowerCase() === cm;
+                                    return (
+                                        <button
+                                            key={cm}
+                                            type="button"
+                                            disabled={isPending}
+                                            onClick={() =>
+                                                onCommand("climate.set_comfort_mode", {
+                                                    comfort_mode: cm,
+                                                })
+                                            }
+                                            className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-semibold capitalize transition ${
+                                                selected
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {cm}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <span className="text-[11.5px] text-[var(--text-muted)]">
+                                {holdActive ? "Temporary hold active" : "Active comfort schedule"}
+                            </span>
+                        )}
+                        {supportsResumeSchedule && (
+                            <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => onCommand("climate.resume_schedule", {})}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                                <RotateCcw className="h-3 w-3" />
+                                Resume Schedule
+                            </button>
+                        )}
+                    </div>
+                )}
 
             {/* Auto Mode Inline Dual-Setpoint Strip */}
             {activeMode === "auto" && (

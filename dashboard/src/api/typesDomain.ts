@@ -1,4 +1,76 @@
+import type { components } from "./generated";
 import type { CameraBookmark } from "./typesCore";
+
+export type SetupFlowDescriptor = components["schemas"]["SetupFlowDescriptor"];
+
+export interface UiFieldSchema {
+    key?: string;
+    widget?:
+        | "text"
+        | "password"
+        | "number"
+        | "select"
+        | "toggle"
+        | "boolean"
+        | "array"
+        | "string_list"
+        | "json_array"
+        | "host"
+        | "url"
+        | "email"
+        | "textarea"
+        | string;
+    type?: string;
+    label?: string;
+    placeholder?: string;
+    help?: string;
+    description?: string;
+    order?: number;
+    group?: string;
+    sensitive?: boolean;
+    required?: boolean;
+    default?: unknown;
+    options?: Array<string | { value: string; label: string }>;
+    visible_when?: { field: string; equals: unknown };
+}
+
+export interface IntegrationUiSchema {
+    category?: string;
+    submit_label?: string;
+    supports_test_connection?: boolean;
+    fields?: UiFieldSchema[] | Record<string, UiFieldSchema>;
+}
+
+export type ArchitectureTopologyDto = components["schemas"]["ArchitectureTopologyDto"];
+export type ArchitectureProviderNodeDto = components["schemas"]["ArchitectureProviderNodeDto"];
+export type ArchitectureBusLaneDto = components["schemas"]["ArchitectureBusLaneDto"];
+export type ArchitectureConsumerNodeDto = components["schemas"]["ArchitectureConsumerNodeDto"];
+export type ArchitectureEdgeDto = components["schemas"]["ArchitectureEdgeDto"];
+export type ArchitectureMetricSummaryDto = components["schemas"]["ArchitectureMetricSummaryDto"];
+
+export type NormalizedLanClient = components["schemas"]["NormalizedLanClient"];
+export type NetworkClientsResponse = components["schemas"]["NetworkClientsResponse"];
+
+export type MetricValue = components["schemas"]["MetricValue"];
+export type TelemetrySample = components["schemas"]["TelemetrySample"];
+export type TelemetryIngestItem = components["schemas"]["TelemetryIngestItem"];
+export type TelemetryIngestRequest = components["schemas"]["TelemetryIngestRequest"];
+export type TelemetryIngestResponse = components["schemas"]["TelemetryIngestResponse"];
+export type TelemetrySeriesPoint = components["schemas"]["TelemetrySeriesPoint"];
+export type TelemetrySeriesResponse = components["schemas"]["TelemetrySeriesResponse"];
+
+export interface TelemetrySeriesQueryParams {
+    metric?: string;
+    metrics?: string | string[];
+    resource_id?: string;
+    asset_id?: string;
+    provider_key?: string;
+    from?: string;
+    to?: string;
+    resolution?: "auto" | "raw" | "5m" | "1h";
+    bucket_minutes?: number;
+    limit?: number;
+}
 
 export interface AiConfigView {
     provider: "local" | "ollama" | "openai" | "anthropic" | "gemini";

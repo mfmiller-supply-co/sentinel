@@ -1,6 +1,7 @@
 import { Bell, Car, Film, Package, PawPrint, User } from "lucide-react";
 import type { CameraTimelineEvent, DomainEvent, Resource } from "../../api/client";
 import { formatLcdSummary } from "../DoorbellMessageSheet";
+import { hasCap } from "../LightControls";
 
 export const LIVE_GRID_PREF_KEY = "sentinel.cameras.live_grid.v1";
 
@@ -59,9 +60,15 @@ export function eventAppearance(ev: CameraTimelineEvent): {
     color: string;
     icon: "person" | "vehicle" | "animal" | "package" | "ring" | "motion";
 } {
-    if (ev.event_type === "ring") {
+    const rawKind = (ev as CameraTimelineEvent & { detection_kind?: unknown }).detection_kind;
+    const detKind = typeof rawKind === "string" ? rawKind.toLowerCase() : null;
+    if (detKind === "ring" || ev.event_type === "ring") {
         return { label: "Doorbell", color: "var(--status-err)", icon: "ring" };
     }
+    if (detKind === "person") return { label: "Person", color: "var(--accent)", icon: "person" };
+    if (detKind === "vehicle") return { label: "Vehicle", color: "var(--status-info)", icon: "vehicle" };
+    if (detKind === "package") return { label: "Package", color: "var(--status-ok)", icon: "package" };
+    if (detKind === "animal") return { label: "Animal", color: "var(--chart-6)", icon: "animal" };
     const smart = ev.smart_detect_types.map((s) => s.toLowerCase());
     if (smart.includes("person")) return { label: "Person", color: "var(--accent)", icon: "person" };
     if (smart.includes("vehicle")) return { label: "Vehicle", color: "var(--status-info)", icon: "vehicle" };
@@ -87,14 +94,41 @@ export function EventIcon({ kind }: { kind: ReturnType<typeof eventAppearance>["
     }
 }
 
+export interface CameraLensDescriptor {
+    id: string;
+    label: string;
+    default?: boolean;
+}
+
+export function getCameraLenses(cam: Resource): CameraLensDescriptor[] {
+    const meta = (cam.metadata ?? {}) as Record<string, unknown>;
+    if (Array.isArray(meta.lenses)) {
+        const parsed = meta.lenses
+            .filter((l): l is Record<string, unknown> => typeof l === "object" && l !== null)
+            .map((l) => ({
+                id: typeof l.id === "string" && l.id.trim() ? l.id.trim() : "main",
+                label: typeof l.label === "string" && l.label.trim() ? l.label.trim() : "Camera",
+                default: typeof l.default === "boolean" ? l.default : undefined,
+            }));
+        if (parsed.length > 0) return parsed;
+    }
+    if (hasCap(cam, "multi_lens")) {
+        return [
+            { id: "main", label: "Main Camera", default: true },
+            { id: "package", label: "Package Camera", default: false },
+        ];
+    }
+    return [{ id: "main", label: "Main Camera", default: true }];
+}
+
 export function resourceHasPackageCamera(cam: Resource): boolean {
+    if (hasCap(cam, "multi_lens")) return true;
     const state = (cam.state ?? {}) as Record<string, unknown>;
     const meta = (cam.metadata ?? {}) as Record<string, unknown>;
     if (state.has_package_camera === true || meta.has_package_camera === true) {
         return true;
     }
-    const model = (cam.model ?? "").toLowerCase();
-    return model.includes("doorbell pro");
+    return getCameraLenses(cam).some((l) => l.id === "package");
 }
 
 export function resourceSupportsTimeline(cam?: Resource | null): boolean {
@@ -200,24 +234,32 @@ export function describeCameraLogEvent(
         const raw =
             payload.raw && typeof payload.raw === "object" ? (payload.raw as Record<string, unknown>) : null;
         if (payload.motion === false || raw?.motion === false) return null;
+        const detectionKind =
+            typeof payload.detection_kind === "string" && payload.detection_kind.trim()
+                ? payload.detection_kind.trim()
+                : Array.isArray(payload.detection_kinds) && typeof payload.detection_kinds[0] === "string"
+                  ? payload.detection_kinds[0]
+                  : null;
         const smartTypes = Array.isArray(payload.smart_detect_types)
             ? payload.smart_detect_types
             : Array.isArray(raw?.smart_detect_types)
               ? raw.smart_detect_types
               : [];
         const rawSmart =
-            typeof payload.smart_type === "string"
+            detectionKind ??
+            (typeof payload.smart_type === "string"
                 ? payload.smart_type
                 : typeof raw?.smart_type === "string"
                   ? raw.smart_type
                   : typeof smartTypes[0] === "string"
                     ? smartTypes[0]
-                    : null;
+                    : null);
         return {
             category: "detections",
-            title: rawSmart
-                ? `${rawSmart.charAt(0).toUpperCase()}${rawSmart.slice(1)} detected`
-                : "Motion detected",
+            title:
+                rawSmart && rawSmart.toLowerCase() !== "motion"
+                    ? `${rawSmart.charAt(0).toUpperCase()}${rawSmart.slice(1)} detected`
+                    : "Motion detected",
             detail: cameraName,
             cameraName,
             actor: null,

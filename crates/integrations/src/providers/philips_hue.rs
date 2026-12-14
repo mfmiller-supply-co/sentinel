@@ -1,6 +1,6 @@
 //! First-class native Philips Hue Bridge API v2 provider (100% local LAN + real-time SSE).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, NormalizedLanClient,
+    Resource, ResourceHealth, ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -486,7 +486,35 @@ impl IntegrationProvider for PhilipsHueProvider {
                 "light.set_brightness".into(),
                 "light.set_color".into(),
                 "light.set_color_temp".into(),
+                "light.identify".into(),
+                "light.set_label".into(),
+                "light.set_room".into(),
                 "scene.activate".into(),
+            ],
+            ui_schema: json!({
+                "category": "lighting",
+                "submit_label": "Connect Hue Bridge",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "host", "label": "Hue Bridge IP", "type": "text", "required": true },
+                    { "key": "api_key", "label": "Hue Application Key", "type": "password", "required": true }
+                ]
+            }),
+            setup_flows: vec![
+                SetupFlowDescriptor {
+                    id: "hue_pair_button".into(),
+                    title: "Pair with Bridge Link Button".into(),
+                    description: "Press the physical Link button on your Philips Hue Bridge, then tap Pair to generate a local CLIP v2 application key.".into(),
+                    flow_type: "pair_button".into(),
+                    endpoint: Some("/api/v1/integrations/hue/pair".into()),
+                    method: Some("POST".into()),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["host"],
+                        "properties": { "host": { "type": "string" } }
+                    }),
+                    ui_schema: json!({ "submit_label": "Pair Hue Bridge" }),
+                },
             ],
             native_apple_home_compatibility: NativeAppleHomeSupport::Full,
             capabilities_exposed_by_sentinel: vec![
@@ -936,6 +964,47 @@ impl IntegrationProvider for PhilipsHueProvider {
         }
 
         Ok(out)
+    }
+
+    fn reconcile_discovery(
+        &self,
+        existing: &[Resource],
+        _lan_clients: &[NormalizedLanClient],
+        discovered: &mut Vec<DiscoveredResource>,
+    ) -> Vec<String> {
+        if !discovered.iter().any(|r| r.kind == ResourceKind::Light) {
+            return Vec::new();
+        }
+        let synced_group_ext_ids: HashSet<&str> = discovered
+            .iter()
+            .filter(|r| r.kind == ResourceKind::LightGroup)
+            .map(|r| r.external_id.as_str())
+            .collect();
+        existing
+            .iter()
+            .filter(|old| {
+                old.kind == ResourceKind::LightGroup
+                    && !synced_group_ext_ids.contains(old.external_id.as_str())
+            })
+            .map(|old| old.external_id.clone())
+            .collect()
+    }
+
+    fn prepare_command_input(
+        &self,
+        _target: &Resource,
+        _instance_resources: &[Resource],
+        _lan_clients: &[NormalizedLanClient],
+        command_name: &str,
+        input: &mut Value,
+    ) {
+        if command_name == "light.set_label"
+            && let Some(obj) = input.as_object_mut()
+            && !obj.contains_key("name")
+            && let Some(label) = obj.get("label").cloned()
+        {
+            obj.insert("name".into(), label);
+        }
     }
 
     async fn subscribe_events(
@@ -1614,6 +1683,7 @@ impl IntegrationProvider for PhilipsHueProvider {
         if command_name == "light.set_label" {
             let new_name = input
                 .get("name")
+                .or_else(|| input.get("label"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -2006,5 +2076,66 @@ mod tests {
         assert!(is_zigbee_status_reachable(Some("connectivity_issue")));
         assert!(is_zigbee_status_reachable(None));
         assert!(!is_zigbee_status_reachable(Some("disconnected")));
+    }
+
+    #[test]
+    fn reconcile_discovery_prunes_orphaned_hue_light_groups() {
+        use super::*;
+        use crate::IntegrationProvider;
+        let provider = PhilipsHueProvider::new();
+        let make_res = |ext: &str, kind: ResourceKind| Resource {
+            id: sentinel_core::ResourceId::new(),
+            integration_instance_id: IntegrationInstanceId::new(),
+            external_id: ext.into(),
+            name: ext.into(),
+            kind,
+            manufacturer: None,
+            model: None,
+            firmware_version: None,
+            health: ResourceHealth::Healthy,
+            trust_state: sentinel_core::TrustState::Authorized,
+            apple_home_mode: AppleHomeMode::NativeDirect,
+            capabilities: vec![],
+            state: json!({}),
+            metadata: BTreeMap::new(),
+            last_seen_at: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let existing = vec![
+            make_res("light:l1", ResourceKind::Light),
+            make_res("grouped_light:g1", ResourceKind::LightGroup),
+            make_res("grouped_light:g-empty", ResourceKind::LightGroup),
+        ];
+        let mut discovered = vec![
+            DiscoveredResource {
+                external_id: "light:l1".into(),
+                name: "Bulb".into(),
+                kind: ResourceKind::Light,
+                manufacturer: None,
+                model: None,
+                firmware_version: None,
+                health: ResourceHealth::Healthy,
+                default_apple_home_mode: AppleHomeMode::NativeDirect,
+                capabilities: vec![],
+                state: json!({}),
+                metadata: BTreeMap::new(),
+            },
+            DiscoveredResource {
+                external_id: "grouped_light:g1".into(),
+                name: "Living Room".into(),
+                kind: ResourceKind::LightGroup,
+                manufacturer: None,
+                model: None,
+                firmware_version: None,
+                health: ResourceHealth::Healthy,
+                default_apple_home_mode: AppleHomeMode::NotApplicable,
+                capabilities: vec![],
+                state: json!({}),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let pruned = provider.reconcile_discovery(&existing, &[], &mut discovered);
+        assert_eq!(pruned, vec!["grouped_light:g-empty".to_string()]);
     }
 }

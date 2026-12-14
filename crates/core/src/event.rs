@@ -6,6 +6,55 @@ use utoipa::ToSchema;
 
 use crate::id::{CorrelationId, EventId, ResourceId};
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectionKind {
+    Person,
+    Vehicle,
+    Package,
+    Animal,
+    Ring,
+    Motion,
+    Audio,
+    Smoke,
+    Co,
+    Other(String),
+}
+
+impl DetectionKind {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Person => "person",
+            Self::Vehicle => "vehicle",
+            Self::Package => "package",
+            Self::Animal => "animal",
+            Self::Ring => "ring",
+            Self::Motion => "motion",
+            Self::Audio => "audio",
+            Self::Smoke => "smoke",
+            Self::Co => "co",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_tag(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "person" => Self::Person,
+            "vehicle" | "car" => Self::Vehicle,
+            "package" => Self::Package,
+            "animal" | "pet" => Self::Animal,
+            "ring" | "doorbell" | "doorbell_ring" => Self::Ring,
+            "motion" => Self::Motion,
+            "audio" | "sound" | "alrm" => Self::Audio,
+            "smoke" | "alrmsmoke" => Self::Smoke,
+            "co" | "alrmco" => Self::Co,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EventSeverity {

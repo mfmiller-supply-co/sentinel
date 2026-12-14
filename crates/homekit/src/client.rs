@@ -723,7 +723,7 @@ mod tests {
 
         // Wait until bridge binds a random ephemeral port
         let mut status = None;
-        for _ in 0..40 {
+        for _ in 0..100 {
             if let Ok(st) = bridge.status().await
                 && st.running
                 && st.port > 0

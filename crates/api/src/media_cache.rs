@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,28 +20,6 @@ pub(crate) struct ClipCache {
 impl ClipCache {
     const TTL: Duration = Duration::from_secs(600);
     const MAX_ENTRIES: usize = 24;
-
-    /// Returns a cached MP4 clip covering `ts_ms` (along with its `start_ms`), if already decoded in RAM.
-    pub(crate) async fn find_covering(
-        &self,
-        id: ResourceId,
-        ts_ms: i64,
-    ) -> Option<(i64, axum::body::Bytes)> {
-        let map = self.entries.lock().await;
-        let now = Instant::now();
-        for ((res_id, start, end), entry) in map.iter() {
-            if *res_id == id
-                && ts_ms >= *start
-                && ts_ms <= *end
-                && now.saturating_duration_since(entry.touched) < Self::TTL
-                && let Some(Ok(bytes)) = entry.cell.get()
-                && !bytes.is_empty()
-            {
-                return Some((*start, bytes.clone()));
-            }
-        }
-        None
-    }
 
     pub(crate) async fn get_or_fetch<F, Fut>(
         &self,
@@ -101,11 +78,11 @@ impl ClipCache {
 }
 
 /// In-memory single-flight LRU/TTL cache for extracted historical timeline JPEG frames.
-/// Keyed by `(resource_id, quantized_ts_ms)` so scrubbing back and forth across timelines
-/// hits RAM in milliseconds without repeatedly asking UniFi Protect to export segments.
+/// Keyed by `(resource_id, lens_id, quantized_ts_ms)` so scrubbing back and forth across timelines
+/// hits RAM in milliseconds without repeatedly asking the media provider to export segments.
 #[derive(Default)]
 pub(crate) struct SnapshotFrameCache {
-    entries: tokio::sync::Mutex<HashMap<(ResourceId, i64), ClipCacheEntry>>,
+    entries: tokio::sync::Mutex<HashMap<(ResourceId, String, i64), ClipCacheEntry>>,
 }
 
 impl SnapshotFrameCache {
@@ -114,7 +91,7 @@ impl SnapshotFrameCache {
 
     pub(crate) async fn get_or_fetch<F, Fut>(
         &self,
-        key: (ResourceId, i64),
+        key: (ResourceId, String, i64),
         fetch: F,
     ) -> Result<axum::body::Bytes, String>
     where
@@ -130,8 +107,10 @@ impl SnapshotFrameCache {
                 existing.cell.clone()
             } else {
                 while map.len() >= Self::MAX_ENTRIES {
-                    if let Some(oldest_key) =
-                        map.iter().min_by_key(|(_, v)| v.touched).map(|(k, _)| *k)
+                    if let Some(oldest_key) = map
+                        .iter()
+                        .min_by_key(|(_, v)| v.touched)
+                        .map(|(k, _)| k.clone())
                     {
                         map.remove(&oldest_key);
                     } else {
@@ -140,7 +119,7 @@ impl SnapshotFrameCache {
                 }
                 let cell = Arc::new(tokio::sync::OnceCell::new());
                 map.insert(
-                    key,
+                    key.clone(),
                     ClipCacheEntry {
                         cell: cell.clone(),
                         touched: now,
@@ -165,79 +144,4 @@ impl SnapshotFrameCache {
         }
         result
     }
-}
-
-pub(crate) struct TempFileGuard(PathBuf);
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-pub(crate) async fn run_ffmpeg_jpeg_extract(
-    path: &std::path::Path,
-    seek_secs: Option<f64>,
-) -> Option<Vec<u8>> {
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if let Some(s) = seek_secs
-        && s > 0.05
-    {
-        cmd.args(["-ss", &format!("{s:.2}")]);
-    }
-    cmd.arg("-i")
-        .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=960:-2",
-            "-q:v",
-            "4",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "pipe:1",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-
-    let output = tokio::time::timeout(Duration::from_secs(6), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if output.status.success()
-        && output.stdout.len() > 2
-        && output.stdout[0] == 0xFF
-        && output.stdout[1] == 0xD8
-    {
-        Some(output.stdout)
-    } else {
-        None
-    }
-}
-
-pub(crate) async fn extract_jpeg_frame_from_mp4(
-    mp4: &[u8],
-    seek_secs: f64,
-) -> Result<Vec<u8>, String> {
-    if mp4.is_empty() {
-        return Err("empty_clip".into());
-    }
-    let tmp_path = std::env::temp_dir().join(format!("sentinel-snap-{}.mp4", uuid::Uuid::new_v4()));
-    tokio::fs::write(&tmp_path, mp4)
-        .await
-        .map_err(|e| format!("temp write failed: {e}"))?;
-    let _guard = TempFileGuard(tmp_path.clone());
-
-    if let Some(jpeg) = run_ffmpeg_jpeg_extract(&tmp_path, Some(seek_secs)).await {
-        return Ok(jpeg);
-    }
-    if let Some(jpeg) = run_ffmpeg_jpeg_extract(&tmp_path, None).await {
-        return Ok(jpeg);
-    }
-    Err("ffmpeg_frame_extract_failed".into())
 }

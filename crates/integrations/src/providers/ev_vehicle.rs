@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -271,6 +271,36 @@ impl IntegrationProvider for EvVehicleProvider {
                 "vehicle.set_charge_limit".into(),
                 "vehicle.lock".into(),
             ],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Connect Vehicle",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "backend", "label": "Telemetry Backend", "type": "select", "options": ["tessie", "tesla_fleet", "custom_rest"], "default": "tessie" },
+                    { "key": "vin", "label": "VIN / Vehicle ID", "type": "text", "required": true },
+                    { "key": "name", "label": "Vehicle Name", "type": "text", "required": true },
+                    { "key": "api_token", "label": "API Token", "type": "password" },
+                    { "key": "base_url", "label": "Custom REST Base URL", "type": "url" },
+                    { "key": "default_charge_limit_pct", "label": "Default Charge Limit (%)", "type": "number", "default": 80 }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "ev_vehicle_form".into(),
+                title: "Connect EV Telemetry".into(),
+                description: "Link a Tessie, Tesla Fleet, or custom REST vehicle endpoint.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["vin", "name"],
+                    "properties": {
+                        "vin": { "type": "string" },
+                        "name": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Vehicle" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Live battery SoC %, range (mi), charging kW & cabin temperature".into(),

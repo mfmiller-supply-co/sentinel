@@ -35,6 +35,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import { api, sentinelQueries, type LauncherApp, type WidgetInstance } from "../api/client";
+import { resourceHasPackageCamera } from "../components/security/securityHelpers";
 import { DailyBriefingWidget } from "./DailyBriefingWidget";
 import { FlipCalendarWidget, WorkspaceBrandWidget } from "./HeroWidgets";
 import { QuickControlsWidget } from "./QuickControlsWidget";
@@ -76,7 +77,7 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
         name: "Quick Controls",
         category: "Sentinel",
         description:
-            "Pin your favorite lights, rooms, Hatch sound machine, thermostats, and plugs for 1-tap Home Screen control",
+            "Pin your favorite lights, rooms, sound machines, thermostats, and plugs for 1-tap Home Screen control",
         icon: SlidersHorizontal,
         defaultColSpan: 6,
         minColSpan: 3,
@@ -263,7 +264,7 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
         type: "camera_previews",
         name: "Camera Snapshots",
         category: "Sentinel",
-        description: "Quick glance at UniFi Protect cameras with jump to live HD viewer",
+        description: "Quick glance at local cameras with jump to live HD viewer",
         icon: Camera,
         defaultColSpan: 6,
         minColSpan: 4,
@@ -306,7 +307,7 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
     },
     {
         type: "climate_control",
-        name: "Climate & Ecobee Thermostat",
+        name: "Climate & Thermostat",
         category: "Sentinel",
         description: "Tactile iPad thermostat dial, Heat/Cool/Auto/Off modes, humidity & indoor air quality",
         icon: Thermometer,
@@ -317,9 +318,9 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
     },
     {
         type: "lights_control",
-        name: "Lights & Hue Scenes",
+        name: "Lights & Room Scenes",
         category: "Sentinel",
-        description: "1-tap room/light toggles, touch brightness sliders, and Philips Hue scenes",
+        description: "1-tap room/light toggles, touch brightness sliders, and room scenes",
         icon: Lightbulb,
         defaultColSpan: 4,
         minColSpan: 3,
@@ -328,9 +329,9 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
     },
     {
         type: "appliances_status",
-        name: "Appliances (Bosch & LG)",
+        name: "Appliances & Sleep",
         category: "Sentinel",
-        description: "Live dishwasher, oven, washer & dryer cycle progress bars and countdowns",
+        description: "Live dishwasher, oven, washer, dryer & sleep machine status",
         icon: WashingMachine,
         defaultColSpan: 4,
         minColSpan: 3,
@@ -341,7 +342,7 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
         type: "smart_outlets",
         name: "Smart Outlets & Power",
         category: "Sentinel",
-        description: "Local TP-Link Kasa & Shelly plug toggles with real-time wattage load",
+        description: "Local smart plug toggles with real-time wattage load",
         icon: PlugZap,
         defaultColSpan: 4,
         minColSpan: 3,
@@ -350,7 +351,7 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
     },
     {
         type: "network_status",
-        name: "UniFi Network & PoE",
+        name: "Network & PoE",
         category: "Sentinel",
         description: "Live WAN latency, switch PoE wattage, access points & connected clients",
         icon: Network,
@@ -1248,12 +1249,7 @@ function CameraPreviewsWidget({ widget }: { widget: WidgetInstance }) {
         <div className="space-y-3">
             <div className={`grid gap-2 ${cameras.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
                 {cameras.map((cam) => {
-                    const state = (cam.state ?? {}) as Record<string, unknown>;
-                    const meta = (cam.metadata ?? {}) as Record<string, unknown>;
-                    const hasPkg =
-                        state.has_package_camera === true ||
-                        meta.has_package_camera === true ||
-                        (cam.model ?? "").toLowerCase().includes("doorbell pro");
+                    const hasPkg = resourceHasPackageCamera(cam);
                     const activeLens: CameraLens = hasPkg ? (lensByCam[cam.id] ?? "main") : "main";
                     const pipLens: CameraLens = activeLens === "main" ? "package" : "main";
 

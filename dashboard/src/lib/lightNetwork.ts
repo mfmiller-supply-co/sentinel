@@ -1,4 +1,4 @@
-import type { Resource } from "../api/client";
+import type { NormalizedLanClient, Resource } from "../api/client";
 
 export interface BulbWifiInfo {
     ssid: string;
@@ -50,8 +50,6 @@ function inferIsIot(ssid: string, network: string, vlan: number | null): boolean
 function chooseDisplayLabel(ssid: string, network: string, vlan: number | null): string {
     const netClean = network.trim();
     const netLower = netClean.toLowerCase();
-    // When UniFi places a client onto a specific VLAN (e.g. IoT, NoT, Sec, Guest),
-    // show that VLAN name prominently even if the physical SSID is still the main Wi-Fi!
     if (netClean && netLower !== "default" && netLower !== "lan") {
         return netClean;
     }
@@ -62,7 +60,7 @@ function chooseDisplayLabel(ssid: string, network: string, vlan: number | null):
 }
 
 /**
- * Extracts all LAN/VLAN Virtual Networks from the UniFi Network gateway resource (`state.networks`).
+ * Extracts all LAN/VLAN Virtual Networks from gateway resources (`state.networks`).
  */
 export function extractUniFiNetworks(resources: Resource[]): UniFiNetworkOption[] {
     const seen = new Set<string>();
@@ -98,61 +96,50 @@ export function extractUniFiNetworks(resources: Resource[]): UniFiNetworkOption[
 }
 
 /**
- * Extracts a live MAC & IP -> Wi-Fi SSID / VLAN lookup map from UniFi Network gateway
- * resources' `state.active_clients` array so smart-home bulbs immediately show which
- * network / VLAN they are connected to.
+ * Builds a live MAC & IP -> Wi-Fi SSID / VLAN lookup map from canonical
+ * `NormalizedLanClient[]` (`GET /api/v1/network/clients`) joined with gateway VLAN metadata.
  */
-export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWifiMap {
+export function buildLanClientWifiMap(
+    clients: NormalizedLanClient[],
+    resources: Resource[] = [],
+): UniFiClientWifiMap {
     const byMac = new Map<string, BulbWifiInfo>();
     const byIp = new Map<string, BulbWifiInfo>();
     const networks = extractUniFiNetworks(resources);
-    const netById = new Map(networks.map((n) => [n.id, n]));
+    const netByName = new Map(networks.map((n) => [n.name.toLowerCase(), n]));
     const netByVlan = new Map(networks.filter((n) => n.vlan !== null).map((n) => [n.vlan as number, n]));
 
-    for (const r of resources) {
-        const st =
-            typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
-        if (!Array.isArray(st.active_clients)) continue;
+    for (const c of clients) {
+        const ssid = typeof c.ssid === "string" ? c.ssid.trim() : "";
+        const rawNetwork = typeof c.vlan_name === "string" ? c.vlan_name.trim() : "";
+        const vlan = typeof c.vlan_id === "number" && Number.isFinite(c.vlan_id) ? c.vlan_id : null;
+        const matchedNet =
+            (rawNetwork ? netByName.get(rawNetwork.toLowerCase()) : undefined) ??
+            (vlan !== null ? netByVlan.get(vlan) : undefined);
+        const network = matchedNet?.name ?? rawNetwork;
+        if (!ssid && !network) continue;
 
-        for (const raw of st.active_clients) {
-            if (!raw || typeof raw !== "object") continue;
-            const c = raw as Record<string, unknown>;
-            const ssid = typeof c.essid === "string" ? c.essid.trim() : "";
-            const rawNetwork = typeof c.network === "string" ? c.network.trim() : "";
-            const vlan = typeof c.vlan === "number" && Number.isFinite(c.vlan) ? c.vlan : null;
-            const overrideEnabled = c.virtual_network_override_enabled === true;
-            const overrideId =
-                typeof c.virtual_network_override_id === "string" ? c.virtual_network_override_id.trim() : "";
-            const matchedNet =
-                (overrideEnabled && overrideId ? netById.get(overrideId) : undefined) ??
-                (vlan !== null ? netByVlan.get(vlan) : undefined);
-            const network = matchedNet?.name ?? rawNetwork;
-            if (!ssid && !network) continue;
+        const signalDbm = typeof c.rssi_dbm === "number" && Number.isFinite(c.rssi_dbm) ? c.rssi_dbm : null;
+        const ip = typeof c.ip === "string" ? c.ip.trim() : "";
+        const resolvedVlan = matchedNet?.vlan ?? vlan;
+        const info: BulbWifiInfo = {
+            ssid,
+            network,
+            vlan: resolvedVlan,
+            signalDbm,
+            isIot: matchedNet ? matchedNet.isIot : inferIsIot(ssid, network, resolvedVlan),
+            overrideEnabled: false,
+            overrideId: matchedNet?.id ?? "",
+            ip,
+            displayLabel: chooseDisplayLabel(ssid, network, resolvedVlan),
+        };
 
-            const signalDbm = typeof c.signal === "number" && Number.isFinite(c.signal) ? c.signal : null;
-            const ip = typeof c.ip === "string" ? c.ip.trim() : "";
-            const resolvedVlan = matchedNet?.vlan ?? vlan;
-            const info: BulbWifiInfo = {
-                ssid,
-                network,
-                vlan: resolvedVlan,
-                signalDbm,
-                isIot: matchedNet ? matchedNet.isIot : inferIsIot(ssid, network, resolvedVlan),
-                overrideEnabled,
-                overrideId,
-                ip,
-                displayLabel: chooseDisplayLabel(ssid, network, resolvedVlan),
-            };
-
-            if (typeof c.mac === "string") {
-                const norm = normalizeMacHex(c.mac);
-                if (norm.length === 12) {
-                    byMac.set(norm, info);
-                }
-            }
-            if (ip) {
-                byIp.set(ip, info);
-            }
+        const norm = normalizeMacHex(c.mac);
+        if (norm.length === 12) {
+            byMac.set(norm, info);
+        }
+        if (ip) {
+            byIp.set(ip, info);
         }
     }
 
@@ -160,12 +147,23 @@ export function extractUniFiClientWifiMap(resources: Resource[]): UniFiClientWif
 }
 
 /**
- * Resolves a bulb's live Wi-Fi SSID / VLAN by matching UniFi `active_clients` first
- * (by MAC/serial or IP), falling back to backend-persisted `metadata.wifi_ssid` / `wifi_network`.
+ * Compatibility wrapper around `buildLanClientWifiMap` accepting `(resources, lanClients)`.
+ */
+export function extractUniFiClientWifiMap(
+    resources: Resource[],
+    lanClients: NormalizedLanClient[] = [],
+): UniFiClientWifiMap {
+    return buildLanClientWifiMap(lanClients, resources);
+}
+
+/**
+ * Resolves a light/device's live Wi-Fi SSID / VLAN by matching canonical `NormalizedLanClient`
+ * lookups (by MAC/serial or IP), falling back to persisted `metadata.wifi_ssid` / `state.wifi_ssid`.
  */
 export function resolveBulbWifiInfo(
     target: {
         serial?: string;
+        mac?: string;
         ip?: string;
         metadata?: Record<string, unknown>;
         state?: Record<string, unknown>;
@@ -175,15 +173,21 @@ export function resolveBulbWifiInfo(
     const meta = target.metadata ?? {};
     const st = target.state ?? {};
 
-    const rawSerial = target.serial ?? (typeof meta.lifx_serial === "string" ? meta.lifx_serial : "");
-    const serialHex = normalizeMacHex(rawSerial);
+    const rawMacOrSerial =
+        target.mac ??
+        target.serial ??
+        (typeof meta.mac === "string" ? meta.mac : undefined) ??
+        (typeof st.mac === "string" ? st.mac : undefined) ??
+        (typeof meta.serial === "string" ? meta.serial : undefined) ??
+        (typeof st.serial === "string" ? st.serial : "");
+    const macHex = normalizeMacHex(rawMacOrSerial);
     const ip =
         (target.ip && target.ip.trim()) ||
-        (typeof meta.lifx_ip === "string" ? meta.lifx_ip.trim() : "") ||
-        (typeof st.ip === "string" ? st.ip.trim() : "");
+        (typeof st.ip === "string" ? st.ip.trim() : "") ||
+        (typeof meta.ip === "string" ? meta.ip.trim() : "");
 
-    if (serialHex.length === 12) {
-        const hit = wifiMap.byMac.get(serialHex);
+    if (macHex.length === 12) {
+        const hit = wifiMap.byMac.get(macHex);
         if (hit) return hit;
     }
     if (ip) {

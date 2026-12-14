@@ -2071,7 +2071,7 @@ export function HouseTwinPage() {
         ? (libraryState.placed.find((p) => p.id === selectedPlacedAssetId) ?? null)
         : null;
 
-    // Interior room window glow at night from active Hue/LIFX/smart lights
+    // Interior room window glow at night from active smart lights
     const roomLightGlows = useMemo(
         () => (scene ? matchRoomLightGlows(resources, pins, scene) : []),
         [resources, pins, scene],

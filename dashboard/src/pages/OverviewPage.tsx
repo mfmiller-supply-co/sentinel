@@ -149,7 +149,7 @@ export function OverviewPage() {
                     {pinnedResources.length === 0 ? (
                         <EmptyState
                             title="No resources discovered yet"
-                            description="Configure UniFi Protect or the local simulator under Integrations to begin discovery."
+                            description="Configure an integration or the local simulator under Integrations to begin discovery."
                         />
                     ) : (
                         <div className="divide-y divide-[var(--border-subtle)]">

@@ -2,15 +2,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use sentinel_core::{
-    AppleHomeMode, Capability, IntegrationDescriptor, IntegrationInstanceId, ResourceHealth,
-    ResourceKind,
+pub use sentinel_core::{
+    AppleHomeMode, CameraClipExport, CameraTimelineEvent, Capability, DetectedObjectBox,
+    IntegrationDescriptor, IntegrationInstanceId, MetricValue, NormalizedLanClient, Resource,
+    ResourceHealth, ResourceKind, StreamEndpoint, StreamSource, TelemetrySample,
+    canonicalize_metric_name, metrics,
 };
 
 #[derive(Debug, Error)]
@@ -60,42 +63,76 @@ pub struct ProviderCommandResult {
     pub output: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StreamEndpoint {
-    pub rtsp_url: String,
-    pub codec_video: String,
-    pub codec_audio: String,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-}
+/// Optional Media Lane capability implemented by camera and NVR providers.
+#[async_trait]
+pub trait CameraMediaProvider: Send + Sync {
+    async fn fetch_snapshot(
+        &self,
+        instance_id: IntegrationInstanceId,
+        config: &Value,
+        external_id: &str,
+        lens_id: &str,
+    ) -> IntegrationResult<Vec<u8>>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DetectedObjectBox {
-    pub object_type: String,
-    /// Normalized horizontal center in [0.0, 1.0] (left -> right)
-    pub u: f32,
-    /// Normalized bottom edge in [0.0, 1.0] (top -> bottom, i.e., feet / tires on ground)
-    pub v_bottom: f32,
-    /// Normalized width in [0.0, 1.0]
-    pub w: f32,
-    /// Normalized height in [0.0, 1.0]
-    pub h: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confidence: Option<u32>,
-}
+    async fn provision_stream(
+        &self,
+        instance_id: IntegrationInstanceId,
+        config: &Value,
+        external_id: &str,
+        lens_id: &str,
+        quality: &str,
+    ) -> IntegrationResult<StreamEndpoint>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CameraTimelineEvent {
-    pub id: String,
-    pub event_type: String,
-    pub start_ms: i64,
-    pub end_ms: Option<i64>,
-    pub score: Option<u32>,
-    pub smart_detect_types: Vec<String>,
-    pub has_thumbnail: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub detected_boxes: Vec<DetectedObjectBox>,
+    async fn list_camera_timeline(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        _config: &Value,
+        _external_id: &str,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+    ) -> IntegrationResult<Vec<CameraTimelineEvent>> {
+        Err(IntegrationError::UnsupportedCommand(
+            "recorded timeline not supported by provider".to_string(),
+        ))
+    }
+
+    async fn fetch_snapshot_at(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        _config: &Value,
+        _external_id: &str,
+        _lens_id: &str,
+        _ts: DateTime<Utc>,
+    ) -> IntegrationResult<Vec<u8>> {
+        Err(IntegrationError::UnsupportedCommand(
+            "historical timeline snapshots not supported by provider".to_string(),
+        ))
+    }
+
+    async fn fetch_event_thumbnail(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        _config: &Value,
+        _external_id: &str,
+        _thumbnail_id: &str,
+    ) -> IntegrationResult<Vec<u8>> {
+        Err(IntegrationError::UnsupportedCommand(
+            "event thumbnails not supported by provider".to_string(),
+        ))
+    }
+
+    async fn export_camera_clip(
+        &self,
+        _instance_id: IntegrationInstanceId,
+        _config: &Value,
+        _external_id: &str,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+    ) -> IntegrationResult<CameraClipExport> {
+        Err(IntegrationError::UnsupportedCommand(
+            "recorded clip export not supported by provider".to_string(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -127,97 +164,41 @@ pub trait IntegrationProvider: Send + Sync {
         input: &Value,
     ) -> IntegrationResult<ProviderCommandResult>;
 
-    async fn fetch_snapshot(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-    ) -> IntegrationResult<Vec<u8>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "snapshots not supported by provider".to_string(),
-        ))
+    /// Returns `Some(self)` when this provider exposes camera media operations on the Media Lane.
+    fn as_media_provider(&self) -> Option<&dyn CameraMediaProvider> {
+        None
     }
 
-    async fn fetch_package_snapshot(
+    /// Attaches the runtime Telemetry Bus sink so providers can emit `TelemetrySample`s directly.
+    fn attach_telemetry_sink(&self, _tx: mpsc::Sender<TelemetrySample>) {}
+
+    /// Hook executed during discovery sync so a provider can enrich/merge discovered resources
+    /// (e.g., attaching LAN client IPs/VLANs or reconciling groups) and return `external_id`s
+    /// of stale resources that should be pruned.
+    fn reconcile_discovery(
         &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-    ) -> IntegrationResult<Vec<u8>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "package camera snapshots not supported by provider".to_string(),
-        ))
+        _existing: &[Resource],
+        _lan_clients: &[NormalizedLanClient],
+        _discovered: &mut Vec<DiscoveredResource>,
+    ) -> Vec<String> {
+        Vec::new()
     }
 
-    async fn provision_stream(
+    /// Hook executed before `execute_command` so a provider can enrich command input with
+    /// sibling/group/network hints without leaking provider internals into the application layer.
+    fn prepare_command_input(
         &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-    ) -> IntegrationResult<StreamEndpoint> {
-        Err(IntegrationError::UnsupportedCommand(
-            "video streaming not supported by provider".to_string(),
-        ))
+        _target: &Resource,
+        _instance_resources: &[Resource],
+        _lan_clients: &[NormalizedLanClient],
+        _command_name: &str,
+        _input: &mut Value,
+    ) {
     }
 
-    async fn provision_package_stream(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-    ) -> IntegrationResult<StreamEndpoint> {
-        Err(IntegrationError::UnsupportedCommand(
-            "package camera streaming not supported by provider".to_string(),
-        ))
-    }
-
-    async fn list_camera_timeline(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-        _start_ms: i64,
-        _end_ms: i64,
-    ) -> IntegrationResult<Vec<CameraTimelineEvent>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "recorded timeline not supported by provider".to_string(),
-        ))
-    }
-
-    async fn fetch_snapshot_at(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-        _ts_ms: i64,
-    ) -> IntegrationResult<Vec<u8>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "historical timeline snapshots not supported by provider".to_string(),
-        ))
-    }
-
-    async fn fetch_event_thumbnail(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _event_id: &str,
-    ) -> IntegrationResult<Vec<u8>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "event thumbnails not supported by provider".to_string(),
-        ))
-    }
-
-    async fn export_camera_clip(
-        &self,
-        _instance_id: IntegrationInstanceId,
-        _config: &Value,
-        _external_resource_id: &str,
-        _start_ms: i64,
-        _end_ms: i64,
-    ) -> IntegrationResult<Vec<u8>> {
-        Err(IntegrationError::UnsupportedCommand(
-            "recorded clip export not supported by provider".to_string(),
-        ))
+    /// Extracts canonical LAN client presence records from discovered resources or cached state.
+    fn extract_lan_clients(&self, _resources: &[DiscoveredResource]) -> Vec<NormalizedLanClient> {
+        Vec::new()
     }
 }
 
@@ -245,5 +226,20 @@ impl IntegrationRegistry {
     #[must_use]
     pub fn descriptors(&self) -> Vec<IntegrationDescriptor> {
         self.providers.values().map(|p| p.descriptor()).collect()
+    }
+
+    #[must_use]
+    pub fn providers(&self) -> Vec<Arc<dyn IntegrationProvider>> {
+        self.providers.values().cloned().collect()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.providers.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.providers.is_empty()
     }
 }

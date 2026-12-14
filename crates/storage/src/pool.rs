@@ -293,6 +293,42 @@ impl Database {
         })
         .await
     }
+
+    pub async fn insert_telemetry_batch(
+        &self,
+        samples: Vec<sentinel_core::TelemetrySample>,
+    ) -> StorageResult<usize> {
+        if samples.is_empty() {
+            return Ok(0);
+        }
+        self.run(move |conn| crate::repositories::insert_telemetry_batch_sync(conn, &samples))
+            .await
+    }
+
+    pub async fn query_telemetry_series(
+        &self,
+        query: crate::repositories::TelemetrySeriesQuery,
+    ) -> StorageResult<Vec<crate::repositories::TelemetryPointRow>> {
+        self.run(move |conn| crate::repositories::query_telemetry_series_sync(conn, &query))
+            .await
+    }
+
+    pub async fn downsample_and_prune_telemetry(
+        &self,
+        raw_retention_days: i64,
+        five_min_retention_days: i64,
+    ) -> StorageResult<(usize, usize)> {
+        let now = chrono::Utc::now();
+        self.run(move |conn| {
+            crate::repositories::downsample_and_prune_telemetry_sync(
+                conn,
+                raw_retention_days,
+                five_min_retention_days,
+                now,
+            )
+        })
+        .await
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

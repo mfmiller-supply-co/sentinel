@@ -944,7 +944,10 @@ function ElectricalGridCanvas({
             heatingZones.length > 0 ? "heating" : coolingZones.length > 0 ? "cooling" : "idle";
 
         const netDevices = resources.filter((r) => (r.kind as string) === "network_device");
-        const rackPoeWatts = netDevices.reduce((sum, d) => sum + (asNum(asState(d).poe_watts) ?? 0), 0);
+        const rackPoeWatts = netDevices.reduce((sum, d) => {
+            const st = asState(d);
+            return sum + (asNum(st.power_w) ?? asNum(st.poe_power_w) ?? asNum(st.poe_watts) ?? 0);
+        }, 0);
         const totalClients = netDevices.reduce(
             (sum, d) => sum + (asNum(asState(d).connected_clients) ?? 0),
             0,
@@ -962,7 +965,10 @@ function ElectricalGridCanvas({
         const outlets = resources.filter(
             (r) => (r.kind as string) === "outlet" || (r.kind as string) === "switch",
         );
-        const smartOutletWatts = outlets.reduce((sum, o) => sum + (asNum(asState(o).power_watts) ?? 0), 0);
+        const smartOutletWatts = outlets.reduce((sum, o) => {
+            const st = asState(o);
+            return sum + (asNum(st.power_w) ?? asNum(st.power_watts) ?? 0);
+        }, 0);
 
         const meteredWatts = rackPoeWatts + smartOutletWatts;
         const totalLiveWatts = meteredWatts + hvacWatts + estLightsWatts + (energy?.live.overhead_watts ?? 0);
@@ -1107,10 +1113,10 @@ function ElectricalGridCanvas({
                     const indoor = hvacAssets.find((a) => a.id.includes("air-handler"));
                     const avgTemp =
                         liveTelemetry.thermostats.length > 0
-                            ? liveTelemetry.thermostats.reduce(
-                                  (s, t) => s + (asNum(asState(t).current_temp_f) ?? 70),
-                                  0,
-                              ) / liveTelemetry.thermostats.length
+                            ? liveTelemetry.thermostats.reduce((s, t) => {
+                                  const st = asState(t);
+                                  return s + (asNum(st.temp_f) ?? asNum(st.current_temp_f) ?? 70);
+                              }, 0) / liveTelemetry.thermostats.length
                             : null;
                     downstreamLoads.push({
                         nodeKind: "load",
@@ -1153,7 +1159,7 @@ function ElectricalGridCanvas({
                     const rackUps = netAssets.find((a) => a.id.includes("ups"));
                     downstreamLoads.push({
                         nodeKind: "load",
-                        title: rackSwitch?.name ?? "UniFi Core Rack & PoE",
+                        title: rackSwitch?.name ?? "Core Rack & PoE",
                         subtitle: `${liveTelemetry.totalClients} clients · Gateway + Switch + APs`,
                         category: "network",
                         accent: "var(--status-info)",
@@ -1196,7 +1202,7 @@ function ElectricalGridCanvas({
                     downstreamLoads.push({
                         nodeKind: "load",
                         title: "Whole-Home Smart Lighting",
-                        subtitle: `Philips Hue & LIFX (${liveTelemetry.lightsCount} lights)`,
+                        subtitle: `Smart Lighting (${liveTelemetry.lightsCount} lights)`,
                         category: "lighting",
                         accent: "var(--status-warn)",
                         liveWatts:
@@ -2028,8 +2034,7 @@ function ElectricalGridCanvas({
                         <div className="mt-3 space-y-2.5 text-xs">
                             <p className="text-[12px] text-[var(--text-secondary)]">
                                 Primary 240V split-phase utility feed ({selectedNode.data.meterModel}). Totals
-                                combine live UniFi PoE, smart outlets, and active Ecobee HVAC runtime
-                                estimates.
+                                combine live network PoE, smart outlets, and active HVAC runtime estimates.
                             </p>
                             <Link to="/stats" className="block">
                                 <Button size="sm" variant="secondary" className="w-full">

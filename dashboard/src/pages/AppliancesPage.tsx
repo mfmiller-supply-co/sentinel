@@ -1,66 +1,55 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock, Plug, Plus, RefreshCw } from "lucide-react";
-import { api, sentinelQueries, type IntegrationInstance, type Resource } from "../api/client";
+import {
+    api,
+    sentinelQueries,
+    type IntegrationDescriptor,
+    type IntegrationInstance,
+    type Resource,
+} from "../api/client";
 import { AppliancesSection, SmartPlugsSection } from "../components/appliances/ApplianceDeviceCards";
 import { asBool, asNum, asState, providerStatusTone } from "../components/appliances/applianceHelpers";
 import {
-    BoschHomeConnectSetupCard,
-    LgThinQSetupCard,
-    SmartLifeSetupCard,
+    descriptorCategory,
+    SchemaIntegrationSetupCard,
 } from "../components/appliances/CloudApplianceSetupCards";
-import {
-    BlueairSetupCard,
-    FrigidaireSetupCard,
-    HatchSetupCard,
-    HomeAssistantSetupCard,
-} from "../components/appliances/LocalAndSleepSetupCards";
 import { DeviceAssignmentModal } from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import {
     EvVehicleControlCard,
-    EvVehicleSetupCard,
     GarageDoorControlCard,
     LockControlCard,
-    LocksGarageSetupCard,
-    MediaHubSetupCard,
     MediaPlayerControlCard,
-    MqttBridgeSetupCard,
     SafetySensorCard,
 } from "../components/UniversalHardwareCards";
 import { ModalDialog, StatusDot } from "../components/ui";
 import { toast } from "../store/toastStore";
 
-type BrandKey =
-    | "hatch_rest"
-    | "mqtt_bridge"
-    | "media_hub"
-    | "locks_garage"
-    | "ev_vehicle"
-    | "blueair"
-    | "frigidaire"
-    | "tuya_smart_life"
-    | "lg_thinq"
-    | "bosch_home_connect"
-    | "home_assistant";
+const DEVICE_CATALOG_CAPABILITIES = new Set([
+    "appliance_control",
+    "sound_machine",
+    "lock_control",
+    "cover_control",
+    "media_playback",
+    "vehicle_control",
+]);
 
-const BRAND_CATALOG: Array<{ key: BrandKey; label: string; subtitle: string }> = [
-    { key: "hatch_rest", label: "Hatch", subtitle: "Sound machines & nightlights" },
-    { key: "mqtt_bridge", label: "MQTT / Zigbee", subtitle: "Zigbee2MQTT, leak & sensors" },
-    { key: "media_hub", label: "Sonos & Plex", subtitle: "Whole-home media & TV" },
-    { key: "locks_garage", label: "Locks & Garage", subtitle: "Ratgdo, OpenGarage & locks" },
-    { key: "ev_vehicle", label: "EV / Tesla", subtitle: "Battery, climate & charging" },
-    { key: "blueair", label: "Blueair", subtitle: "Air purifiers" },
-    { key: "frigidaire", label: "Frigidaire", subtitle: "Dehumidifiers & ACs" },
-    { key: "tuya_smart_life", label: "Smart Life", subtitle: "Smart plugs" },
-    { key: "lg_thinq", label: "LG ThinQ", subtitle: "Washer, dryer & fridge" },
-    { key: "bosch_home_connect", label: "Bosch", subtitle: "Dishwasher" },
-    { key: "home_assistant", label: "Home Assistant", subtitle: "Bridge" },
-];
+function isDeviceSetupDescriptor(desc: IntegrationDescriptor): boolean {
+    const cat = descriptorCategory(desc);
+    if (cat === "appliance" || cat === "sleep" || cat === "bridge") {
+        return true;
+    }
+    return desc.supported_capabilities.some((c) => DEVICE_CATALOG_CAPABILITIES.has(String(c)));
+}
 
 export function AppliancesPage() {
     const qc = useQueryClient();
     const { data: resources = [], isFetching: resourcesFetching } = useQuery(sentinelQueries.resources());
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+    });
     const { data: integrations = [] } = useQuery({
         queryKey: ["integrations"],
         queryFn: api.listIntegrations,
@@ -71,11 +60,36 @@ export function AppliancesPage() {
         queryFn: api.listHouseholdMembers,
         staleTime: 30_000,
     });
+
     const [pendingCmdId, setPendingCmdId] = useState<string | null>(null);
     const [showSchedules, setShowSchedules] = useState(false);
     const [addSheetOpen, setAddSheetOpen] = useState(false);
-    const [selectedBrand, setSelectedBrand] = useState<BrandKey>("hatch_rest");
+    const [selectedProviderKey, setSelectedProviderKey] = useState<string>("");
     const [assigningDevice, setAssigningDevice] = useState<Resource | null>(null);
+
+    const deviceDescriptors = useMemo(() => descriptors.filter(isDeviceSetupDescriptor), [descriptors]);
+
+    const activeProviderKey = useMemo(() => {
+        if (selectedProviderKey && deviceDescriptors.some((d) => d.provider_key === selectedProviderKey)) {
+            return selectedProviderKey;
+        }
+        return deviceDescriptors[0]?.provider_key ?? "";
+    }, [deviceDescriptors, selectedProviderKey]);
+
+    const activeDescriptor = useMemo(
+        () => deviceDescriptors.find((d) => d.provider_key === activeProviderKey) ?? null,
+        [activeProviderKey, deviceDescriptors],
+    );
+
+    const instanceByProvider = useMemo(() => {
+        const map = new Map<string, IntegrationInstance>();
+        for (const inst of integrations) {
+            if (!map.has(inst.provider_key)) {
+                map.set(inst.provider_key, inst);
+            }
+        }
+        return map;
+    }, [integrations]);
 
     const outlets = resources.filter(
         (r) => (r.kind as string) === "outlet" || (r.kind as string) === "switch",
@@ -111,41 +125,18 @@ export function AppliancesPage() {
     });
 
     const onOutlets = outlets.filter((o) => asBool(asState(o).on) === true);
-    const totalWatts = outlets.reduce((sum, o) => sum + (asNum(asState(o).power_watts) ?? 0), 0);
-
-    const hatchInstance = integrations.find((i) => i.provider_key === "hatch_rest") ?? null;
-    const mqttInstance = integrations.find((i) => i.provider_key === "mqtt_bridge") ?? null;
-    const mediaInstance = integrations.find((i) => i.provider_key === "media_hub") ?? null;
-    const locksInstance = integrations.find((i) => i.provider_key === "locks_garage") ?? null;
-    const evInstance = integrations.find((i) => i.provider_key === "ev_vehicle") ?? null;
-    const lgInstance = integrations.find((i) => i.provider_key === "lg_thinq") ?? null;
-    const boschInstance = integrations.find((i) => i.provider_key === "bosch_home_connect") ?? null;
-    const tuyaInstance = integrations.find((i) => i.provider_key === "tuya_smart_life") ?? null;
-    const haInstance = integrations.find((i) => i.provider_key === "home_assistant") ?? null;
-    const blueairInstance = integrations.find((i) => i.provider_key === "blueair") ?? null;
-    const frigidaireInstance = integrations.find((i) => i.provider_key === "frigidaire") ?? null;
-
-    const instanceByBrand: Record<BrandKey, IntegrationInstance | null> = {
-        hatch_rest: hatchInstance,
-        mqtt_bridge: mqttInstance,
-        media_hub: mediaInstance,
-        locks_garage: locksInstance,
-        ev_vehicle: evInstance,
-        blueair: blueairInstance,
-        frigidaire: frigidaireInstance,
-        tuya_smart_life: tuyaInstance,
-        lg_thinq: lgInstance,
-        bosch_home_connect: boschInstance,
-        home_assistant: haInstance,
-    };
+    const totalWatts = outlets.reduce(
+        (sum, o) => sum + (asNum(asState(o).power_w) ?? asNum(asState(o).power_watts) ?? 0),
+        0,
+    );
 
     const countForInstance = (inst: IntegrationInstance | null) =>
         inst ? resources.filter((r) => r.integration_instance_id === inst.id).length : 0;
 
-    const connectedBrands = BRAND_CATALOG.filter((b) => instanceByBrand[b.key] !== null);
+    const connectedDescriptors = deviceDescriptors.filter((d) => instanceByProvider.has(d.provider_key));
 
-    const openBrandSheet = (brand: BrandKey) => {
-        setSelectedBrand(brand);
+    const openProviderSheet = (providerKey: string) => {
+        setSelectedProviderKey(providerKey);
         setAddSheetOpen(true);
     };
 
@@ -250,7 +241,7 @@ export function AppliancesPage() {
         safetySensors.length;
 
     return (
-        <div className="w-full space-y-5 pb-24 md:pb-8">
+        <div className="w-full min-w-0 space-y-5 pb-24 md:pb-8">
             {/* Clean Native Header Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 md:mb-6">
                 <div className="min-w-0">
@@ -258,7 +249,7 @@ export function AppliancesPage() {
                         Devices
                     </h1>
                     {summaryParts.length > 0 && (
-                        <p className="text-[13px] text-[var(--text-muted)] md:mt-0.5">
+                        <p className="text-[13px] tabular-nums text-[var(--text-muted)] md:mt-0.5">
                             {summaryParts.join(" · ")}
                         </p>
                     )}
@@ -319,18 +310,18 @@ export function AppliancesPage() {
                         No devices yet
                     </h2>
                     <p className="mt-1 max-w-sm text-[13.5px] leading-relaxed text-[var(--text-muted)]">
-                        Connect your air purifiers, dehumidifiers, smart plugs, or appliances.
+                        Connect your air purifiers, dehumidifiers, sound machines, smart plugs, or appliances.
                     </p>
                     <div className="mt-5 flex flex-wrap justify-center gap-2">
-                        {BRAND_CATALOG.map((brand) => (
+                        {deviceDescriptors.map((desc) => (
                             <button
-                                key={brand.key}
+                                key={desc.provider_key}
                                 type="button"
-                                onClick={() => openBrandSheet(brand.key)}
+                                onClick={() => openProviderSheet(desc.provider_key)}
                                 className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] active:scale-[0.97]"
                             >
                                 <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                {brand.label}
+                                {desc.display_name}
                             </button>
                         ))}
                     </div>
@@ -345,7 +336,7 @@ export function AppliancesPage() {
                 onCommand={(req) => cmdMut.mutate(req)}
             />
 
-            {/* Appliances (Air Purifiers, Dehumidifiers, Washers, Dishwashers) */}
+            {/* Appliances (Air Purifiers, Dehumidifiers, Sound Machines, Washers, Dishwashers) */}
             <AppliancesSection
                 appliances={appliances}
                 householdMembers={householdMembers}
@@ -418,7 +409,7 @@ export function AppliancesPage() {
                 </section>
             )}
 
-            {/* MQTT Leak & Contact Safety Sensors */}
+            {/* Leak & Contact Safety Sensors */}
             {safetySensors.length > 0 && (
                 <section className="space-y-3">
                     <h2 className="px-1 text-[13px] font-semibold tracking-tight text-[var(--text-muted)]">
@@ -433,26 +424,28 @@ export function AppliancesPage() {
             )}
 
             {/* Quiet Connected Accounts Strip (tap any to sync or disconnect) */}
-            {connectedBrands.length > 0 && (
+            {connectedDescriptors.length > 0 && (
                 <section className="space-y-2 pt-1">
                     <h2 className="px-1 text-[12px] font-semibold text-[var(--text-muted)]">
                         Connected Accounts
                     </h2>
                     <div className="flex flex-wrap gap-2">
-                        {connectedBrands.map((brand) => {
-                            const inst = instanceByBrand[brand.key];
+                        {connectedDescriptors.map((desc) => {
+                            const inst = instanceByProvider.get(desc.provider_key) ?? null;
                             if (!inst) return null;
                             const count = countForInstance(inst);
                             return (
                                 <button
-                                    key={brand.key}
+                                    key={desc.provider_key}
                                     type="button"
-                                    onClick={() => openBrandSheet(brand.key)}
+                                    onClick={() => openProviderSheet(desc.provider_key)}
                                     className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-surface)] px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]/70 transition hover:bg-[var(--bg-hover)] active:scale-[0.97]"
                                 >
                                     <StatusDot tone={providerStatusTone(inst)} />
-                                    <span>{brand.label}</span>
-                                    <span className="text-[11.5px] text-[var(--text-muted)]">{count}</span>
+                                    <span>{desc.display_name}</span>
+                                    <span className="text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                                        {count}
+                                    </span>
                                 </button>
                             );
                         })}
@@ -460,24 +453,24 @@ export function AppliancesPage() {
                 </section>
             )}
 
-            {/* Add / Manage Account Bottom Sheet */}
+            {/* Schema-Driven Add / Manage Device Sheet */}
             <ModalDialog
                 open={addSheetOpen}
                 onOpenChange={setAddSheetOpen}
                 title="Add Device"
-                description="Choose a brand to connect or manage."
+                description="Choose an integration to connect or manage."
                 size="md"
             >
                 <div className="space-y-4">
                     <div className="flex flex-wrap gap-1.5">
-                        {BRAND_CATALOG.map((brand) => {
-                            const active = selectedBrand === brand.key;
-                            const connected = instanceByBrand[brand.key] !== null;
+                        {deviceDescriptors.map((desc) => {
+                            const active = activeProviderKey === desc.provider_key;
+                            const connected = instanceByProvider.has(desc.provider_key);
                             return (
                                 <button
-                                    key={brand.key}
+                                    key={desc.provider_key}
                                     type="button"
-                                    onClick={() => setSelectedBrand(brand.key)}
+                                    onClick={() => setSelectedProviderKey(desc.provider_key)}
                                     className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition active:scale-[0.97] ${
                                         active
                                             ? "bg-[var(--accent)] text-[var(--accent-fg)]"
@@ -491,126 +484,20 @@ export function AppliancesPage() {
                                             }`}
                                         />
                                     )}
-                                    {brand.label}
+                                    {desc.display_name}
                                 </button>
                             );
                         })}
                     </div>
 
-                    {selectedBrand === "hatch_rest" && (
-                        <HatchSetupCard
-                            instance={hatchInstance}
-                            resourceCount={countForInstance(hatchInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "mqtt_bridge" && (
-                        <MqttBridgeSetupCard
-                            instance={mqttInstance}
-                            resourceCount={countForInstance(mqttInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "media_hub" && (
-                        <MediaHubSetupCard
-                            instance={mediaInstance}
-                            resourceCount={countForInstance(mediaInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "locks_garage" && (
-                        <LocksGarageSetupCard
-                            instance={locksInstance}
-                            resourceCount={countForInstance(locksInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "ev_vehicle" && (
-                        <EvVehicleSetupCard
-                            instance={evInstance}
-                            resourceCount={countForInstance(evInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "blueair" && (
-                        <BlueairSetupCard
-                            instance={blueairInstance}
-                            resourceCount={countForInstance(blueairInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "frigidaire" && (
-                        <FrigidaireSetupCard
-                            instance={frigidaireInstance}
-                            resourceCount={countForInstance(frigidaireInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "tuya_smart_life" && (
-                        <SmartLifeSetupCard
-                            instance={tuyaInstance}
-                            resourceCount={countForInstance(tuyaInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "lg_thinq" && (
-                        <LgThinQSetupCard
-                            instance={lgInstance}
-                            resourceCount={countForInstance(lgInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "bosch_home_connect" && (
-                        <BoschHomeConnectSetupCard
-                            instance={boschInstance}
-                            resourceCount={countForInstance(boschInstance)}
-                            onConnected={handleConnected}
-                            onRestart={(id) => restartMut.mutate(id)}
-                            onDelete={(id) => deleteMut.mutate(id)}
-                            restarting={restartMut.isPending}
-                            deleting={deleteMut.isPending}
-                        />
-                    )}
-                    {selectedBrand === "home_assistant" && (
-                        <HomeAssistantSetupCard
-                            instance={haInstance}
-                            resourceCount={countForInstance(haInstance)}
+                    {activeDescriptor && (
+                        <SchemaIntegrationSetupCard
+                            key={activeDescriptor.provider_key}
+                            descriptor={activeDescriptor}
+                            instance={instanceByProvider.get(activeDescriptor.provider_key) ?? null}
+                            resourceCount={countForInstance(
+                                instanceByProvider.get(activeDescriptor.provider_key) ?? null,
+                            )}
                             onConnected={handleConnected}
                             onRestart={(id) => restartMut.mutate(id)}
                             onDelete={(id) => deleteMut.mutate(id)}

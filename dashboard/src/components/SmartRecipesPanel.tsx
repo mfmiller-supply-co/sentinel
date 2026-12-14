@@ -127,7 +127,7 @@ export function SmartRecipesPanel() {
                         : "Automatically display Do Not Disturb at night and Welcome in the morning.",
                 icon: "quiet",
                 available: doorbells.length > 0,
-                unavailableHint: "Requires a UniFi G4 Doorbell",
+                unavailableHint: "Requires a doorbell",
                 build: () => {
                     const now = new Date().toISOString();
                     return [
@@ -176,7 +176,7 @@ export function SmartRecipesPanel() {
                     : "Brighten a lamp whenever someone rings the doorbell.",
                 icon: "ring",
                 available: doorbells.length > 0 && Boolean(alertLamp),
-                unavailableHint: "Requires a doorbell and a Hue lamp",
+                unavailableHint: "Requires a doorbell and a dimmable light",
                 build: () => {
                     const now = new Date().toISOString();
                     return [

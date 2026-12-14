@@ -500,6 +500,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/network/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_network_clients"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/preferences": {
         parameters: {
             query?: never;
@@ -740,6 +756,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/architecture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_system_architecture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/backup": {
         parameters: {
             query?: never;
@@ -764,6 +796,38 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_system_diagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telemetry/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_telemetry_ingest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telemetry/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_telemetry_series"];
         put?: never;
         post?: never;
         delete?: never;
@@ -920,6 +984,69 @@ export interface components {
          * @enum {string}
          */
         AppleHomeMode: "not_applicable" | "native_direct" | "bridged_by_sentinel" | "eligible_not_published";
+        ArchitectureBusLaneDto: {
+            active_metrics?: components["schemas"]["ArchitectureMetricSummaryDto"][];
+            description: string;
+            label: string;
+            lane_id: string;
+            media_providers?: string[];
+            schema_validated_commands: number;
+            status: string;
+            /** Format: int64 */
+            throughput_per_min: number;
+            /** Format: int64 */
+            total_count: number;
+            tracked_lan_clients: number;
+            tracked_resources: number;
+        };
+        ArchitectureConsumerNodeDto: {
+            /** Format: int64 */
+            active_count: number;
+            consumer_id: string;
+            label: string;
+            status: string;
+            subscribed_lanes: string[];
+        };
+        ArchitectureEdgeDto: {
+            from: string;
+            lane_id: string;
+            /** Format: int64 */
+            rate_per_min: number;
+            to: string;
+        };
+        ArchitectureMetricSummaryDto: {
+            /** Format: date-time */
+            latest_ts?: string | null;
+            latest_value?: components["schemas"]["MetricValue"] | null;
+            metric: string;
+            /** Format: int64 */
+            rate_per_min: number;
+            /** Format: int64 */
+            sample_count: number;
+            unit?: string | null;
+        };
+        ArchitectureProviderNodeDto: {
+            active_lanes: string[];
+            capabilities: string[];
+            category: string;
+            display_name: string;
+            enabled_instances: number;
+            health_status: string;
+            instance_count: number;
+            locality: string;
+            provider_key: string;
+            resource_count: number;
+            /** Format: int64 */
+            telemetry_samples_last_min: number;
+        };
+        ArchitectureTopologyDto: {
+            consumers: components["schemas"]["ArchitectureConsumerNodeDto"][];
+            flows: components["schemas"]["ArchitectureEdgeDto"][];
+            /** Format: date-time */
+            generated_at: string;
+            lanes: components["schemas"]["ArchitectureBusLaneDto"][];
+            providers: components["schemas"]["ArchitectureProviderNodeDto"][];
+        };
         AuditRecordDto: {
             action: string;
             actor_label: string;
@@ -1073,7 +1200,7 @@ export interface components {
             supported_events: string[];
         };
         /** @enum {string} */
-        CapabilityKind: "switchable" | "dimmable" | "color_control" | "color_temp_control" | "scene_activatable" | "climate_control" | "air_quality_sensing" | "appliance_control" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "leak_sensing" | "lock_control" | "cover_control" | "media_playback" | "vehicle_control" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime";
+        CapabilityKind: "switchable" | "dimmable" | "color_control" | "color_temp_control" | "scene_activatable" | "climate_control" | "air_quality_sensing" | "appliance_control" | "streamable" | "recordable" | "motion_sensing" | "occupancy_sensing" | "temperature_sensing" | "humidity_sensing" | "light_sensing" | "contact_sensing" | "leak_sensing" | "lock_control" | "cover_control" | "media_playback" | "vehicle_control" | "doorbell" | "two_way_audio" | "energy_monitoring" | "restartable" | "health_reporting" | "network_connectivity" | "battery_monitoring" | "storage_monitoring" | "floodlight" | "chime" | "multi_lens" | "sound_machine" | "network_gateway" | "guest_wifi" | "climate_schedule" | "barometric_pressure";
         CommandDescriptor: {
             /** Format: int64 */
             default_timeout_ms: number;
@@ -1169,6 +1296,9 @@ export interface components {
             integrity: string;
             journal_mode: string;
             path: string;
+        };
+        DetectionKind: "person" | "vehicle" | "package" | "animal" | "ring" | "motion" | "audio" | "smoke" | "co" | {
+            other: string;
         };
         /**
          * @description A real device or bridge automatically discovered on the local household network
@@ -1324,7 +1454,9 @@ export interface components {
             network_requirements?: components["schemas"]["NetworkRequirement"][];
             parity_and_limitations: string[];
             provider_key: string;
+            setup_flows?: components["schemas"]["SetupFlowDescriptor"][];
             supported_capabilities: components["schemas"]["CapabilityKind"][];
+            ui_schema?: unknown;
             vendor_app_dependencies: string[];
         };
         /** @enum {string} */
@@ -1379,8 +1511,27 @@ export interface components {
             /** Format: int64 */
             state_version: number;
         };
+        MetricValue: {
+            /** @enum {string} */
+            kind: "number";
+            /** Format: double */
+            value: number;
+        } | {
+            /** @enum {string} */
+            kind: "text";
+            value: string;
+        } | {
+            /** @enum {string} */
+            kind: "bool";
+            value: boolean;
+        };
         /** @enum {string} */
         NativeAppleHomeSupport: "none" | "partial" | "full" | "matter_native";
+        NetworkClientsResponse: {
+            clients: components["schemas"]["NormalizedLanClient"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
         NetworkRequirement: {
             direction: string;
             multicast: boolean;
@@ -1388,6 +1539,24 @@ export interface components {
             protocol: string;
             purpose: string;
             target: string;
+        };
+        /** @description Canonical LAN client presence record published on the State Bus without raw vendor blobs. */
+        NormalizedLanClient: {
+            ap_or_switch_id?: string | null;
+            hostname?: string | null;
+            ip?: string | null;
+            /** Format: date-time */
+            last_seen: string;
+            mac: string;
+            /** Format: int32 */
+            rssi_dbm?: number | null;
+            source_provider: string;
+            ssid?: string | null;
+            vendor?: string | null;
+            /** Format: int32 */
+            vlan_id?: number | null;
+            vlan_name?: string | null;
+            wired?: boolean;
         };
         PairHapIntegrationRequest: {
             host: string;
@@ -1539,6 +1708,18 @@ export interface components {
         SetTrustStateRequest: {
             trust_state: components["schemas"]["TrustState"];
         };
+        /** @description Declarative setup flow descriptor rendered by dynamic schema-driven UI forms. */
+        SetupFlowDescriptor: {
+            description: string;
+            endpoint?: string | null;
+            /** @description One of: `"form"`, `"lan_discover"`, `"qr_code"`, `"pair_button"`, `"hap_pin"`, `"wifi_migrate"` */
+            flow_type: string;
+            id: string;
+            input_schema?: unknown;
+            method?: string | null;
+            title: string;
+            ui_schema?: unknown;
+        };
         Space: {
             /** Format: date-time */
             created_at: string;
@@ -1562,6 +1743,37 @@ export interface components {
         SpaceKind: "building" | "floor" | "room" | "network" | "logical_group";
         /** @enum {string} */
         StateFreshness: "fresh" | "stale" | "unknown" | "offline";
+        /** @description Canonical provisioned stream descriptor for a camera lens. */
+        StreamEndpoint: {
+            codec_audio?: string | null;
+            codec_video?: string;
+            /** Format: int32 */
+            fps?: number;
+            /** Format: int32 */
+            height?: number;
+            lens_id?: string;
+            source: components["schemas"]["StreamSource"];
+            /** Format: int32 */
+            width?: number;
+        };
+        /** @description Transport-tagged media stream endpoint returned by `CameraMediaProvider`. */
+        StreamSource: {
+            /** @enum {string} */
+            transport: "rtsp";
+            url: string;
+        } | {
+            /** @enum {string} */
+            transport: "hls";
+            url: string;
+        } | {
+            signaling_url: string;
+            /** @enum {string} */
+            transport: "web_rtc";
+        } | {
+            /** @enum {string} */
+            transport: "mjpeg";
+            url: string;
+        };
         /** @description Selective subscription filter so clients never receive unrelated household noise. */
         SubscriptionFilter: {
             capabilities?: components["schemas"]["CapabilityKind"][];
@@ -1600,6 +1812,77 @@ export interface components {
         };
         /** @enum {string} */
         TaskLifecycleState: "starting" | "running" | "degraded" | "restarting" | "stopped" | "failed";
+        TelemetryIngestItem: {
+            asset_id?: string | null;
+            metric: string;
+            provider_key?: string | null;
+            /** Format: uuid */
+            resource_id?: string | null;
+            tags?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            ts?: string | null;
+            unit?: string | null;
+            value: components["schemas"]["TelemetryIngestValue"];
+        };
+        TelemetryIngestRequest: {
+            samples: components["schemas"]["TelemetryIngestItem"][];
+        };
+        TelemetryIngestResponse: {
+            accepted: number;
+            sample_ids: string[];
+        };
+        TelemetryIngestValue: components["schemas"]["MetricValue"] | number | boolean | string;
+        TelemetrySample: {
+            /** @description String asset ID matching `HouseAsset.id` (`house_assets.id TEXT`) */
+            asset_id?: string | null;
+            /** @description String ID (defaults to UUIDv7 string; preserves legacy `house_observations` IDs such as `"obs-..."`) */
+            id: string;
+            /** Format: uuid */
+            integration_instance_id?: string | null;
+            /** @description Canonical dot/snake metric key (see `metrics` constants) */
+            metric: string;
+            provider_key: string;
+            /** @description Aggregation resolution: `"raw"`, `"5m"`, `"1h"` */
+            resolution?: string;
+            /** Format: uuid */
+            resource_id?: string | null;
+            /** @description Low-cardinality tags (e.g., `{"lens": "main", "room": "Kitchen", "quality": "measured"}`) */
+            tags?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            ts: string;
+            unit?: string | null;
+            value: components["schemas"]["MetricValue"];
+        };
+        TelemetrySeriesPoint: {
+            /** Format: double */
+            max_num?: number | null;
+            /** Format: double */
+            min_num?: number | null;
+            /** Format: uuid */
+            resource_id?: string | null;
+            /** Format: int64 */
+            sample_count: number;
+            tags?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            ts: string;
+            unit?: string | null;
+            value_bool?: boolean | null;
+            /** Format: double */
+            value_num?: number | null;
+            value_text?: string | null;
+        };
+        TelemetrySeriesResponse: {
+            metric: string;
+            points: components["schemas"]["TelemetrySeriesPoint"][];
+            resolution: string;
+            unit?: string | null;
+        };
         ToggleIntegrationRequest: {
             enabled: boolean;
         };
@@ -1793,6 +2076,10 @@ export interface components {
             timestamp: string;
             /** @enum {string} */
             type: "device_command";
+        } | {
+            sample: components["schemas"]["TelemetrySample"];
+            /** @enum {string} */
+            type: "telemetry_sample";
         } | {
             code: string;
             confirmation_token?: string | null;
@@ -2540,6 +2827,25 @@ export interface operations {
             };
         };
     };
+    get_network_clients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkClientsResponse"];
+                };
+            };
+        };
+    };
     list_preferences: {
         parameters: {
             query?: never;
@@ -2939,6 +3245,25 @@ export interface operations {
             };
         };
     };
+    get_system_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchitectureTopologyDto"];
+                };
+            };
+        };
+    };
     post_system_backup: {
         parameters: {
             query?: never;
@@ -2973,6 +3298,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemDiagnostics"];
+                };
+            };
+        };
+    };
+    post_telemetry_ingest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TelemetryIngestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelemetryIngestResponse"];
+                };
+            };
+        };
+    };
+    get_telemetry_series: {
+        parameters: {
+            query?: {
+                /** @description Canonical or legacy metric key */
+                metric?: string;
+                /** @description Comma-separated list of metric keys */
+                metrics?: string;
+                /** @description Filter by resource UUID */
+                resource_id?: string;
+                /** @description Filter by House asset ID */
+                asset_id?: string;
+                /** @description Filter by integration provider key */
+                provider_key?: string;
+                /** @description Range start (RFC3339, default now-24h) */
+                from?: string;
+                /** @description Range end (RFC3339, default now) */
+                to?: string;
+                /** @description auto | raw | 5m | 1h */
+                resolution?: string;
+                /** @description Optional aggregation bucket size in minutes */
+                bucket_minutes?: number;
+                /** @description Max points returned (default 1000, max 5000) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelemetrySeriesResponse"];
                 };
             };
         };

@@ -892,23 +892,25 @@ async fn post_guest_unifi_authorize(
         .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
 
     let gateway = resources.into_iter().find(|r| {
-        r.capabilities.iter().any(|c| {
-            c.supported_commands
-                .iter()
-                .any(|cmd| cmd == "network.authorize_guest")
-        }) || (r.kind == sentinel_core::ResourceKind::NetworkDevice
-            && r.state
-                .get("device_role")
-                .and_then(Value::as_str)
-                .is_some_and(|role| matches!(role, "udm" | "ugw" | "uxg")))
+        r.has_capability(sentinel_core::CapabilityKind::NetworkGateway)
+            || r.has_capability(sentinel_core::CapabilityKind::GuestWifi)
+            || r.capabilities.iter().any(|c| {
+                c.supported_commands
+                    .iter()
+                    .any(|cmd| cmd == "network.authorize_guest")
+            })
+            || (r.kind == sentinel_core::ResourceKind::NetworkDevice
+                && r.state
+                    .get("device_role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| role == "gateway"))
     });
 
     let Some(gw) = gateway else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "unifi_gateway_not_found",
-            "No connected UniFi Network gateway found in Sentinel to authorize guest Wi-Fi"
-                .to_string(),
+            "No connected network gateway found in Sentinel to authorize guest Wi-Fi".to_string(),
             corr,
         ));
     };

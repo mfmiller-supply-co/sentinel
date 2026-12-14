@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -399,11 +399,24 @@ impl IntegrationProvider for MediaHubProvider {
             config_schema: json!({
                 "type": "object",
                 "properties": {
-                    "sonos_speakers": { "type": "array" },
-                    "plex_url": { "type": "string" },
-                    "plex_token": { "type": "string" },
-                    "webhook_players": { "type": "array" },
-                    "pause_on_doorbell": { "type": "boolean", "default": false }
+                    "sonos_speakers": {
+                        "type": "array",
+                        "title": "Sonos Speakers",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "name", "ip"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "name": { "type": "string" },
+                                "ip": { "type": "string" },
+                                "port": { "type": "integer", "default": 1400 }
+                            }
+                        }
+                    },
+                    "plex_url": { "type": "string", "title": "Plex Media Server URL" },
+                    "plex_token": { "type": "string", "format": "password", "title": "Plex Token" },
+                    "webhook_players": { "type": "array", "title": "Webhook / AirPlay Players" },
+                    "pause_on_doorbell": { "type": "boolean", "default": false, "title": "Pause Media on Doorbell Ring" }
                 }
             }),
             supported_capabilities: vec![CapabilityKind::MediaPlayback],
@@ -416,6 +429,33 @@ impl IntegrationProvider for MediaHubProvider {
                 "media.set_volume".into(),
                 "media.set_mute".into(),
             ],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Save Media Hub",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "sonos_speakers", "label": "Sonos Speakers", "type": "json_array" },
+                    { "key": "plex_url", "label": "Plex Server URL", "type": "url" },
+                    { "key": "plex_token", "label": "Plex Token", "type": "password" },
+                    { "key": "pause_on_doorbell", "label": "Pause on Doorbell Ring", "type": "boolean", "default": false }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "media_hub_form".into(),
+                title: "Configure Sonos & Plex Media".into(),
+                description: "Add local Sonos speaker IPs (port 1400) and optional Plex Media Server URL/token.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "plex_url": { "type": "string" },
+                        "plex_token": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Save Media Hub" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Direct local Sonos playback, volume, mute & Now Playing track metadata".into(),

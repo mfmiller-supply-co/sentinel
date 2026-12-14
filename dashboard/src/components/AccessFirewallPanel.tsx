@@ -96,7 +96,7 @@ export function AccessFirewallPanel() {
     const { data: apps = [] } = useQuery(sentinelQueries.launcherApps(false));
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
 
-    // UniFi Console Navigation & Filters
+    // Console Navigation & Filters
     const [activeTab, setActiveTab] = useState<FirewallTab>(() => {
         if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("approval")) {
             return "flows";
@@ -241,7 +241,7 @@ export function AccessFirewallPanel() {
         [policies],
     );
 
-    // Build UniFi 6x6 Zone Matrix Map
+    // Build 6x6 Zone Matrix Map
     const zoneMatrix = useMemo(() => {
         const grid = new Map<string, AccessPolicyRecord[]>();
         for (const pol of policies) {
@@ -539,7 +539,7 @@ export function AccessFirewallPanel() {
 
     return (
         <div className="space-y-4">
-            {/* UniFi Firewall Command Header + KPI Strip */}
+            {/* Firewall Command Header + KPI Strip */}
             <div className="sentinel-surface-card space-y-4 rounded-[22px] p-4 sm:p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-3">
@@ -554,8 +554,8 @@ export function AccessFirewallPanel() {
                                 <Badge tone="ok">Layer-7 + AI Active</Badge>
                             </div>
                             <p className="text-[12px] text-[var(--text-muted)]">
-                                UniFi-style zone matrix governing family devices, self-hosted SSO, API/MCP
-                                tokens, and AI agents.
+                                Zone matrix governing family devices, self-hosted SSO, API/MCP tokens, and AI
+                                agents.
                             </p>
                         </div>
                     </div>
@@ -660,7 +660,7 @@ export function AccessFirewallPanel() {
                     </button>
                 </div>
 
-                {/* Single-Row Scrollable UniFi Sub-Nav */}
+                {/* Single-Row Scrollable Sub-Nav */}
                 <div className="no-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1">
                     {(
                         [
@@ -743,7 +743,7 @@ export function AccessFirewallPanel() {
                 </div>
             )}
 
-            {/* ── TAB 1: UNIFI INTERACTIVE ZONE MATRIX ───────────────────────────── */}
+            {/* ── TAB 1: INTERACTIVE ZONE MATRIX ────────────────────────────── */}
             {activeTab === "matrix" && (
                 <FirewallMatrixTab
                     zoneMatrix={zoneMatrix}
@@ -838,7 +838,7 @@ export function AccessFirewallPanel() {
                 />
             )}
 
-            {/* ── TAB 5: UNIFI LIVE PACKET / RULE TRACER ─────────────────────────── */}
+            {/* ── TAB 5: LIVE PACKET / RULE TRACER ──────────────────────────── */}
             {activeTab === "simulator" && (
                 <FirewallSimulatorTab
                     simActorMode={simActorMode}

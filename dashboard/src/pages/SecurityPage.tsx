@@ -659,7 +659,7 @@ export function SecurityPage() {
                 ) : cameras.length === 0 ? (
                     <EmptyState
                         title="No cameras discovered"
-                        description="Connect UniFi Protect, Wyze Bridge, go2rtc, Frigate, or RTSP IP cameras in Integrations to view live feeds and recordings."
+                        description="Connect a camera provider or RTSP IP camera integration under Integrations to view live feeds and recordings."
                     />
                 ) : (
                     <>

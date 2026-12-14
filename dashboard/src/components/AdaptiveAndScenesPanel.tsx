@@ -278,7 +278,7 @@ export function AdaptiveAndScenesPanel({
             setDraftScene({
                 id: "",
                 name: "Movie Night",
-                description: "Dim warm 2200K lighting across Hue & LIFX",
+                description: "Dim warm 2200K lighting across your home",
                 icon: "film",
                 color: "var(--chart-4)",
                 actions,
@@ -303,7 +303,7 @@ export function AdaptiveAndScenesPanel({
             setDraftScene({
                 id: "",
                 name: "Bedtime",
-                description: "All Hue & LIFX off + Ecobee Sleep comfort mode",
+                description: "All lights off + Sleep comfort mode",
                 icon: "moon",
                 color: "var(--status-info)",
                 actions,
@@ -329,7 +329,7 @@ export function AdaptiveAndScenesPanel({
             setDraftScene({
                 id: "",
                 name: "Morning Wake",
-                description: "Crisp daylight bulbs + Ecobee Home mode",
+                description: "Crisp daylight bulbs + Home comfort mode",
                 icon: "sun",
                 color: "var(--status-warn)",
                 actions,
@@ -396,7 +396,7 @@ export function AdaptiveAndScenesPanel({
 
     return (
         <div className="space-y-5">
-            {/* Section 1: Solar-Synced Circadian Adaptive Lighting (Hue + LIFX Unified) */}
+            {/* Section 1: Solar-Synced Circadian Adaptive Lighting */}
             <div className="sentinel-surface-card rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -420,7 +420,7 @@ export function AdaptiveAndScenesPanel({
                                 </Badge>
                             </div>
                             <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                                Automatically shifts Hue & LIFX bulbs from crisp daylight to warm amber
+                                Automatically shifts tunable bulbs from crisp daylight to warm amber
                                 nightlight. Manual adjustments pause per bulb until power-cycled.
                             </p>
                         </div>
@@ -610,12 +610,12 @@ export function AdaptiveAndScenesPanel({
                     </div>
                 </div>
 
-                {/* Per-Bulb Hue + LIFX Opt-In & Manual Override Chips */}
+                {/* Per-Bulb Opt-In & Manual Override Chips */}
                 {ctLights.length > 0 && (
                     <div className="mt-4">
                         <div className="mb-2 flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
                             <span className="font-semibold uppercase tracking-wider">
-                                Participating Bulbs (Hue & LIFX)
+                                Participating Tunable Bulbs
                             </span>
                             <span>
                                 {cfg.bulb_ids.length === 0
@@ -665,16 +665,15 @@ export function AdaptiveAndScenesPanel({
                 )}
             </div>
 
-            {/* Section 2: Unified Cross-Brand Scenes (Hue + LIFX + Ecobee + Protect) */}
+            {/* Section 2: Unified Cross-Provider Scenes */}
             <div className="sentinel-surface-card rounded-[var(--radius-xl)] border border-[var(--border-subtle)] p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <h2 className="text-[16px] font-bold tracking-tight text-[var(--text-primary)]">
-                            Unified Cross-Brand Scenes
+                            Unified Cross-Provider Scenes
                         </h2>
                         <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                            Fire Philips Hue, LIFX, Ecobee thermostats, and Protect floodlights simultaneously
-                            in one tap.
+                            Fire lights, thermostats, switches, and floodlights simultaneously in one tap.
                         </p>
                     </div>
                     <Button
@@ -786,8 +785,8 @@ export function AdaptiveAndScenesPanel({
                     </div>
                 ) : (
                     <div className="mt-4 rounded-2xl border border-dashed border-[var(--border-subtle)] p-5 text-center text-[12.5px] text-[var(--text-muted)]">
-                        No unified scenes yet — tap a quick template above to build a Hue + LIFX + Ecobee
-                        scene in seconds.
+                        No unified scenes yet — tap a quick template above to build a multi-device scene in
+                        seconds.
                     </div>
                 )}
             </div>
@@ -798,7 +797,7 @@ export function AdaptiveAndScenesPanel({
                 size="lg"
                 onOpenChange={setBuilderOpen}
                 title={draftScene.id ? `Edit Scene · ${draftScene.name}` : "New Unified Scene"}
-                description="Combine Hue lights, LIFX bulbs, Ecobee comfort modes, and switches into one instant parallel action."
+                description="Combine lights, thermostat comfort modes, and switches into one instant parallel action."
                 footer={
                     <div className="flex justify-end gap-2">
                         <Button variant="ghost" onClick={() => setBuilderOpen(false)}>

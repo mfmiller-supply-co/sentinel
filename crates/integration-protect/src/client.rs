@@ -598,16 +598,27 @@ impl ProtectClient {
     }
 
     pub async fn resolve_camera_rtsp_url(&self, camera_id: &str) -> IntegrationResult<String> {
+        self.resolve_camera_rtsp_url_with_quality(camera_id, "high")
+            .await
+    }
+
+    pub async fn resolve_camera_rtsp_url_with_quality(
+        &self,
+        camera_id: &str,
+        quality: &str,
+    ) -> IntegrationResult<String> {
+        let normalized_quality = quality.trim().to_ascii_lowercase();
         match self.mode {
             ProtectAuthMode::ApiKey => {
                 let streams = self.create_rtsp_streams(camera_id).await?;
-                streams
-                    .medium
-                    .or(streams.high)
-                    .or(streams.low)
-                    .ok_or_else(|| {
-                        IntegrationError::Upstream("no RTSP URL returned by Protect".into())
-                    })
+                let chosen = match normalized_quality.as_str() {
+                    "low" => streams.low.or(streams.medium).or(streams.high),
+                    "medium" => streams.medium.or(streams.high).or(streams.low),
+                    _ => streams.high.or(streams.medium).or(streams.low),
+                };
+                chosen.ok_or_else(|| {
+                    IntegrationError::Upstream("no RTSP URL returned by Protect".into())
+                })
             }
             ProtectAuthMode::LocalSession => {
                 let boot = self.fetch_bootstrap().await?;
@@ -633,6 +644,22 @@ impl ProtectClient {
                     .ok_or_else(|| {
                         IntegrationError::Upstream(format!("camera {camera_id} not in bootstrap"))
                     })?;
+
+                let preferred_ch_id: u8 = match normalized_quality.as_str() {
+                    "low" => 2,
+                    "medium" => 1,
+                    _ => 0,
+                };
+                if preferred_ch_id != 0
+                    && let Some(ch) = cam.channels.iter().find(|c| {
+                        c.id == preferred_ch_id
+                            && c.is_rtsp_enabled
+                            && c.rtsp_alias.as_deref().is_some_and(|a| !a.is_empty())
+                    })
+                    && let Some(alias) = ch.rtsp_alias.as_deref()
+                {
+                    return Ok(format!("rtsp://{host}:{rtsp_port}/{alias}"));
+                }
 
                 // Always prefer channel 0 (High) — if channel 0 is already enabled, use it immediately;
                 // otherwise auto-enable channel 0 via PATCH so cameras don't stay stuck on Medium.

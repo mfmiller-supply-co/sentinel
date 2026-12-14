@@ -135,7 +135,13 @@ function inferAutomationCategory(
             const cmd = act.command_name.toLowerCase();
             if (cmd.startsWith("climate.")) return "climate";
             if (cmd.startsWith("light.")) return "lights";
-            if (cmd.startsWith("hatch.") || cmd.startsWith("appliance.")) return "sleep";
+            if (
+                cmd.startsWith("hatch.") ||
+                cmd.startsWith("sound_machine.") ||
+                cmd.startsWith("appliance.")
+            ) {
+                return "sleep";
+            }
             if (act.resource_id) {
                 const r = resources.find((res) => res.id === act.resource_id);
                 const kind = String(r?.kind ?? "");
@@ -277,7 +283,7 @@ export function HouseholdScheduleTimeline({
             }
         }
 
-        // 2. Hatch Sleep / Wake Schedules from live appliance resources
+        // 2. Sleep / Wake Schedules from live appliance resources
         for (const res of resources) {
             const st = (res.state ?? {}) as Record<string, unknown>;
             const schedules = Array.isArray(st.schedules) ? st.schedules : [];
@@ -316,13 +322,13 @@ export function HouseholdScheduleTimeline({
                 const enabled = s.enabled !== false && s.active !== false;
 
                 list.push({
-                    id: `hatch-${res.id}-${String(s.id ?? routineName)}`,
+                    id: `sleep-${res.id}-${String(s.id ?? routineName)}`,
                     minuteOfDay,
                     timeLabel: formatMinuteOfDay(minuteOfDay),
                     title: `${res.name} · ${routineName}`,
                     subtitle: stepSummary || `${daysLabel} sound & nightlight routine`,
                     category: "sleep",
-                    sourceLabel: "Hatch",
+                    sourceLabel: "Sleep",
                     enabled,
                     daysLabel,
                     resourceId: res.id,

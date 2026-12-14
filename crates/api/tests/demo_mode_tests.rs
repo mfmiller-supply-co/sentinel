@@ -180,6 +180,84 @@ async fn demo_mode_auto_authenticates_serves_twin_and_blocks_admin_mutations() {
         .unwrap();
     assert_eq!(cmd_resp.status(), StatusCode::OK);
 
+    // 4b. Regression: demo thermostat & EV charger carry canonical ClimateControl / VehicleControl
+    // capabilities so strict AppService::execute_command validation succeeds (not CapabilityMissing).
+    let thermostat = list
+        .iter()
+        .find(|r| r["external_id"] == "climate.main_heat_pump")
+        .expect("demo thermostat seeded");
+    let thermostat_id = thermostat["id"].as_str().unwrap();
+
+    for (cmd_name, payload) in [
+        (
+            "climate.set_target_temperature",
+            json!({ "target_temp_f": 71 }),
+        ),
+        (
+            "climate.set_comfort_mode",
+            json!({ "comfort_mode": "sleep" }),
+        ),
+    ] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/commands/execute")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "resource_id": thermostat_id,
+                            "command_name": cmd_name,
+                            "input": payload
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = read_json(resp).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{cmd_name} on demo thermostat failed: {body}"
+        );
+    }
+
+    let ev_charger = list
+        .iter()
+        .find(|r| r["external_id"] == "ev.wall_connector")
+        .expect("demo EV wall connector seeded");
+    let ev_id = ev_charger["id"].as_str().unwrap();
+    let ev_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/commands/execute")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "resource_id": ev_id,
+                        "command_name": "vehicle.set_charge_limit",
+                        "input": { "percent": 80 }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ev_status = ev_resp.status();
+    let ev_body = read_json(ev_resp).await;
+    assert_eq!(
+        ev_status,
+        StatusCode::OK,
+        "vehicle.set_charge_limit on demo EV charger failed: {ev_body}"
+    );
+
     // 5. Unsafe administrative / external mutations are strictly blocked (403)
     for (method, uri) in [
         ("POST", "/api/v1/integrations"),
@@ -187,6 +265,7 @@ async fn demo_mode_auto_authenticates_serves_twin_and_blocks_admin_mutations() {
         ("POST", "/api/v1/tokens"),
         ("POST", "/api/v1/system/backup"),
         ("POST", "/api/v1/system/update/apply"),
+        ("POST", "/api/v1/telemetry/ingest"),
     ] {
         let blocked = router
             .clone()

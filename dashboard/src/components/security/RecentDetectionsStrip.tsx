@@ -20,9 +20,15 @@ interface StripItem {
 }
 
 function classifyStripEvent(ev: CameraTimelineEvent): { kind: StripKind; label: string; color: string } {
-    if (ev.event_type === "ring") {
+    const rawKind = (ev as CameraTimelineEvent & { detection_kind?: unknown }).detection_kind;
+    const detKind = typeof rawKind === "string" ? rawKind.toLowerCase() : null;
+    if (detKind === "ring" || ev.event_type === "ring") {
         return { kind: "ring", label: "Ring", color: "var(--status-err)" };
     }
+    if (detKind === "person") return { kind: "person", label: "Person", color: "var(--accent)" };
+    if (detKind === "package") return { kind: "package", label: "Package", color: "var(--status-ok)" };
+    if (detKind === "vehicle") return { kind: "vehicle", label: "Vehicle", color: "var(--status-info)" };
+    if (detKind === "animal") return { kind: "animal", label: "Animal", color: "var(--chart-6)" };
     const smart = ev.smart_detect_types.map((s) => s.toLowerCase());
     if (smart.includes("person")) return { kind: "person", label: "Person", color: "var(--accent)" };
     if (smart.includes("package")) return { kind: "package", label: "Package", color: "var(--status-ok)" };
@@ -59,7 +65,7 @@ function formatAgo(ms: number, nowMs: number): string {
 }
 
 /**
- * Compact 1-row UniFi Protect-style Recent Detections strip rendered directly above the
+ * Compact 1-row Recent Detections strip rendered directly above the
  * live camera grid so users can glance at recent people, packages, and vehicles and jump
  * straight into clip playback with a single tap—without switching tabs.
  */

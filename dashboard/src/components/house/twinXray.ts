@@ -56,7 +56,7 @@ function normalizeTokens(text: string): string[] {
         .filter(
             (t) =>
                 t.length >= 2 &&
-                !["room", "light", "lights", "lamp", "hue", "lifx", "the", "and"].includes(t),
+                !["room", "light", "lights", "lamp", "smart", "bulb", "the", "and"].includes(t),
         );
 }
 
@@ -155,7 +155,7 @@ export function matchRoomLightGlows(
             }
         }
 
-        // 2. Fuzzy room-name matching for unpinned interior Hue/LIFX lights & rooms
+        // 2. Fuzzy room-name matching for unpinned interior smart lights & rooms
         if (!matchedRoomId) {
             const label = r.name ?? "";
             if (EXTERIOR_LIGHT_RE.test(label)) continue;
@@ -235,7 +235,7 @@ export function buildEmergencyShutoffMarkers(
         let subtitle = eq.room_name ?? "Utility";
 
         const isExcludedAccessory =
-            /exhaust|bath_fan|ecobee|thermostat|vent|register|damper|duct|bypass|ventilator|dehumid/i.test(
+            /exhaust|bath_fan|thermostat|vent|register|damper|duct|bypass|ventilator|dehumid/i.test(
                 `${id} ${name}`,
             );
         if (isExcludedAccessory) continue;

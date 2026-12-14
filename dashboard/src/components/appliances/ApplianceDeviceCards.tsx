@@ -22,6 +22,10 @@ import { HatchControlPanel } from "../HatchControlPanel";
 import { Badge, Button, IosSwitch } from "../ui";
 import { asBool, asNum, asState, asStr, formatDuration, isRunningState } from "./applianceHelpers";
 
+function hasCap(r: Resource, cap: string): boolean {
+    return r.capabilities.some((c) => (c.kind as string) === cap);
+}
+
 export type ApplianceCommandFn = (req: Partial<CommandRequest> & { command_name: string }) => void;
 
 interface SmartPlugsSectionProps {
@@ -44,7 +48,9 @@ export function SmartPlugsSection({ outlets, pendingCmdId, cmdPending, onCommand
                     const st = asState(o);
                     const isOn = asBool(st.on) ?? false;
                     const reachable = o.health !== "unreachable";
-                    const watts = asNum(st.power_watts);
+                    const hasEnergy = hasCap(o, "energy_monitoring");
+                    const watts = asNum(st.power_w) ?? asNum(st.power_watts);
+                    const energyKwh = asNum(st.energy_kwh);
                     const busy = pendingCmdId === o.id && cmdPending;
 
                     return (
@@ -82,10 +88,11 @@ export function SmartPlugsSection({ outlets, pendingCmdId, cmdPending, onCommand
                                     <div className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-[var(--text-muted)]">
                                         {!reachable ? (
                                             <span className="text-[var(--status-warn)]">Offline</span>
-                                        ) : watts !== null && isOn ? (
+                                        ) : (hasEnergy || watts !== null) && watts !== null && isOn ? (
                                             <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--accent)]">
                                                 <Zap className="h-3 w-3" />
                                                 {watts.toFixed(1)} W
+                                                {energyKwh !== null ? ` · ${energyKwh.toFixed(2)} kWh` : ""}
                                             </span>
                                         ) : (
                                             <span>{isOn ? "On" : "Off"}</span>
@@ -160,18 +167,24 @@ export function AppliancesSection({
                     const maxHumidity = asNum(st.max_humidity) ?? 80;
                     const isFanLike = appType === "air_purifier" || appType === "fan";
                     const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
-                    const isSoundMachine = appType === "sound_machine";
-                    const hatchVolume = asNum(st.volume) ?? 0;
-                    const hatchSoundName = asStr(st.sound_name) ?? "Off";
-                    const hatchBattery = asNum(st.battery_level);
+                    const isSoundMachine = hasCap(a, "sound_machine") || appType === "sound_machine";
+                    const isSwitchable = hasCap(a, "switchable");
+                    const hasEnergy = hasCap(a, "energy_monitoring");
+                    const powerW = asNum(st.power_w) ?? asNum(st.power_watts);
+                    const energyKwh = asNum(st.energy_kwh);
+                    const soundVolume = asNum(st.volume) ?? 0;
+                    const soundName = asStr(st.sound_name) ?? "Off";
+                    const deviceBattery = asNum(st.battery_pct) ?? asNum(st.battery_level);
                     const isOn = asBool(st.on) ?? isRunningState(opState);
                     const running =
-                        isFanLike || isHumidifierLike || isSoundMachine ? isOn : isRunningState(opState);
+                        isFanLike || isHumidifierLike || isSoundMachine || isSwitchable
+                            ? isOn
+                            : isRunningState(opState);
                     const busy = pendingCmdId === a.id && cmdPending;
 
                     const statusLine = isSoundMachine
                         ? isOn
-                            ? program || `${hatchSoundName} · ${Math.round(hatchVolume)}%`
+                            ? program || `${soundName} · ${Math.round(soundVolume)}%`
                             : "Standby"
                         : isFanLike
                           ? isOn
@@ -244,10 +257,12 @@ export function AppliancesSection({
                                     </Link>
 
                                     <div className="flex shrink-0 items-center gap-1.5">
-                                        {hatchBattery !== null && (
+                                        {deviceBattery !== null && (
                                             <Badge tone="neutral">
                                                 <Battery className="mr-1 inline h-3 w-3" />
-                                                {Math.round(hatchBattery)}%
+                                                <span className="tabular-nums">
+                                                    {Math.round(deviceBattery)}%
+                                                </span>
                                             </Badge>
                                         )}
                                         <button
@@ -264,7 +279,7 @@ export function AppliancesSection({
                                             <UserCheck className="h-3.5 w-3.5" />
                                         </button>
                                         {doorOpen && <Badge tone="warn">Door Open</Badge>}
-                                        {isFanLike || isHumidifierLike || isSoundMachine ? (
+                                        {isFanLike || isHumidifierLike || isSoundMachine || isSwitchable ? (
                                             <IosSwitch
                                                 checked={isOn}
                                                 disabled={busy}
@@ -438,10 +453,22 @@ export function AppliancesSection({
                                     asBool(st.filter_needs_attention) ||
                                     asNum(st.pm25) !== null ||
                                     asNum(st.filter_usage_pct) !== null ||
+                                    (hasEnergy && (powerW !== null || energyKwh !== null)) ||
                                     (remSecs !== null && remSecs > 0) ||
                                     fridgeTemp !== null ||
                                     freezerTemp !== null) && (
                                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                                        {hasEnergy && powerW !== null && (
+                                            <Badge tone="accent" className="font-mono tabular-nums">
+                                                <Zap className="h-3 w-3" />
+                                                {powerW.toFixed(1)} W
+                                            </Badge>
+                                        )}
+                                        {hasEnergy && energyKwh !== null && (
+                                            <Badge tone="neutral" className="font-mono tabular-nums">
+                                                {energyKwh.toFixed(2)} kWh
+                                            </Badge>
+                                        )}
                                         {asBool(st.bucket_full) && <Badge tone="warn">Bucket Full</Badge>}
                                         {asBool(st.filter_needs_attention) && (
                                             <Badge tone="warn">Check Filter</Badge>

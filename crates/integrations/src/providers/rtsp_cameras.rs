@@ -18,12 +18,12 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor, StreamSource,
 };
 
 use crate::contract::{
-    DiscoveredResource, IntegrationError, IntegrationProvider, IntegrationResult,
-    ProviderCommandResult, ProviderEvent, StreamEndpoint,
+    CameraMediaProvider, DiscoveredResource, IntegrationError, IntegrationProvider,
+    IntegrationResult, ProviderCommandResult, ProviderEvent, StreamEndpoint,
 };
 
 const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(3);
@@ -1122,6 +1122,36 @@ impl IntegrationProvider for RtspCamerasProvider {
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec![],
+            ui_schema: json!({
+                "category": "network_security",
+                "submit_label": "Connect RTSP Cameras",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "source_mode", "label": "Camera Source", "type": "select", "options": ["wyze_bridge", "go2rtc", "frigate", "manual"] },
+                    { "key": "bridge_url", "label": "Bridge URL", "type": "url" },
+                    { "key": "api_key", "label": "Bridge API Key", "type": "password" },
+                    { "key": "rtsp_host", "label": "RTSP Host Override", "type": "text" },
+                    { "key": "rtsp_port", "label": "RTSP Port", "type": "number" },
+                    { "key": "username", "label": "Username", "type": "text" },
+                    { "key": "password", "label": "Password", "type": "password" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "rtsp_cameras_form".into(),
+                title: "Configure Camera Bridge or Direct RTSP".into(),
+                description: "Connect docker-wyze-bridge, go2rtc, Frigate, or enter direct RTSP camera URLs.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "source_mode": { "type": "string", "enum": ["wyze_bridge", "go2rtc", "frigate", "manual"] },
+                        "bridge_url": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Cameras" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Auto-discovery for docker-wyze-bridge, go2rtc, and Frigate camera bridges".into(),
@@ -1254,12 +1284,25 @@ impl IntegrationProvider for RtspCamerasProvider {
         )))
     }
 
+    fn as_media_provider(&self) -> Option<&dyn CameraMediaProvider> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl CameraMediaProvider for RtspCamerasProvider {
     async fn fetch_snapshot(
         &self,
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
+        lens_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
+        if !lens_id.is_empty() && lens_id != "main" {
+            return Err(IntegrationError::UnsupportedCommand(format!(
+                "lens '{lens_id}' not supported by rtsp_cameras"
+            )));
+        }
         let cfg = Self::parse_config(config)?;
         let cache_key = (instance_id, external_resource_id.to_string());
 
@@ -1308,7 +1351,14 @@ impl IntegrationProvider for RtspCamerasProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
+        lens_id: &str,
+        _quality: &str,
     ) -> IntegrationResult<StreamEndpoint> {
+        if !lens_id.is_empty() && lens_id != "main" {
+            return Err(IntegrationError::UnsupportedCommand(format!(
+                "lens '{lens_id}' not supported by rtsp_cameras"
+            )));
+        }
         let cfg = Self::parse_config(config)?;
         let cam = self
             .get_resolved_camera(instance_id, &cfg, external_resource_id)
@@ -1316,9 +1366,10 @@ impl IntegrationProvider for RtspCamerasProvider {
         validate_stream_url(&cam.rtsp_url)?;
 
         Ok(StreamEndpoint {
-            rtsp_url: cam.rtsp_url,
+            source: StreamSource::Rtsp { url: cam.rtsp_url },
+            lens_id: "main".to_string(),
             codec_video: "H264".to_string(),
-            codec_audio: "AAC".to_string(),
+            codec_audio: Some("AAC".to_string()),
             width: 1920,
             height: 1080,
             fps: 20,

@@ -23,6 +23,7 @@ import { api, sentinelQueries, type Resource } from "../api/client";
 import { shellApi } from "../api/shellApi";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { hasCap } from "./LightControls";
 import { Badge, Button, IosSwitch, ModalDialog, Section } from "./ui";
 
 export interface UniFiWlanClient {
@@ -179,13 +180,30 @@ export function WifiQrSvg({ value, sizeClass = "h-48 w-48" }: { value: string; s
     );
 }
 
-function findUniFiGateway(resources: Resource[]): Resource | null {
-    const netDevices = resources.filter((r) => (r.kind as string) === "network_device");
+function findGuestWifiGateway(resources: Resource[]): Resource | null {
+    const netDevices = resources.filter(
+        (r) =>
+            (r.kind as string) === "network_device" ||
+            hasCap(r, "guest_wifi") ||
+            hasCap(r, "network_gateway"),
+    );
     return (
+        netDevices.find(
+            (d) =>
+                hasCap(d, "guest_wifi") &&
+                d.capabilities.some(
+                    (c) =>
+                        Array.isArray(c.supported_commands) &&
+                        c.supported_commands.includes("network.get_guest_wifi"),
+                ),
+        ) ??
         netDevices.find((d) => {
             const st = (d.state ?? {}) as Record<string, unknown>;
-            const role = String(st.device_role ?? "").toLowerCase();
-            return role === "udm" || role === "ugw" || role === "uxg";
+            return hasCap(d, "guest_wifi") && Array.isArray(st.wlans);
+        }) ??
+        netDevices.find((d) => {
+            const st = (d.state ?? {}) as Record<string, unknown>;
+            return hasCap(d, "network_gateway") && (Array.isArray(st.wlans) || hasCap(d, "guest_wifi"));
         }) ??
         netDevices.find((d) => {
             const st = (d.state ?? {}) as Record<string, unknown>;
@@ -248,7 +266,7 @@ function useGuestWifiData(enabled = true) {
     const isDemoMode = Boolean(authStatus?.demo_mode);
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
-    const gateway = useMemo(() => findUniFiGateway(resources), [resources]);
+    const gateway = useMemo(() => findGuestWifiGateway(resources), [resources]);
     const supportsGuestWifiCmd = useMemo(
         () =>
             Boolean(
@@ -256,7 +274,8 @@ function useGuestWifiData(enabled = true) {
                     (c) =>
                         Array.isArray(c.supported_commands) &&
                         c.supported_commands.includes("network.get_guest_wifi"),
-                ),
+                ) ||
+                (gateway && hasCap(gateway, "guest_wifi")),
             ),
         [gateway],
     );
@@ -267,7 +286,7 @@ function useGuestWifiData(enabled = true) {
     );
 
     const wlanQuery = useQuery({
-        queryKey: ["unifi-guest-wifi", gateway?.id],
+        queryKey: ["guest-wifi", gateway?.id],
         enabled: enabled && canQueryLiveWlans,
         staleTime: 60_000,
         retry: false,
@@ -394,7 +413,7 @@ export function GuestWifiPassModal({
             preset: "2h" | "4h" | "tonight" | "weekend" | "always" | "keep";
             nextRotate?: boolean;
         }) => {
-            if (!gateway || !activeWlan) throw new Error("No UniFi Wi-Fi selected");
+            if (!gateway || !activeWlan) throw new Error("No Wi-Fi network selected");
             const rotateFlag = nextRotate ?? rotateOnExpire;
 
             if (preset === "always") {
@@ -476,7 +495,7 @@ export function GuestWifiPassModal({
 
     const toggleMut = useMutation({
         mutationFn: async (nextEnabled: boolean) => {
-            if (!gateway || !activeWlan) throw new Error("No UniFi Wi-Fi selected");
+            if (!gateway || !activeWlan) throw new Error("No Wi-Fi network selected");
             return api.executeCommand({
                 command_name: "network.set_wlan_enabled",
                 resource_id: gateway.id,
@@ -495,7 +514,7 @@ export function GuestWifiPassModal({
 
     const rotateMut = useMutation({
         mutationFn: async (nextPass: string) => {
-            if (!gateway || !activeWlan) throw new Error("No UniFi Wi-Fi selected");
+            if (!gateway || !activeWlan) throw new Error("No Wi-Fi network selected");
             return api.executeCommand({
                 command_name: "network.set_wlan_passphrase",
                 resource_id: gateway.id,
@@ -516,7 +535,7 @@ export function GuestWifiPassModal({
 
     const unauthMut = useMutation({
         mutationFn: async ({ mac, name }: { mac: string; name: string }) => {
-            if (!gateway) throw new Error("No UniFi gateway connected");
+            if (!gateway) throw new Error("No network gateway connected");
             await api.executeCommand({
                 command_name: "network.unauthorize_guest",
                 resource_id: gateway.id,
@@ -591,15 +610,15 @@ export function GuestWifiPassModal({
             {isLoading ? (
                 <div className="flex flex-col items-center justify-center gap-3 py-12 text-[var(--text-muted)]">
                     <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
-                    <span className="text-[13.5px]">Loading Wi-Fi networks from UniFi…</span>
+                    <span className="text-[13.5px]">Loading Wi-Fi networks…</span>
                 </div>
             ) : !activeWlan ? (
                 <div className="space-y-3 py-6 text-center text-[13.5px] text-[var(--text-muted)]">
                     <WifiOff className="mx-auto h-8 w-8 opacity-60" />
                     <p>
                         {isDemoMode || !canQueryLiveWlans
-                            ? "Live UniFi Guest Wi-Fi QR and WLAN management are disabled in read-only Demo Mode."
-                            : "No UniFi Wi-Fi networks found. Make sure your UniFi Network controller is synced."}
+                            ? "Live Guest Wi-Fi QR and WLAN management are disabled in read-only Demo Mode."
+                            : "No Guest Wi-Fi networks found. Make sure your network gateway is synced."}
                     </p>
                 </div>
             ) : (
@@ -989,7 +1008,7 @@ export function GuestWifiCard() {
 
     const toggleMut = useMutation({
         mutationFn: async (nextEnabled: boolean) => {
-            if (!gateway || !activeWlan) throw new Error("No UniFi Wi-Fi selected");
+            if (!gateway || !activeWlan) throw new Error("No Wi-Fi network selected");
             return api.executeCommand({
                 command_name: "network.set_wlan_enabled",
                 resource_id: gateway.id,
@@ -1021,7 +1040,7 @@ export function GuestWifiCard() {
         <>
             <Section
                 title="Guest Wi-Fi Access"
-                subtitle="Let guests scan a QR code to join your UniFi Guest Wi-Fi in one tap."
+                subtitle="Let guests scan a QR code to join your Guest Wi-Fi in one tap."
                 actions={
                     activeWlan ? (
                         <Button variant="primary" size="sm" onClick={() => setPassOpen(true)}>
@@ -1040,14 +1059,14 @@ export function GuestWifiCard() {
                     <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-[13px] text-[var(--text-muted)]">
                         <span>
                             {isDemoMode
-                                ? "Live UniFi Guest Wi-Fi QR and WLAN controls are unavailable in read-only Demo Mode."
+                                ? "Live Guest Wi-Fi QR and WLAN controls are unavailable in read-only Demo Mode."
                                 : "Guest Wi-Fi management is unavailable on this gateway."}
                         </span>
                         <Badge tone="neutral">{isDemoMode ? "Demo Mode" : "Unavailable"}</Badge>
                     </div>
                 ) : isError || !activeWlan ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-[13px] text-[var(--text-muted)]">
-                        <span>Could not read UniFi Wi-Fi networks right now.</span>
+                        <span>Could not read Wi-Fi networks right now.</span>
                         <Button variant="secondary" size="sm" onClick={() => void refetch()}>
                             <RefreshCw className="h-3.5 w-3.5" />
                             Retry

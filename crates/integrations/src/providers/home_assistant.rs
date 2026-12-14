@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -500,7 +500,22 @@ fn map_entity_state(entity: &HaStateObject) -> Option<(ResourceKind, Vec<Capabil
                     if dc == "power"
                         && let Some(n) = num
                     {
-                        obj.insert("power_watts".into(), json!(n));
+                        let watts = if unit.is_some_and(|u| u.eq_ignore_ascii_case("kw")) {
+                            n * 1000.0
+                        } else {
+                            n
+                        };
+                        obj.insert("power_w".into(), json!(watts));
+                        obj.insert("power_watts".into(), json!(watts));
+                    } else if dc == "energy"
+                        && let Some(n) = num
+                    {
+                        let kwh = if unit.is_some_and(|u| u.eq_ignore_ascii_case("wh")) {
+                            n / 1000.0
+                        } else {
+                            n
+                        };
+                        obj.insert("energy_kwh".into(), json!(kwh));
                     }
                 }
                 _ => {
@@ -648,6 +663,35 @@ impl IntegrationProvider for HomeAssistantProvider {
                 "climate.set_target_temperature".into(),
                 "appliance.control".into(),
             ],
+            ui_schema: json!({
+                "category": "bridge",
+                "submit_label": "Connect Home Assistant",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "base_url", "label": "Home Assistant URL", "type": "url", "required": true, "default": "http://homeassistant.local:8123" },
+                    { "key": "access_token", "label": "Long-Lived Access Token", "type": "password", "required": true },
+                    { "key": "include_domains", "label": "Entity Domains", "type": "text", "default": "fan,humidifier,climate,light,switch,vacuum,sensor,binary_sensor" },
+                    { "key": "exclude_entity_prefixes", "label": "Exclude Entity Prefixes", "type": "text" },
+                    { "key": "accept_invalid_certs", "label": "Allow Self-Signed TLS", "type": "boolean", "default": false }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "home_assistant_form".into(),
+                title: "Connect Local Home Assistant".into(),
+                description: "Paste your Home Assistant URL and Long-Lived Access Token for local REST discovery and WebSocket state sync.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["base_url", "access_token"],
+                    "properties": {
+                        "base_url": { "type": "string" },
+                        "access_token": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Home Assistant" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Air purifiers & fans (Blueair, Dyson): power, fan speed %, Auto/Night presets".into(),

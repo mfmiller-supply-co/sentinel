@@ -34,7 +34,8 @@ import {
 } from "lucide-react";
 import { api, sentinelQueries, type DiscoveredNetworkDevice, type Resource } from "../api/client";
 import { GuestWifiCard } from "../components/GuestWifiCard";
-import { HouseholdPresenceCard, extractUniFiClients } from "../components/HouseholdPresenceCard";
+import { HouseholdPresenceCard, normalizeLanClientList } from "../components/HouseholdPresenceCard";
+import { hasCap } from "../components/LightControls";
 import { NetworkTelemetryChartCard } from "../components/NetworkTelemetryChartCard";
 import { RollingNumber } from "../components/RollingNumber";
 import { VirtualList } from "../components/VirtualList";
@@ -69,15 +70,41 @@ function formatUptime(secs: number | null): string {
 }
 
 function classifyRole(r: Resource): "gateway" | "switch" | "ap" {
-    const role = (asStr(asState(r).device_role) ?? "").toLowerCase();
-    const model = (r.model ?? "").toLowerCase();
-    if (role.includes("udm") || role.includes("ugw") || role.includes("uxg") || model.includes("udmpro")) {
-        return "gateway";
-    }
-    if (role.includes("usw") || model.includes("usw") || model.includes("usl") || model.includes("usmini")) {
+    const st = asState(r);
+    const role = (asStr(st.device_role) ?? "").toLowerCase();
+    if (
+        role === "switch" ||
+        st.ports_total !== undefined ||
+        st.poe_budget_watts !== undefined ||
+        (hasCap(r, "energy_monitoring") && !Array.isArray(st.networks) && !st.wan_ip && !st.wan_status)
+    ) {
         return "switch";
     }
+    if (
+        role === "ap" ||
+        st.channel_6g !== undefined ||
+        st.channel_5g !== undefined ||
+        st.tx_power_dbm !== undefined ||
+        st.rssi_avg_dbm !== undefined
+    ) {
+        return "ap";
+    }
+    if (
+        hasCap(r, "network_gateway") ||
+        role === "gateway" ||
+        role === "router" ||
+        Array.isArray(st.networks) ||
+        typeof st.wan_ip === "string" ||
+        typeof st.wan_status === "string" ||
+        (typeof st.matter_thread === "object" && st.matter_thread !== null)
+    ) {
+        return "gateway";
+    }
     return "ap";
+}
+
+function readDevicePowerW(st: Record<string, unknown>): number | null {
+    return asNum(st.power_w) ?? asNum(st.poe_power_w) ?? asNum(st.poe_watts);
 }
 
 interface UniFiMatterDevice {
@@ -95,8 +122,8 @@ interface UniFiMatterDevice {
     online: boolean;
 }
 
-interface UniFiMatterSummary {
-    unifi_matter_capable: boolean;
+interface MatterThreadSummary {
+    matter_capable: boolean;
     gateway_firmware: string | null;
     network_version: string | null;
     mdns_enabled: boolean | null;
@@ -106,7 +133,10 @@ interface UniFiMatterSummary {
     devices: UniFiMatterDevice[];
 }
 
-function parseUniFiMatterSummary(gwState: Record<string, unknown>): UniFiMatterSummary | null {
+function parseMatterThreadSummary(
+    gw: Resource | undefined,
+    gwState: Record<string, unknown>,
+): MatterThreadSummary | null {
     const raw = gwState.matter_thread;
     if (typeof raw !== "object" || raw === null) return null;
     const obj = raw as Record<string, unknown>;
@@ -128,8 +158,12 @@ function parseUniFiMatterSummary(gwState: Record<string, unknown>): UniFiMatterS
             online: typeof d.online === "boolean" ? d.online : true,
         }));
     const rawVlans = Array.isArray(obj.ipv6_vlans) ? obj.ipv6_vlans : [];
+    const capMatter =
+        Boolean(gw && (hasCap(gw, "matter_bridge") || hasCap(gw, "thread_border_router"))) ||
+        obj.matter_capable === true ||
+        obj.unifi_matter_capable === true;
     return {
-        unifi_matter_capable: obj.unifi_matter_capable === true,
+        matter_capable: capMatter,
         gateway_firmware: asStr(obj.gateway_firmware),
         network_version: asStr(obj.network_version),
         mdns_enabled: typeof obj.mdns_enabled === "boolean" ? obj.mdns_enabled : null,
@@ -306,7 +340,7 @@ function buildLanTopology(
                 subtitle: [gw.model, asStr(st.ip)].filter(Boolean).join(" · "),
                 online,
                 clients: asNum(st.connected_clients) ?? 0,
-                poeWatts: asNum(st.poe_watts),
+                poeWatts: readDevicePowerW(st),
                 cpuPct: asNum(st.cpu_pct),
                 resourceId: gw.id,
             },
@@ -325,8 +359,8 @@ function buildLanTopology(
 
     // Tier 2: Switches (sort core PoE switch first)
     const sortedSwitches = [...switches].sort((a, b) => {
-        const pa = asNum(asState(a).poe_watts) ?? 0;
-        const pb = asNum(asState(b).poe_watts) ?? 0;
+        const pa = readDevicePowerW(asState(a)) ?? 0;
+        const pb = readDevicePowerW(asState(b)) ?? 0;
         return pb - pa || a.name.localeCompare(b.name);
     });
     const switchIds: string[] = [];
@@ -346,7 +380,7 @@ function buildLanTopology(
                 subtitle: [sw.model, asStr(st.ip)].filter(Boolean).join(" · "),
                 online,
                 clients: asNum(st.connected_clients) ?? 0,
-                poeWatts: asNum(st.poe_watts),
+                poeWatts: readDevicePowerW(st),
                 cpuPct: asNum(st.cpu_pct),
                 resourceId: sw.id,
             },
@@ -383,7 +417,7 @@ function buildLanTopology(
                 subtitle: [ap.model, asStr(st.ip)].filter(Boolean).join(" · "),
                 online,
                 clients: asNum(st.connected_clients) ?? 0,
-                poeWatts: asNum(st.poe_watts),
+                poeWatts: readDevicePowerW(st),
                 cpuPct: asNum(st.cpu_pct),
                 resourceId: ap.id,
             },
@@ -473,6 +507,15 @@ export function NetworkPage() {
         refetch: refetchResources,
         isFetching: isFetchingResources,
     } = useQuery(sentinelQueries.resources());
+    const {
+        data: lanClientsResp,
+        refetch: refetchLanClients,
+        isFetching: isFetchingLanClients,
+    } = useQuery({
+        queryKey: ["network-clients"],
+        queryFn: api.listLanClients,
+        staleTime: 20_000,
+    });
     const { data: discovered = [] } = useQuery(sentinelQueries.discoveredDevices());
     const devices = resources.filter((r) => (r.kind as string) === "network_device");
 
@@ -482,15 +525,15 @@ export function NetworkPage() {
     const [clientsRefreshed, setClientsRefreshed] = useState(false);
     const [roleFilter, setRoleFilter] = useState<"all" | "gateway" | "switch" | "ap" | "offline">("all");
     const [confirmRebootId, setConfirmRebootId] = useState<string | null>(null);
-    const activeClients = extractUniFiClients(resources);
+    const activeClients = normalizeLanClientList(lanClientsResp?.clients ?? []);
 
     const handleRefreshClients = async () => {
-        if (clientsRefreshing || isFetchingResources) return;
+        if (clientsRefreshing || isFetchingResources || isFetchingLanClients) return;
         setClientsRefreshing(true);
         setClientsRefreshed(false);
         const started = Date.now();
         try {
-            await refetchResources();
+            await Promise.all([refetchResources(), refetchLanClients()]);
         } finally {
             const elapsed = Date.now() - started;
             if (elapsed < 450) {
@@ -521,11 +564,11 @@ export function NetworkPage() {
         return (
             <div className="w-full py-8">
                 <EmptyState
-                    title="No UniFi Network Devices Discovered"
-                    description="Connect your local UniFi OS console in Integrations to visualize gateways, PoE switches, Wi-Fi 7 APs, and live clients."
+                    title="No Network Devices Discovered"
+                    description="Connect a network gateway integration in Integrations to visualize gateways, PoE switches, Wi-Fi access points, and live clients."
                     action={
                         <Link to="/integrations">
-                            <Button variant="primary">Connect UniFi Network →</Button>
+                            <Button variant="primary">Connect Network Gateway →</Button>
                         </Link>
                     }
                 />
@@ -536,12 +579,12 @@ export function NetworkPage() {
     const onlineCount = devices.filter((d) => d.health === "healthy").length;
     const offlineCount = devices.length - onlineCount;
     const totalClients = devices.reduce((acc, d) => acc + (asNum(asState(d).connected_clients) ?? 0), 0);
-    const totalPoe = devices.reduce((acc, d) => acc + (asNum(asState(d).poe_watts) ?? 0), 0);
+    const totalPoe = devices.reduce((acc, d) => acc + (readDevicePowerW(asState(d)) ?? 0), 0);
     const primaryGw = devices.find((d) => classifyRole(d) === "gateway");
     const gwState = primaryGw ? asState(primaryGw) : {};
     const ispName = asStr(gwState.isp_name);
     const wanLatency = asNum(gwState.wan_latency_ms);
-    const matterSummary = parseUniFiMatterSummary(gwState);
+    const matterSummary = parseMatterThreadSummary(primaryGw, gwState);
     const threadBorderRouters = discovered.filter(
         (d) => d.category === "thread_border_router" || d.protocol === "thread_meshcop",
     );
@@ -707,7 +750,7 @@ export function NetworkPage() {
                     </div>
                     {activeClients.length === 0 ? (
                         <p className="py-6 text-center text-[13px] text-[var(--text-muted)]">
-                            Waiting for next UniFi client sync…
+                            Waiting for next network client sync…
                         </p>
                     ) : (
                         <VirtualList
@@ -767,12 +810,12 @@ export function NetworkPage() {
                                     <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                                         Matter &amp; Thread Mesh Readiness
                                     </h2>
-                                    {matterSummary?.unifi_matter_capable && (
-                                        <Badge tone="ok">UniFi Matter-Aware</Badge>
+                                    {matterSummary?.matter_capable && (
+                                        <Badge tone="ok">Matter-Aware Gateway</Badge>
                                     )}
                                 </div>
                                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                                    UniFi Network 11 provides Thread mesh, RSSI, and battery observability
+                                    Your local gateway provides Thread mesh, RSSI, and battery observability
                                     alongside Sentinel&apos;s local mDNS Thread Border Router discovery.
                                 </p>
                             </div>
@@ -792,10 +835,10 @@ export function NetworkPage() {
                         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-3">
                                 <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    <span>UniFi Gateway</span>
+                                    <span>{primaryGw?.name ?? "Local Gateway"}</span>
                                     <CheckCircle2
                                         className={`h-3.5 w-3.5 ${
-                                            matterSummary?.unifi_matter_capable
+                                            matterSummary?.matter_capable
                                                 ? "text-[var(--status-ok)]"
                                                 : "text-[var(--text-muted)]"
                                         }`}
@@ -874,9 +917,9 @@ export function NetworkPage() {
                                 </div>
                                 <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
                                     {matterSummary?.mdns_enabled === true
-                                        ? "Enabled in UniFi"
+                                        ? "Enabled on Gateway"
                                         : matterSummary?.mdns_enabled === false
-                                          ? "Disabled in UniFi"
+                                          ? "Disabled on Gateway"
                                           : "Active on LAN"}
                                 </div>
                                 <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -899,7 +942,7 @@ export function NetworkPage() {
                         {threadBorderRouters.length === 0 ? (
                             <p className="py-4 text-center text-xs text-[var(--text-muted)]">
                                 No Thread Border Routers discovered yet. Apple TV 4K, HomePod mini / 2nd Gen,
-                                UniFi SuperLink Gateway, and Home Assistant OTBR automatically appear here.
+                                gateway border routers, and Home Assistant OTBR automatically appear here.
                             </p>
                         ) : (
                             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -952,7 +995,7 @@ export function NetworkPage() {
                         {totalMatterNodes === 0 ? (
                             <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 p-4 text-xs text-[var(--text-secondary)]">
                                 <div className="font-semibold text-[var(--text-primary)]">
-                                    Optimal Multi-Admin Setup (UniFi Network 11 + Sentinel)
+                                    Optimal Multi-Admin Setup (Local Gateway + Sentinel)
                                 </div>
                                 <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[var(--text-muted)]">
                                     <li>
@@ -965,12 +1008,12 @@ export function NetworkPage() {
                                     </li>
                                     <li>
                                         Generate a Matter multi-admin pairing code from that controller and
-                                        add it in{" "}
+                                        add it in your{" "}
                                         <strong className="text-[var(--text-primary)]">
-                                            UniFi Network → Devices / Matter
+                                            Gateway → Devices / Matter
                                         </strong>{" "}
-                                        to unlock Thread mesh topology, RSSI, firmware, and battery telemetry
-                                        here.
+                                        settings to unlock Thread mesh topology, RSSI, firmware, and battery
+                                        telemetry here.
                                     </li>
                                     <li>
                                         Your{" "}
@@ -1182,7 +1225,7 @@ export function NetworkPage() {
                             const mac = asStr(st.mac);
                             const cpu = asNum(st.cpu_pct);
                             const mem = asNum(st.memory_pct);
-                            const poe = asNum(st.poe_watts);
+                            const poe = readDevicePowerW(st);
                             const clients = asNum(st.connected_clients) ?? 0;
                             const uptime = asNum(st.uptime_seconds);
                             const RoleIcon = role === "gateway" ? Router : role === "switch" ? Server : Wifi;

@@ -24,7 +24,7 @@ function relTime(iso: string): string {
 }
 
 /**
- * Lock-Screen Push Approval Drawer/Modal + Live UniFi-style Firewall Flows Table.
+ * Lock-Screen Push Approval Drawer/Modal + Live Zone Firewall Flows Table.
  * Automatically intercepts `/trust?approval=<id>&decision=approve|deny` deep links from iPhone push alerts.
  */
 export function FirewallApprovalsAndFlows({
@@ -317,7 +317,7 @@ export function FirewallApprovalsAndFlows({
                 )}
             </div>
 
-            {/* Live UniFi-Style Firewall Traffic Flows */}
+            {/* Live Firewall Traffic Flows */}
             <div className="sentinel-surface-card space-y-3 rounded-2xl p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>

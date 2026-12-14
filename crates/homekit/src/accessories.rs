@@ -42,7 +42,9 @@ pub fn recommended_category(resource: &Resource) -> Option<i32> {
                 || resource.has_capability(CapabilityKind::ColorTempControl)
             {
                 Some(category::LIGHTBULB)
-            } else if resource.has_capability(CapabilityKind::Switchable) {
+            } else if resource.has_capability(CapabilityKind::Switchable)
+                || resource.has_capability(CapabilityKind::SoundMachine)
+            {
                 Some(category::SWITCH)
             } else {
                 None
@@ -82,20 +84,31 @@ pub fn sanitize_hap_name(raw: &str) -> String {
 #[must_use]
 pub fn hap_display_name(resource: &Resource) -> String {
     let clean = sanitize_hap_name(&resource.name);
-    let is_hatch = resource
-        .manufacturer
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("hatch"))
+    let is_sound_machine = resource.has_capability(CapabilityKind::SoundMachine)
         || resource
             .state
             .get("appliance_type")
             .and_then(Value::as_str)
             .is_some_and(|t| t == "sound_machine");
-    if is_hatch && !clean.to_ascii_lowercase().contains("hatch") {
-        sanitize_hap_name(&format!("{clean} Hatch"))
-    } else {
-        clean
+    if is_sound_machine {
+        let lower = clean.to_ascii_lowercase();
+        if lower.contains("sound machine") {
+            return clean;
+        }
+        if let Some(mfr) = resource
+            .manufacturer
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            if !lower.contains(&mfr.to_ascii_lowercase()) {
+                return sanitize_hap_name(&format!("{clean} {mfr}"));
+            }
+            return clean;
+        }
+        return sanitize_hap_name(&format!("{clean} Sound Machine"));
     }
+    clean
 }
 
 /// Converts an `[r, g, b]` (`0..=255`) triplet into `(hue 0..=360, saturation 0..=100)`.
@@ -125,7 +138,7 @@ pub fn rgb_to_hs(r: f64, g: f64, b: f64) -> (f64, f64) {
 }
 
 /// Extracts `(hue, saturation)` from resource state, falling back to `state.rgb` (`[r, g, b]`)
-/// when providers like Hatch Rest store RGB rather than HSV.
+/// when sound-machine or appliance providers store RGB rather than HSV.
 #[must_use]
 pub fn extract_state_hs(state: &Value) -> (f64, f64) {
     let direct_hue = state.get("hue").and_then(Value::as_f64);
@@ -341,6 +354,7 @@ pub fn build_resource_accessory(
 
     if resource.has_capability(CapabilityKind::Switchable)
         || resource.has_capability(CapabilityKind::Floodlight)
+        || resource.has_capability(CapabilityKind::SoundMachine)
     {
         let is_dimmable = resource.has_capability(CapabilityKind::Dimmable);
         let is_color = resource.has_capability(CapabilityKind::ColorControl);
@@ -460,7 +474,17 @@ pub fn build_resource_accessory(
     }
 
     if resource.has_capability(CapabilityKind::TemperatureSensing)
-        && let Some(temp) = resource.state.get("temperature_c").and_then(Value::as_f64)
+        && let Some(temp) = resource
+            .state
+            .get("temperature_c")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                resource
+                    .state
+                    .get("temp_f")
+                    .and_then(Value::as_f64)
+                    .map(|f| (f - 32.0) * 5.0 / 9.0)
+            })
     {
         services.push(HapService {
             iid: next_iid,
@@ -669,6 +693,7 @@ mod tests {
             trust_state: TrustState::Authorized,
             apple_home_mode: AppleHomeMode::BridgedBySentinel,
             capabilities: vec![
+                Capability::new(CapabilityKind::SoundMachine).with_commands(["appliance.control"]),
                 Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
                 Capability::new(CapabilityKind::Dimmable).with_commands(["light.set_brightness"]),
                 Capability::new(CapabilityKind::ColorControl).with_commands(["light.set_color"]),
@@ -746,5 +771,45 @@ mod tests {
             sat > 50.0 && sat < 80.0,
             "expected warm orange sat, got {sat}"
         );
+    }
+
+    #[test]
+    fn sound_machine_capability_builds_hap_accessory_without_vendor_strings() {
+        let now = Utc::now();
+        let res = Resource {
+            id: ResourceId::new(),
+            integration_instance_id: IntegrationInstanceId::new(),
+            external_id: "sm-01".into(),
+            kind: ResourceKind::Appliance,
+            name: "Bedroom'".into(),
+            manufacturer: None,
+            model: None,
+            firmware_version: None,
+            trust_state: TrustState::Authorized,
+            apple_home_mode: AppleHomeMode::BridgedBySentinel,
+            capabilities: vec![
+                Capability::new(CapabilityKind::SoundMachine).with_commands(["appliance.control"]),
+            ],
+            state: json!({ "on": true }),
+            metadata: BTreeMap::new(),
+            health: ResourceHealth::Healthy,
+            last_seen_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(recommended_category(&res), Some(category::SWITCH));
+        assert_eq!(hap_display_name(&res), "Bedroom Sound Machine");
+
+        let pub_rec = HomeKitPublishedAccessory {
+            resource_id: res.id,
+            aid: 11,
+            category: category::SWITCH,
+            published: true,
+            metadata: json!({}),
+            created_at: now,
+        };
+        let acc = build_resource_accessory(&res, &pub_rec);
+        let switch_svc = acc.services.iter().find(|s| s.service_type == "49");
+        assert!(switch_svc.is_some());
     }
 }

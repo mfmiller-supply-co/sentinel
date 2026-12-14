@@ -3,9 +3,11 @@
 //! 100% local LAN execution with real-time wattage, voltage, and current monitoring.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,8 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, MetricValue, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
+    ResourceKind, SetupFlowDescriptor, TelemetrySample, metrics,
 };
 
 use crate::contract::{
@@ -191,7 +193,9 @@ async fn poll_outlet(dev: &OutletDeviceConfig) -> IntegrationResult<DiscoveredRe
             let mut state = serde_json::Map::new();
             state.insert("on".into(), json!(on));
             if let Some(w) = power_w {
-                state.insert("power_watts".into(), json!((w * 10.0).round() / 10.0));
+                let rounded = (w * 10.0).round() / 10.0;
+                state.insert("power_w".into(), json!(rounded));
+                state.insert("power_watts".into(), json!(rounded));
             }
             if let Some(v) = voltage {
                 state.insert("voltage_v".into(), json!((v * 10.0).round() / 10.0));
@@ -200,10 +204,9 @@ async fn poll_outlet(dev: &OutletDeviceConfig) -> IntegrationResult<DiscoveredRe
                 state.insert("current_a".into(), json!((c * 100.0).round() / 100.0));
             }
             if let Some(wh) = total_wh {
-                state.insert(
-                    "total_kwh".into(),
-                    json!((wh / 1000.0 * 100.0).round() / 100.0),
-                );
+                let kwh = (wh / 1000.0 * 100.0).round() / 100.0;
+                state.insert("energy_kwh".into(), json!(kwh));
+                state.insert("total_kwh".into(), json!(kwh));
             }
 
             let mut caps = vec![
@@ -266,7 +269,17 @@ async fn poll_outlet(dev: &OutletDeviceConfig) -> IntegrationResult<DiscoveredRe
             let mut state = serde_json::Map::new();
             state.insert("on".into(), json!(on));
             if let Some(w) = power_w {
-                state.insert("power_watts".into(), json!((w * 10.0).round() / 10.0));
+                let rounded = (w * 10.0).round() / 10.0;
+                state.insert("power_w".into(), json!(rounded));
+                state.insert("power_watts".into(), json!(rounded));
+            }
+            if let Some(wmin) = status
+                .pointer(&format!("/meters/{}/total", dev.relay_index))
+                .and_then(Value::as_f64)
+            {
+                let kwh = ((wmin / 60_000.0) * 100.0).round() / 100.0;
+                state.insert("energy_kwh".into(), json!(kwh));
+                state.insert("total_kwh".into(), json!(kwh));
             }
             let mut caps = vec![
                 Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
@@ -353,13 +366,25 @@ async fn poll_outlet(dev: &OutletDeviceConfig) -> IntegrationResult<DiscoveredRe
                     .map(|ma| ma / 1000.0)
                     .or_else(|| rt.get("current").and_then(Value::as_f64));
                 if let Some(w) = power_w {
-                    state.insert("power_watts".into(), json!((w * 10.0).round() / 10.0));
+                    let rounded = (w * 10.0).round() / 10.0;
+                    state.insert("power_w".into(), json!(rounded));
+                    state.insert("power_watts".into(), json!(rounded));
                 }
                 if let Some(v) = voltage_v {
                     state.insert("voltage_v".into(), json!((v * 10.0).round() / 10.0));
                 }
                 if let Some(c) = current_a {
                     state.insert("current_a".into(), json!((c * 100.0).round() / 100.0));
+                }
+                let energy_kwh = rt
+                    .get("total_wh")
+                    .and_then(Value::as_f64)
+                    .map(|wh| wh / 1000.0)
+                    .or_else(|| rt.get("total").and_then(Value::as_f64));
+                if let Some(kwh) = energy_kwh {
+                    let rounded = (kwh * 100.0).round() / 100.0;
+                    state.insert("energy_kwh".into(), json!(rounded));
+                    state.insert("total_kwh".into(), json!(rounded));
                 }
                 caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
             }
@@ -385,12 +410,22 @@ async fn poll_outlet(dev: &OutletDeviceConfig) -> IntegrationResult<DiscoveredRe
 }
 
 #[derive(Debug, Default, Clone)]
-pub struct SmartOutletsProvider;
+pub struct SmartOutletsProvider {
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
+}
 
 impl SmartOutletsProvider {
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
+        }
     }
 }
 
@@ -415,6 +450,36 @@ impl IntegrationProvider for SmartOutletsProvider {
                 CapabilityKind::EnergyMonitoring,
             ],
             available_commands: vec!["switch.set_state".into()],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Add Smart Outlet",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "host", "label": "Outlet IP Address", "type": "text", "required": true },
+                    { "key": "name", "label": "Outlet Name", "type": "text" },
+                    { "key": "protocol", "label": "Local Protocol", "type": "select", "options": ["kasa_local", "shelly_rpc", "shelly_gen1"], "default": "kasa_local" },
+                    { "key": "port", "label": "Port (9999 Kasa / 80 Shelly)", "type": "number" }
+                ]
+            }),
+            setup_flows: vec![
+                SetupFlowDescriptor {
+                    id: "smart_outlets_form".into(),
+                    title: "Add Kasa or Shelly Outlet".into(),
+                    description: "Connect TP-Link Kasa (TCP 9999) or Shelly Gen1/Gen2/Gen3 local RPC smart plugs.".into(),
+                    flow_type: "form".into(),
+                    endpoint: Some("/api/v1/integrations".into()),
+                    method: Some("POST".into()),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["host"],
+                        "properties": {
+                            "host": { "type": "string" },
+                            "protocol": { "type": "string", "enum": ["kasa_local", "shelly_rpc", "shelly_gen1"] }
+                        }
+                    }),
+                    ui_schema: json!({ "submit_label": "Add Smart Outlet" }),
+                },
+            ],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Instant <15ms local relay on/off".into(),
@@ -471,7 +536,29 @@ impl IntegrationProvider for SmartOutletsProvider {
         let mut out = Vec::new();
         for dev in cfg.resolved_devices() {
             match poll_outlet(&dev).await {
-                Ok(res) => out.push(res),
+                Ok(res) => {
+                    let now = Utc::now();
+                    for (state_key, metric_name) in [
+                        ("power_w", metrics::POWER_W),
+                        ("energy_kwh", metrics::ENERGY_KWH),
+                        ("voltage_v", metrics::VOLTAGE_V),
+                        ("current_a", metrics::CURRENT_A),
+                    ] {
+                        if let Some(val) = res.state.get(state_key).and_then(Value::as_f64) {
+                            self.emit_telemetry(
+                                TelemetrySample::new(
+                                    "smart_outlets",
+                                    metric_name,
+                                    MetricValue::Number(val),
+                                )
+                                .with_ts(now)
+                                .with_integration_instance_id(_instance_id.as_uuid())
+                                .with_tag("external_id", res.external_id.clone()),
+                            );
+                        }
+                    }
+                    out.push(res);
+                }
                 Err(err) => {
                     tracing::warn!(host = %dev.host, error = %err, "Failed to poll smart outlet");
                     let ext_id = dev.id.clone().unwrap_or_else(|| {
@@ -631,5 +718,11 @@ impl IntegrationProvider for SmartOutletsProvider {
             state_patch: Some(json!({"on": on})),
             output: json!({"on": on}),
         })
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
     }
 }

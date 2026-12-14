@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, NormalizedLanClient,
+    Resource, ResourceHealth, ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -1060,9 +1060,63 @@ impl IntegrationProvider for LifxProvider {
                 "light.set_brightness".into(),
                 "light.set_color".into(),
                 "light.set_color_temp".into(),
+                "light.identify".into(),
                 "scene.activate".into(),
                 "light.set_label".into(),
                 "light.set_room".into(),
+            ],
+            ui_schema: json!({
+                "category": "lighting",
+                "submit_label": "Save LIFX Config",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "broadcast_addrs", "label": "Broadcast Addresses", "type": "string_list" },
+                    { "key": "target_ips", "label": "Explicit Bulb IPs", "type": "string_list" },
+                    { "key": "scan_subnets", "label": "Scan Subnets (CIDR)", "type": "string_list" }
+                ]
+            }),
+            setup_flows: vec![
+                SetupFlowDescriptor {
+                    id: "lifx_qr_code".into(),
+                    title: "Scan Matter QR Code".into(),
+                    description: "Decode a Matter MT:... QR payload or 11/21-digit setup code into the LIFX vault.".into(),
+                    flow_type: "qr_code".into(),
+                    endpoint: Some("/api/v1/integrations/lifx/parse-qr".into()),
+                    method: Some("POST".into()),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["payload"],
+                        "properties": { "payload": { "type": "string" } }
+                    }),
+                    ui_schema: json!({ "submit_label": "Decode Matter QR" }),
+                },
+                SetupFlowDescriptor {
+                    id: "lifx_lan_discover".into(),
+                    title: "Scan LAN / IoT Subnets".into(),
+                    description: "Broadcast and unicast UDP port 56700 discovery across configured VLAN subnets.".into(),
+                    flow_type: "lan_discover".into(),
+                    endpoint: Some("/api/v1/integrations/lifx/discover".into()),
+                    method: Some("POST".into()),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    ui_schema: json!({ "submit_label": "Discover LIFX Bulbs" }),
+                },
+                SetupFlowDescriptor {
+                    id: "lifx_wifi_migrate".into(),
+                    title: "Migrate Bulb Wi-Fi / VLAN".into(),
+                    description: "Provision or migrate a LIFX bulb onto a target SSID or IoT VLAN.".into(),
+                    flow_type: "wifi_migrate".into(),
+                    endpoint: Some("/api/v1/integrations/lifx/migrate-wifi".into()),
+                    method: Some("POST".into()),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["ssid", "password"],
+                        "properties": {
+                            "ssid": { "type": "string" },
+                            "password": { "type": "string", "format": "password" }
+                        }
+                    }),
+                    ui_schema: json!({ "submit_label": "Migrate Wi-Fi" }),
+                },
             ],
             native_apple_home_compatibility: NativeAppleHomeSupport::Full,
             capabilities_exposed_by_sentinel: vec![
@@ -1271,6 +1325,7 @@ impl IntegrationProvider for LifxProvider {
             }
 
             let mut metadata = BTreeMap::new();
+            metadata.insert("serial".into(), json!(b.serial));
             metadata.insert("lifx_serial".into(), json!(b.serial));
             metadata.insert("lifx_ip".into(), json!(b.ip));
             metadata.insert("lifx_port".into(), json!(b.port));
@@ -1307,6 +1362,455 @@ impl IntegrationProvider for LifxProvider {
         }
 
         Ok(out)
+    }
+
+    fn reconcile_discovery(
+        &self,
+        existing: &[Resource],
+        lan_clients: &[NormalizedLanClient],
+        discovered: &mut Vec<DiscoveredResource>,
+    ) -> Vec<String> {
+        let mut wifi_by_mac: HashMap<String, (String, String, Option<i64>, Option<i64>)> =
+            HashMap::new();
+        let mut wifi_by_ip: HashMap<String, (String, String, Option<i64>, Option<i64>)> =
+            HashMap::new();
+        for client in lan_clients {
+            let ssid = client.ssid.as_deref().unwrap_or("").trim().to_string();
+            let network = client.vlan_name.as_deref().unwrap_or("").trim().to_string();
+            if ssid.is_empty() && network.is_empty() {
+                continue;
+            }
+            let info = (
+                ssid,
+                network,
+                client.vlan_id.map(i64::from),
+                client.rssi_dbm.map(i64::from),
+            );
+            let norm_mac: String = client
+                .mac
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .map(|ch| ch.to_ascii_lowercase())
+                .collect();
+            if norm_mac.len() == 12 {
+                wifi_by_mac.insert(norm_mac, info.clone());
+            }
+            if let Some(ip) = client
+                .ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                wifi_by_ip.insert(ip.to_string(), info);
+            }
+        }
+
+        let existing_for_inst: HashMap<&str, &Resource> = existing
+            .iter()
+            .map(|res| (res.external_id.as_str(), res))
+            .collect();
+
+        let mut confirmed_lifx_light_groups: HashMap<String, String> = HashMap::new();
+        let mut restored_room_members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut cleared_room_lights: HashSet<String> = HashSet::new();
+
+        for item in discovered.iter_mut() {
+            if item.kind != ResourceKind::Light {
+                continue;
+            }
+            let prev = existing_for_inst.get(item.external_id.as_str()).copied();
+            let label_confirmed = item
+                .metadata
+                .get("lifx_label_confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let group_confirmed = item
+                .metadata
+                .get("lifx_group_confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let user_cleared_room = prev.is_some_and(|p| {
+                p.metadata
+                    .get("sentinel_room_cleared")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            });
+
+            if !label_confirmed
+                && let Some(prev_res) = prev
+                && !prev_res.name.trim().is_empty()
+            {
+                item.name = prev_res.name.clone();
+            }
+
+            if user_cleared_room {
+                item.metadata.insert("lifx_room".into(), json!(""));
+                item.metadata.insert("lifx_group_id".into(), json!(""));
+                if let Some(obj) = item.state.as_object_mut() {
+                    obj.insert("room_name".into(), json!(""));
+                }
+                cleared_room_lights.insert(item.external_id.clone());
+                confirmed_lifx_light_groups.insert(item.external_id.clone(), String::new());
+            } else if !group_confirmed
+                && let Some(prev_res) = prev
+                && let Some(prev_room) = prev_res
+                    .metadata
+                    .get("lifx_room")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let prev_gid = prev_res
+                    .metadata
+                    .get("lifx_group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                item.metadata.insert("lifx_room".into(), json!(prev_room));
+                if !prev_gid.is_empty() {
+                    item.metadata
+                        .insert("lifx_group_id".into(), json!(prev_gid));
+                    restored_room_members
+                        .entry(format!("group:{prev_gid}"))
+                        .or_default()
+                        .push(item.external_id.clone());
+                }
+                if let Some(obj) = item.state.as_object_mut() {
+                    obj.insert("room_name".into(), json!(prev_room));
+                }
+            } else if group_confirmed {
+                let cur_gid = item
+                    .metadata
+                    .get("lifx_group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                confirmed_lifx_light_groups.insert(item.external_id.clone(), cur_gid);
+            }
+
+            let serial_hex = item
+                .metadata
+                .get("lifx_serial")
+                .or_else(|| item.metadata.get("serial"))
+                .and_then(Value::as_str)
+                .or_else(|| item.external_id.strip_prefix("light:"))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !serial_hex.is_empty() && !item.metadata.contains_key("serial") {
+                item.metadata.insert("serial".into(), json!(serial_hex));
+            }
+            let ip_str = item
+                .metadata
+                .get("lifx_ip")
+                .and_then(Value::as_str)
+                .or_else(|| item.state.get("ip").and_then(Value::as_str))
+                .unwrap_or("")
+                .trim();
+            if let Some((essid, network, vlan, signal)) = wifi_by_mac
+                .get(&serial_hex)
+                .or_else(|| wifi_by_ip.get(ip_str))
+            {
+                if !essid.is_empty() {
+                    item.metadata.insert("wifi_ssid".into(), json!(essid));
+                    if let Some(obj) = item.state.as_object_mut() {
+                        obj.insert("wifi_ssid".into(), json!(essid));
+                    }
+                }
+                if !network.is_empty() {
+                    item.metadata.insert("wifi_network".into(), json!(network));
+                    if let Some(obj) = item.state.as_object_mut() {
+                        obj.insert("wifi_network".into(), json!(network));
+                    }
+                }
+                if let Some(v) = vlan {
+                    item.metadata.insert("wifi_vlan".into(), json!(v));
+                }
+                if let Some(sig) = signal {
+                    item.metadata.insert("wifi_signal_dbm".into(), json!(sig));
+                }
+            } else if let Some(prev_res) = prev {
+                for key in ["wifi_ssid", "wifi_network", "wifi_vlan", "wifi_signal_dbm"] {
+                    if let Some(val) = prev_res.metadata.get(key) {
+                        item.metadata.insert(key.into(), val.clone());
+                    }
+                }
+            }
+        }
+
+        if !cleared_room_lights.is_empty() {
+            discovered.retain_mut(|item| {
+                if item.kind != ResourceKind::LightGroup {
+                    return true;
+                }
+                let filtered: Vec<String> = item
+                    .metadata
+                    .get("member_light_external_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .filter(|ext| !cleared_room_lights.contains(ext))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if filtered.is_empty() {
+                    return false;
+                }
+                item.metadata
+                    .insert("member_light_external_ids".into(), json!(filtered));
+                true
+            });
+        }
+
+        let discovered_light_exts: HashSet<String> = discovered
+            .iter()
+            .filter(|i| i.kind == ResourceKind::Light)
+            .map(|i| i.external_id.clone())
+            .collect();
+        for (prev_ext, prev_res) in &existing_for_inst {
+            if prev_res.kind != ResourceKind::Light || discovered_light_exts.contains(*prev_ext) {
+                continue;
+            }
+            if prev_res
+                .metadata
+                .get("sentinel_room_cleared")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let prev_gid = prev_res
+                .metadata
+                .get("lifx_group_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !prev_gid.is_empty() {
+                restored_room_members
+                    .entry(format!("group:{prev_gid}"))
+                    .or_default()
+                    .push((*prev_ext).to_string());
+            }
+        }
+
+        if !restored_room_members.is_empty() {
+            for item in discovered.iter_mut() {
+                if item.kind != ResourceKind::LightGroup {
+                    continue;
+                }
+                if let Some(extra) = restored_room_members.get(&item.external_id) {
+                    let mut list: Vec<String> = item
+                        .metadata
+                        .get("member_light_external_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for ext in extra {
+                        if !list.contains(ext) {
+                            list.push(ext.clone());
+                        }
+                    }
+                    item.metadata
+                        .insert("member_light_external_ids".into(), json!(list));
+                }
+            }
+        }
+
+        if confirmed_lifx_light_groups.is_empty() {
+            return Vec::new();
+        }
+        let synced_group_ext_ids: HashSet<&str> = discovered
+            .iter()
+            .filter(|i| i.kind == ResourceKind::LightGroup)
+            .map(|i| i.external_id.as_str())
+            .collect();
+        let mut stale_groups = Vec::new();
+        for (ext_id, old_res) in &existing_for_inst {
+            if old_res.kind != ResourceKind::LightGroup || synced_group_ext_ids.contains(ext_id) {
+                continue;
+            }
+            let old_gid = old_res
+                .metadata
+                .get("lifx_group_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let old_members: Vec<&str> = old_res
+                .metadata
+                .get("member_light_external_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let all_members_moved = old_members.is_empty()
+                || old_members.iter().all(|member_ext| {
+                    confirmed_lifx_light_groups
+                        .get(*member_ext)
+                        .is_some_and(|new_gid| new_gid != old_gid)
+                });
+            if all_members_moved {
+                stale_groups.push((*ext_id).to_string());
+            }
+        }
+        stale_groups
+    }
+
+    fn prepare_command_input(
+        &self,
+        target: &Resource,
+        instance_resources: &[Resource],
+        lan_clients: &[NormalizedLanClient],
+        command_name: &str,
+        input: &mut Value,
+    ) {
+        let Some(obj) = input.as_object_mut() else {
+            return;
+        };
+
+        if command_name == "light.set_label"
+            && !obj.contains_key("name")
+            && let Some(label) = obj.get("label").cloned()
+        {
+            obj.insert("name".into(), label);
+        }
+
+        let ip_for_serial = |serial: &str| -> Option<String> {
+            let norm_serial: String = serial
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if norm_serial.len() != 12 {
+                return None;
+            }
+            lan_clients.iter().find_map(|c| {
+                let norm_mac: String = c
+                    .mac
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .map(|ch| ch.to_ascii_lowercase())
+                    .collect();
+                if norm_mac == norm_serial {
+                    c.ip.as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        };
+
+        if target.kind == ResourceKind::Light {
+            let serial = target
+                .metadata
+                .get("lifx_serial")
+                .or_else(|| target.metadata.get("serial"))
+                .and_then(Value::as_str)
+                .or_else(|| target.external_id.strip_prefix("light:"));
+            let ip = target
+                .metadata
+                .get("lifx_ip")
+                .and_then(Value::as_str)
+                .or_else(|| target.state.get("ip").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| serial.and_then(ip_for_serial));
+            if let (Some(serial), Some(ip)) = (serial, ip) {
+                obj.insert(
+                    "_sentinel_bulb_hint".into(),
+                    json!({
+                        "serial": serial,
+                        "ip": ip,
+                        "port": target.metadata.get("lifx_port").and_then(Value::as_u64),
+                        "label": target.name,
+                    }),
+                );
+            }
+        } else if target.kind == ResourceKind::LightGroup {
+            let mut wanted_exts: HashSet<String> = target
+                .metadata
+                .get("member_light_external_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let group_id = target
+                .metadata
+                .get("lifx_group_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let room_name_lower = target.name.trim().to_ascii_lowercase();
+
+            let mut members_meta = Vec::new();
+            for r in instance_resources {
+                if r.integration_instance_id != target.integration_instance_id
+                    || r.kind != ResourceKind::Light
+                {
+                    continue;
+                }
+                if r.metadata
+                    .get("sentinel_room_cleared")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    continue;
+                }
+                let r_gid = r
+                    .metadata
+                    .get("lifx_group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let r_room = r
+                    .metadata
+                    .get("lifx_room")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let is_member = wanted_exts.contains(&r.external_id)
+                    || (!group_id.is_empty() && r_gid == group_id)
+                    || (!room_name_lower.is_empty() && r_room == room_name_lower);
+                if is_member {
+                    wanted_exts.insert(r.external_id.clone());
+                    let serial = r
+                        .metadata
+                        .get("lifx_serial")
+                        .or_else(|| r.metadata.get("serial"))
+                        .and_then(Value::as_str)
+                        .or_else(|| r.external_id.strip_prefix("light:"));
+                    let ip = r
+                        .metadata
+                        .get("lifx_ip")
+                        .and_then(Value::as_str)
+                        .or_else(|| r.state.get("ip").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| serial.and_then(ip_for_serial));
+                    members_meta.push(json!({
+                        "external_id": r.external_id,
+                        "serial": serial,
+                        "ip": ip,
+                        "port": r.metadata.get("lifx_port").and_then(Value::as_u64),
+                        "label": r.name,
+                    }));
+                }
+            }
+            if !members_meta.is_empty() {
+                obj.insert("_sentinel_group_members".into(), Value::Array(members_meta));
+            }
+        }
     }
 
     async fn subscribe_events(
@@ -2281,6 +2785,7 @@ impl IntegrationProvider for LifxProvider {
             "light.set_label" => {
                 let name = input
                     .get("name")
+                    .or_else(|| input.get("label"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -2657,5 +3162,167 @@ mod tests {
         assert_eq!(parsed.payload[8], 0);
         assert_eq!(&parsed.payload[33..44], b"supersecret");
         assert_eq!(parsed.payload[97], 5); // WPA2_AES
+    }
+
+    fn make_existing_resource(
+        external_id: &str,
+        name: &str,
+        kind: ResourceKind,
+        metadata: BTreeMap<String, Value>,
+    ) -> Resource {
+        Resource {
+            id: sentinel_core::ResourceId::new(),
+            integration_instance_id: IntegrationInstanceId::new(),
+            external_id: external_id.into(),
+            name: name.into(),
+            kind,
+            manufacturer: Some("LIFX".into()),
+            model: Some("LIFX A19".into()),
+            firmware_version: None,
+            health: ResourceHealth::Healthy,
+            trust_state: sentinel_core::TrustState::Authorized,
+            apple_home_mode: AppleHomeMode::NativeDirect,
+            capabilities: vec![],
+            state: json!({ "ip": "192.168.20.42" }),
+            metadata,
+            last_seen_at: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn reconcile_discovery_preserves_identity_enriches_wifi_and_prunes_empty_groups() {
+        let provider = LifxProvider::new();
+        let mut prev_meta = BTreeMap::new();
+        prev_meta.insert("lifx_serial".into(), json!("d073d5aa1122"));
+        prev_meta.insert("lifx_ip".into(), json!("192.168.20.42"));
+        prev_meta.insert("lifx_group_id".into(), json!("grp-1"));
+        prev_meta.insert("sentinel_room_cleared".into(), json!(true));
+
+        let existing_light = make_existing_resource(
+            "light:d073d5aa1122",
+            "Saved Desk Lamp",
+            ResourceKind::Light,
+            prev_meta,
+        );
+        let mut old_group_meta = BTreeMap::new();
+        old_group_meta.insert("lifx_group_id".into(), json!("grp-1"));
+        old_group_meta.insert(
+            "member_light_external_ids".into(),
+            json!(["light:d073d5aa1122"]),
+        );
+        let existing_group = make_existing_resource(
+            "group:grp-1",
+            "Office",
+            ResourceKind::LightGroup,
+            old_group_meta,
+        );
+
+        let lan_clients = vec![NormalizedLanClient {
+            mac: "D0:73:D5:AA:11:22".into(),
+            ip: Some("192.168.20.42".into()),
+            hostname: Some("lifx-desk".into()),
+            vendor: Some("LIFX".into()),
+            ssid: Some("IoT-WiFi".into()),
+            vlan_id: Some(20),
+            vlan_name: Some("IoT".into()),
+            rssi_dbm: Some(-52),
+            wired: false,
+            ap_or_switch_id: None,
+            last_seen: chrono::Utc::now(),
+            source_provider: "unifi_network".into(),
+        }];
+
+        let mut bulb_meta = BTreeMap::new();
+        bulb_meta.insert("lifx_serial".into(), json!("d073d5aa1122"));
+        bulb_meta.insert("lifx_ip".into(), json!("192.168.20.42"));
+        bulb_meta.insert("lifx_room".into(), json!("Office"));
+        bulb_meta.insert("lifx_group_id".into(), json!("grp-1"));
+        bulb_meta.insert("lifx_label_confirmed".into(), json!(false));
+        bulb_meta.insert("lifx_group_confirmed".into(), json!(true));
+
+        let mut grp_meta = BTreeMap::new();
+        grp_meta.insert("lifx_group_id".into(), json!("grp-1"));
+        grp_meta.insert(
+            "member_light_external_ids".into(),
+            json!(["light:d073d5aa1122"]),
+        );
+
+        let mut discovered = vec![
+            DiscoveredResource {
+                external_id: "light:d073d5aa1122".into(),
+                name: "LIFX Light D073D5".into(),
+                kind: ResourceKind::Light,
+                manufacturer: Some("LIFX".into()),
+                model: Some("LIFX A19".into()),
+                firmware_version: None,
+                health: ResourceHealth::Healthy,
+                default_apple_home_mode: AppleHomeMode::NativeDirect,
+                capabilities: vec![],
+                state: json!({ "room_name": "Office", "ip": "192.168.20.42" }),
+                metadata: bulb_meta,
+            },
+            DiscoveredResource {
+                external_id: "group:grp-1".into(),
+                name: "Office".into(),
+                kind: ResourceKind::LightGroup,
+                manufacturer: Some("LIFX".into()),
+                model: Some("LIFX Room".into()),
+                firmware_version: None,
+                health: ResourceHealth::Healthy,
+                default_apple_home_mode: AppleHomeMode::NotApplicable,
+                capabilities: vec![],
+                state: json!({}),
+                metadata: grp_meta,
+            },
+        ];
+
+        let stale = provider.reconcile_discovery(
+            &[existing_light, existing_group],
+            &lan_clients,
+            &mut discovered,
+        );
+        // Group became empty after stripping room-cleared light, so it was dropped & pruned!
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].name, "Saved Desk Lamp");
+        assert_eq!(
+            discovered[0].metadata.get("wifi_ssid"),
+            Some(&json!("IoT-WiFi"))
+        );
+        assert_eq!(discovered[0].metadata.get("wifi_vlan"), Some(&json!(20)));
+        assert_eq!(discovered[0].metadata.get("lifx_room"), Some(&json!("")));
+        assert_eq!(stale, vec!["group:grp-1".to_string()]);
+    }
+
+    #[test]
+    fn prepare_command_input_enriches_bulb_hint_and_label_alias() {
+        let provider = LifxProvider::new();
+        let mut meta = BTreeMap::new();
+        meta.insert("serial".into(), json!("d073d5aa1122"));
+        let mut light =
+            make_existing_resource("light:d073d5aa1122", "Desk", ResourceKind::Light, meta);
+        light.state = json!({});
+        let lan_clients = vec![NormalizedLanClient {
+            mac: "d0:73:d5:aa:11:22".into(),
+            ip: Some("192.168.20.77".into()),
+            hostname: None,
+            vendor: None,
+            ssid: None,
+            vlan_id: None,
+            vlan_name: None,
+            rssi_dbm: None,
+            wired: false,
+            ap_or_switch_id: None,
+            last_seen: chrono::Utc::now(),
+            source_provider: "unifi_network".into(),
+        }];
+        let mut input = json!({ "label": "Studio Key" });
+        provider.prepare_command_input(&light, &[], &lan_clients, "light.set_label", &mut input);
+        assert_eq!(input.get("name"), Some(&json!("Studio Key")));
+        assert_eq!(
+            input.get("_sentinel_bulb_hint").and_then(|h| h.get("ip")),
+            Some(&json!("192.168.20.77"))
+        );
     }
 }

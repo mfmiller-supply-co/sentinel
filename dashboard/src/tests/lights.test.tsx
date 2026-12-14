@@ -13,6 +13,7 @@ import {
 } from "../components/LightControls";
 import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
 import { pickPrimaryThermostat, updateMobilePrefs } from "../pwa/mobilePreferences";
+import { buildLanClientWifiMap } from "../lib/lightNetwork";
 import { IosSwitch } from "../components/ui";
 import { extractSmartLightState } from "../components/house/twinDevices";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -186,16 +187,16 @@ describe("LightControls color & optimistic state robustness", () => {
         expect(afterOff?.[0]?.state).toMatchObject({ on: false });
     });
 
-    it("merges WebSocket live state recovery (offline -> online) and syncs LIFX VLAN IP metadata", () => {
-        const offlineLifx = makeResource({
-            id: "lifx-1",
+    it("merges WebSocket live state recovery (offline -> online) into canonical state.ip without mutating metadata", () => {
+        const offlineLight = makeResource({
+            id: "light-1",
             external_id: "light:d073d58b1dbc",
             health: "unreachable",
             state: { on: true, reachable: false, ip: "192.168.1.227" },
-            metadata: { lifx_serial: "d073d58b1dbc", lifx_ip: "192.168.1.227" },
+            metadata: { serial: "d073d58b1dbc" },
         });
         const liveUpdate: LiveResourceState = {
-            resource_id: "lifx-1",
+            resource_id: "light-1",
             integration_instance_id: "int-1",
             observed_state: { on: true, reachable: true, brightness: 100, ip: "192.168.20.227" },
             desired_state: null,
@@ -206,14 +207,31 @@ describe("LightControls color & optimistic state robustness", () => {
             last_observed_at: "2026-12-05T23:30:00Z",
             last_confirmed_at: "2026-12-05T23:30:00Z",
         };
-        const merged = mergeLiveStateIntoResource(offlineLifx, liveUpdate);
+        const merged = mergeLiveStateIntoResource(offlineLight, liveUpdate);
         expect(merged.health).toBe("healthy");
         expect(merged.state).toMatchObject({ on: true, reachable: true, ip: "192.168.20.227" });
-        expect(merged.metadata).toMatchObject({
-            lifx_serial: "d073d58b1dbc",
-            lifx_ip: "192.168.20.227",
-        });
+        expect(merged.metadata).toEqual({ serial: "d073d58b1dbc" });
+        expect((merged.metadata as Record<string, unknown>).lifx_ip).toBeUndefined();
         expect(merged.last_seen_at).toBe("2026-12-05T23:30:00Z");
+
+        const wifiMap = buildLanClientWifiMap([
+            {
+                mac: "d0:73:d5:8b:1d:bc",
+                hostname: "lamp-d073d58b1dbc",
+                ip: "192.168.20.227",
+                ssid: "IoT-VLAN",
+                rssi_dbm: -52,
+                wired: false,
+                vlan_id: 20,
+                vlan_name: "IoT",
+                ap_or_switch_id: null,
+                source_provider: "network_gw",
+                last_seen: "2026-12-05T23:30:00Z",
+                vendor: null,
+            },
+        ]);
+        expect(wifiMap.byMac.get("d073d58b1dbc")?.ip).toBe("192.168.20.227");
+        expect(wifiMap.byIp.get("192.168.20.227")?.ssid).toBe("IoT-VLAN");
     });
 
     it("immediately resets LuminousBrightnessBar to 0% when toggled off and ignores vertical mobile scrolls", () => {
@@ -574,6 +592,48 @@ describe("LightControls color & optimistic state robustness", () => {
         } finally {
             updateMobilePrefs({ primaryThermostatId: null });
             putPrefSpy.mockRestore();
+            scenesSpy.mockRestore();
+        }
+    });
+
+    it("renders sound machine quick controls driven by sound_machine capability without vendor name matching", () => {
+        const scenesSpy = vi.spyOn(api, "listUnifiedScenes").mockResolvedValue([]);
+        try {
+            const soundMachine = makeResource({
+                id: "sound-1",
+                kind: "appliance",
+                external_id: "sound:nursery",
+                name: "Nursery Sound Soother",
+                manufacturer: "Generic Sleep Audio",
+                model: "Audio-01",
+                capabilities: [
+                    {
+                        kind: "sound_machine",
+                        supported_commands: ["appliance.set_power", "appliance.set_volume"],
+                        supported_events: [],
+                    },
+                ],
+                state: {
+                    power: true,
+                    volume: 42,
+                    active_sound: "White Noise",
+                },
+            });
+
+            const qc = new QueryClient({
+                defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+            });
+            qc.setQueryData(["resources"], [soundMachine]);
+            qc.setQueryData(["unified-scenes"], []);
+
+            render(
+                <QueryClientProvider client={qc}>
+                    <MobileThumbControlPlane workspaceName="Home" onRunWholeHomeScene={vi.fn()} />
+                </QueryClientProvider>,
+            );
+
+            expect(screen.getByText("Nursery Sound Soother")).toBeTruthy();
+        } finally {
             scenesSpy.mockRestore();
         }
     });

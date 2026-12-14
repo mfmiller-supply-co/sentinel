@@ -1023,8 +1023,8 @@ export function AutomationsPage() {
                                             Build Visual Household Automations
                                         </div>
                                         <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
-                                            Connect Camera motion, Hue scenes, Ecobee room sensors, delays,
-                                            and local-time windows on an interactive flow graph.
+                                            Connect Camera motion, room scenes, climate sensors, delays, and
+                                            local-time windows on an interactive flow graph.
                                         </p>
                                     </div>
                                     <div className="flex flex-wrap justify-center gap-2 pt-1">

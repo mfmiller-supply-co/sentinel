@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
-use sentinel_core::{Resource, ResourceId};
+use sentinel_core::{Resource, ResourceId, StreamEndpoint, StreamSource};
 use sentinel_storage::{HomeKitBridgeRecord, HomeKitPairingRecord, Store};
 
 use crate::accessories::{
@@ -42,6 +42,34 @@ use crate::tlv8;
 pub trait HomeKitMediaDelegate: Send + Sync {
     async fn fetch_snapshot(&self, resource_id: ResourceId) -> anyhow::Result<Vec<u8>>;
     async fn resolve_stream_url(&self, resource_id: ResourceId) -> anyhow::Result<String>;
+
+    /// Lens-aware snapshot fetch (defaults to `fetch_snapshot`).
+    async fn fetch_snapshot_for_lens(
+        &self,
+        resource_id: ResourceId,
+        _lens_id: &str,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.fetch_snapshot(resource_id).await
+    }
+
+    /// Resolves a canonical `StreamEndpoint` (supporting `StreamSource`) for the given lens.
+    async fn resolve_stream_endpoint(
+        &self,
+        resource_id: ResourceId,
+        lens_id: &str,
+    ) -> anyhow::Result<StreamEndpoint> {
+        let url = self.resolve_stream_url(resource_id).await?;
+        Ok(StreamEndpoint {
+            source: StreamSource::Rtsp { url },
+            lens_id: lens_id.to_string(),
+            codec_video: String::new(),
+            codec_audio: None,
+            width: 0,
+            height: 0,
+            fps: 0,
+        })
+    }
+
     async fn execute_characteristic_command(
         &self,
         _resource_id: ResourceId,
@@ -122,6 +150,7 @@ pub struct HomeKitBridge {
     bound_addr: Arc<RwLock<Option<SocketAddr>>>,
     mdns_daemon: Arc<RwLock<Option<ServiceDaemon>>>,
     media_delegate: Arc<RwLock<Option<Arc<dyn HomeKitMediaDelegate>>>>,
+    bridge_state_lock: Arc<Mutex<()>>,
     streams: Arc<Mutex<CameraStreamManager>>,
     event_tx: broadcast::Sender<HapEventNotification>,
 }
@@ -139,6 +168,7 @@ impl HomeKitBridge {
             bound_addr: Arc::new(RwLock::new(None)),
             mdns_daemon: Arc::new(RwLock::new(None)),
             media_delegate: Arc::new(RwLock::new(None)),
+            bridge_state_lock: Arc::new(Mutex::new(())),
             streams: Arc::new(Mutex::new(CameraStreamManager::default())),
             event_tx,
         }
@@ -158,11 +188,15 @@ impl HomeKitBridge {
             return;
         };
         for p in published.into_iter().filter(|p| p.published) {
-            if let Ok(rtsp_url) = delegate.resolve_stream_url(p.resource_id).await
-                && let Some(probe) = probe_rtsp_stream(&self.ffmpeg_path, &rtsp_url).await
+            if let Ok(endpoint) = delegate
+                .resolve_stream_endpoint(p.resource_id, "main")
+                .await
+                && let Some(rtsp_url) = endpoint.source.rtsp_url()
+                && let Some(probe) = probe_rtsp_stream(&self.ffmpeg_path, rtsp_url).await
             {
                 tracing::info!(
                     aid = p.aid,
+                    lens_id = %endpoint.lens_id,
                     codec = %probe.video_codec,
                     profile = ?probe.video_profile,
                     level = probe.video_level,
@@ -257,67 +291,84 @@ impl HomeKitBridge {
             "light.updated"
             | "resource.state_changed"
             | "state.changed"
-            | "lifx.state_changed"
-            | "hatch.state.updated"
             | "appliance.updated"
-            | "switch.updated" => {
-                let svc = if find_iid("43", "25").is_some() {
-                    "43"
-                } else {
-                    "49"
-                };
-                if let Some(on) = state.get("on").and_then(Value::as_bool)
-                    && let Some(iid) = find_iid(svc, "25")
-                {
-                    let _ = self.event_tx.send(HapEventNotification {
-                        aid: pub_rec.aid,
-                        iid,
-                        value: json!(on),
-                    });
-                }
-                if let Some(bri) = state.get("brightness").and_then(Value::as_f64)
-                    && let Some(iid) = find_iid("43", "8")
-                {
-                    let _ = self.event_tx.send(HapEventNotification {
-                        aid: pub_rec.aid,
-                        iid,
-                        value: json!(bri.round().clamp(0.0, 100.0) as i64),
-                    });
-                }
-                let has_color = state.get("hue").is_some()
-                    || state.get("saturation").is_some()
-                    || state.get("rgb").is_some();
-                if has_color {
-                    let (hue, sat) = extract_state_hs(state);
-                    if let Some(iid) = find_iid("43", "13") {
-                        let _ = self.event_tx.send(HapEventNotification {
-                            aid: pub_rec.aid,
-                            iid,
-                            value: json!(hue.round()),
-                        });
-                    }
-                    if let Some(iid) = find_iid("43", "2F") {
-                        let _ = self.event_tx.send(HapEventNotification {
-                            aid: pub_rec.aid,
-                            iid,
-                            value: json!(sat.round()),
-                        });
-                    }
-                }
-                if let Some(kelvin) = state.get("color_temp_k").and_then(Value::as_f64)
-                    && let Some(iid) = find_iid("43", "CE")
-                {
-                    let mireds = (1_000_000.0 / kelvin.clamp(2000.0, 7142.0))
-                        .round()
-                        .clamp(140.0, 500.0) as i64;
-                    let _ = self.event_tx.send(HapEventNotification {
-                        aid: pub_rec.aid,
-                        iid,
-                        value: json!(mireds),
-                    });
-                }
+            | "switch.updated"
+            | "sound_machine.updated" => {
+                Self::push_switch_or_light_events(&self.event_tx, pub_rec.aid, &find_iid, state);
+            }
+            other
+                if other.ends_with(".state_changed")
+                    || other.ends_with(".state.updated")
+                    || other.ends_with(".updated") =>
+            {
+                Self::push_switch_or_light_events(&self.event_tx, pub_rec.aid, &find_iid, state);
             }
             _ => {}
+        }
+    }
+
+    fn push_switch_or_light_events<F>(
+        event_tx: &broadcast::Sender<HapEventNotification>,
+        aid: i32,
+        find_iid: &F,
+        state: &Value,
+    ) where
+        F: Fn(&str, &str) -> Option<u64>,
+    {
+        let svc = if find_iid("43", "25").is_some() {
+            "43"
+        } else {
+            "49"
+        };
+        if let Some(on) = state.get("on").and_then(Value::as_bool)
+            && let Some(iid) = find_iid(svc, "25")
+        {
+            let _ = event_tx.send(HapEventNotification {
+                aid,
+                iid,
+                value: json!(on),
+            });
+        }
+        if let Some(bri) = state.get("brightness").and_then(Value::as_f64)
+            && let Some(iid) = find_iid("43", "8")
+        {
+            let _ = event_tx.send(HapEventNotification {
+                aid,
+                iid,
+                value: json!(bri.round().clamp(0.0, 100.0) as i64),
+            });
+        }
+        let has_color = state.get("hue").is_some()
+            || state.get("saturation").is_some()
+            || state.get("rgb").is_some();
+        if has_color {
+            let (hue, sat) = extract_state_hs(state);
+            if let Some(iid) = find_iid("43", "13") {
+                let _ = event_tx.send(HapEventNotification {
+                    aid,
+                    iid,
+                    value: json!(hue.round()),
+                });
+            }
+            if let Some(iid) = find_iid("43", "2F") {
+                let _ = event_tx.send(HapEventNotification {
+                    aid,
+                    iid,
+                    value: json!(sat.round()),
+                });
+            }
+        }
+        if let Some(kelvin) = state.get("color_temp_k").and_then(Value::as_f64)
+            && let Some(iid) = find_iid("43", "CE")
+        {
+            let mireds = (1_000_000.0 / kelvin.clamp(2000.0, 7142.0))
+                .round()
+                .clamp(140.0, 500.0) as i64;
+            let _ = event_tx.send(HapEventNotification {
+                aid,
+                iid,
+                value: json!(mireds),
+            });
         }
     }
 
@@ -357,6 +408,7 @@ impl HomeKitBridge {
         bridge_name: &str,
         port: u16,
     ) -> anyhow::Result<HomeKitBridgeRecord> {
+        let _guard = self.bridge_state_lock.lock().await;
         if let Some(existing) = self.store.load_homekit_bridge().await? {
             return Ok(existing);
         }
@@ -770,7 +822,9 @@ async fn handle_post_resource(bridge: &HomeKitBridge, body: &[u8]) -> anyhow::Re
         .await
         .clone()
         .ok_or_else(|| anyhow::anyhow!("HomeKit media delegate not configured"))?;
-    let jpeg = delegate.fetch_snapshot(pub_rec.resource_id).await?;
+    let jpeg = delegate
+        .fetch_snapshot_for_lens(pub_rec.resource_id, "main")
+        .await?;
     tracing::debug!(aid, bytes = jpeg.len(), "Served HomeKit camera snapshot");
     Ok(jpeg)
 }
@@ -1300,7 +1354,19 @@ async fn start_homekit_stream(
     let Some(delegate) = bridge.media_delegate.read().await.clone() else {
         return Ok(());
     };
-    let rtsp_url = delegate.resolve_stream_url(pub_rec.resource_id).await?;
+    let endpoint = delegate
+        .resolve_stream_endpoint(pub_rec.resource_id, "main")
+        .await?;
+    let rtsp_url = endpoint
+        .source
+        .rtsp_url()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "HomeKit streaming requires an RTSP stream source for lens '{}'",
+                endpoint.lens_id
+            )
+        })?
+        .to_string();
 
     // Look up cached ffprobe metadata (10-minute TTL) or probe once now.
     let probe = {
@@ -2009,4 +2075,71 @@ fn generate_setup_id() -> String {
     (0..4)
         .map(|_| CHARS[(rng.next_u32() as usize) % CHARS.len()] as char)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubMediaDelegate;
+
+    #[async_trait]
+    impl HomeKitMediaDelegate for StubMediaDelegate {
+        async fn fetch_snapshot(&self, _resource_id: ResourceId) -> anyhow::Result<Vec<u8>> {
+            Ok(vec![0xFF, 0xD8, 0xFF])
+        }
+
+        async fn resolve_stream_url(&self, _resource_id: ResourceId) -> anyhow::Result<String> {
+            Ok("rtsp://127.0.0.1:7447/main".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn ensure_bridge_state_concurrent_calls_produce_identical_identity() {
+        let dir = tempfile::tempdir().ok();
+        let db_path = dir
+            .as_ref()
+            .map(|d| d.path().join("hap-bridge-race-test.sqlite"))
+            .unwrap_or_default();
+        let Ok(db) =
+            sentinel_storage::Database::open(&sentinel_storage::DatabaseConfig::file(&db_path))
+        else {
+            panic!("failed to open test sqlite db");
+        };
+        let store = Store::new(
+            db,
+            sentinel_storage::SecretBox::new(sentinel_storage::MasterKey::generate()),
+        );
+        let bridge = HomeKitBridge::new(store, false, "ffmpeg");
+        let (r1, r2, r3, r4) = tokio::join!(
+            bridge.ensure_bridge_state("Bridge A", 0),
+            bridge.ensure_bridge_state("Bridge B", 51827),
+            bridge.ensure_bridge_state("Bridge C", 51827),
+            bridge.ensure_bridge_state("Bridge D", 51827),
+        );
+        let a = r1.unwrap_or_else(|e| panic!("r1 failed: {e}"));
+        let b = r2.unwrap_or_else(|e| panic!("r2 failed: {e}"));
+        let c = r3.unwrap_or_else(|e| panic!("r3 failed: {e}"));
+        let d = r4.unwrap_or_else(|e| panic!("r4 failed: {e}"));
+        assert_eq!(a.setup_code, b.setup_code);
+        assert_eq!(a.setup_code, c.setup_code);
+        assert_eq!(a.setup_code, d.setup_code);
+        assert_eq!(a.device_id, b.device_id);
+        assert_eq!(a.ed25519_seed, b.ed25519_seed);
+    }
+
+    #[tokio::test]
+    async fn media_delegate_defaults_map_to_main_lens_stream_endpoint() {
+        let delegate = StubMediaDelegate;
+        let rid = ResourceId::new();
+        let snap = delegate.fetch_snapshot_for_lens(rid, "main").await;
+        assert_eq!(snap.ok(), Some(vec![0xFF, 0xD8, 0xFF]));
+
+        let endpoint = delegate.resolve_stream_endpoint(rid, "main").await;
+        assert!(endpoint.is_ok());
+        if let Ok(ep) = endpoint {
+            assert_eq!(ep.lens_id, "main");
+            assert_eq!(ep.source.rtsp_url(), Some("rtsp://127.0.0.1:7447/main"));
+        }
+    }
 }

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -144,6 +144,34 @@ impl IntegrationProvider for BoschHomeConnectProvider {
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec!["appliance.control".into()],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Connect Home Connect",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "access_token", "label": "OAuth2 Access Token", "type": "password", "required": true },
+                    { "key": "refresh_token", "label": "OAuth2 Refresh Token", "type": "password" },
+                    { "key": "client_id", "label": "Client ID", "type": "text" },
+                    { "key": "client_secret", "label": "Client Secret", "type": "password" },
+                    { "key": "base_url", "label": "API Base URL", "type": "url", "default": "https://api.home-connect.com" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "bosch_home_connect_form".into(),
+                title: "Connect Bosch / Thermador Home Connect".into(),
+                description: "Enter your Home Connect Developer OAuth2 token to stream cycle status, door state, and remote start/pause.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["access_token"],
+                    "properties": {
+                        "access_token": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Home Connect" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Dishwasher / Oven / Laundry cycle progress (%) and time remaining".into(),

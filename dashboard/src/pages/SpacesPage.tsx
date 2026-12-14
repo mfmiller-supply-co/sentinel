@@ -91,7 +91,7 @@ export function SpacesPage() {
         <div className="w-full space-y-5">
             <PageHeader
                 title="Rooms & Spaces"
-                description="Group multiple lights, room sensors, Hatch sound machines, cameras, and plugs into rooms."
+                description="Group multiple lights, room sensors, sound machines, cameras, and plugs into rooms."
             />
 
             <div className="grid gap-5 lg:grid-cols-3">
@@ -231,7 +231,7 @@ export function SpacesPage() {
                 }}
                 mobileFullscreen
                 title={assignSpace ? `Assign Multiple Devices to ${assignSpace.name}` : "Assign Devices"}
-                description="Select multiple lights, room sensors, Hatch sound machines, cameras, or plugs to place in this room."
+                description="Select multiple lights, room sensors, sound machines, cameras, or plugs to place in this room."
             >
                 {assignSpace && (
                     <div className="space-y-3">
@@ -241,7 +241,7 @@ export function SpacesPage() {
                                 type="text"
                                 value={deviceSearch}
                                 onChange={(e) => setDeviceSearch(e.target.value)}
-                                placeholder="Search lights, sensors, Hatch…"
+                                placeholder="Search lights, sensors, appliances…"
                                 className="h-10 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-4 pl-9 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
                             />
                         </div>

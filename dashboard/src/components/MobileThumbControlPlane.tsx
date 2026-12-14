@@ -32,6 +32,7 @@ import {
     asState,
     getLightBadgeContrastInk,
     getLightGroupMembers,
+    hasCap,
     isLightGroupReachable,
     isLightReachable,
     resolveLightRgb,
@@ -49,11 +50,9 @@ function isTrueLightResource(r: Resource): boolean {
     return kind === "light" || kind === "light_group" || kind === "floodlight";
 }
 
-function isHatchResource(r: Resource): boolean {
-    const m = (r.manufacturer ?? "").toLowerCase();
-    const model = (r.model ?? "").toLowerCase();
-    const name = r.name.toLowerCase();
-    return m.includes("hatch") || model.includes("hatch") || name.includes("hatch");
+function isSoundMachineResource(r: Resource): boolean {
+    const st = asState(r);
+    return hasCap(r, "sound_machine") || asStr(st.appliance_type) === "sound_machine";
 }
 
 function asStr(v: unknown): string | null {
@@ -257,9 +256,9 @@ function HomeLightTile({
  * Designed for effortless one-handed iPhone operation:
  * - Upper glance zone: compact greeting + live camera peek carousel (viewport-gated)
  * - Middle/lower thumb zone: direct 1-tap room/light toggle tiles, inline thermostat +/- steppers,
- *   direct Hatch play/stop control, and a single-row whole-home Modes & Scenes rail right above
+ *   direct sound machine play/stop control, and a single-row whole-home Modes & Scenes rail right above
  *   the machined bottom dock.
- * - Deeper adjustments (dimming, colors, full camera peek, Hatch routines, custom scenes) open
+ * - Deeper adjustments (dimming, colors, full camera peek, sound routines, custom scenes) open
  *   in bidirectional iOS detent half-sheets without leaving Home.
  */
 export function MobileThumbControlPlane({
@@ -388,7 +387,7 @@ export function MobileThumbControlPlane({
         currentTemp;
     const hvacMode = asStr(primaryThermState.hvac_mode) ?? asStr(primaryThermState.mode) ?? "auto";
 
-    const hatches = useMemo(() => resources.filter(isHatchResource), [resources]);
+    const hatches = useMemo(() => resources.filter(isSoundMachineResource), [resources]);
     const primaryHatch = hatches[0] ?? null;
     const primaryHatchState = primaryHatch ? asState(primaryHatch) : {};
     const hatchOn = asBool(primaryHatchState.on) === true;
@@ -616,7 +615,7 @@ export function MobileThumbControlPlane({
                 </div>
             )}
 
-            {/* 4. Inline Thumb-Zone Climate + Hatch Direct Controls (zero modal needed for +/- 1° or Play/Stop!) */}
+            {/* 4. Inline Thumb-Zone Climate + Sound Machine Direct Controls (zero modal needed for +/- 1° or Play/Stop!) */}
             {(primaryThermostat || primaryHatch) && (
                 <div className="space-y-2">
                     {primaryThermostat && (
@@ -734,7 +733,7 @@ export function MobileThumbControlPlane({
 
                             <button
                                 type="button"
-                                aria-label={hatchPlaying ? "Stop Hatch" : "Start Hatch"}
+                                aria-label={hatchPlaying ? "Stop sound machine" : "Start sound machine"}
                                 onClick={() => {
                                     hapticTap("medium");
                                     cmdMut.mutate({
@@ -811,7 +810,7 @@ export function MobileThumbControlPlane({
                 </div>
             )}
 
-            {/* Shared Bidirectional Detent Half-Sheets for Deeper Controls (Dimming, Climate, Hatch, Scenes) */}
+            {/* Shared Bidirectional Detent Half-Sheets for Deeper Controls (Dimming, Climate, Sound Machine, Scenes) */}
             <MobileQuickControlStrip
                 controlledSheet={activeSheet}
                 onControlledSheetChange={setActiveSheet}

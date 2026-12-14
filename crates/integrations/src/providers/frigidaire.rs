@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -349,6 +349,33 @@ impl IntegrationProvider for FrigidaireProvider {
                 "climate.set_mode".into(),
                 "climate.set_target_temperature".into(),
             ],
+            ui_schema: json!({
+                "category": "climate",
+                "submit_label": "Connect Frigidaire",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "email", "label": "Frigidaire Account Email", "type": "email", "required": true },
+                    { "key": "password", "label": "Frigidaire Account Password", "type": "password", "required": true },
+                    { "key": "country_code", "label": "Country Code (ISO-2)", "type": "text", "default": "US" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "frigidaire_form".into(),
+                title: "Sign In with Frigidaire 2.0 Account".into(),
+                description: "Connect Frigidaire dehumidifiers and air conditioners with locally cached session tokens.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["email", "password"],
+                    "properties": {
+                        "email": { "type": "string" },
+                        "password": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Frigidaire" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Dehumidifiers: power, target RH %, live humidity, Dry/Continuous/Quiet modes, bucket-full alerts".into(),

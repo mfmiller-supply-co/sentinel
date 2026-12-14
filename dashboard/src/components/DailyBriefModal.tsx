@@ -215,7 +215,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                         id: `${r.id}-${nm}`,
                         time: start,
                         title: `${r.name} · ${nm}`,
-                        source: "Hatch",
+                        source: "Sleep",
                     });
                 }
             }
@@ -781,7 +781,7 @@ export function DailyBriefModal({ open, onClose }: { open: boolean; onClose: () 
                                                     className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
                                                 >
                                                     <div className="flex min-w-0 items-center gap-2.5">
-                                                        {s.source === "Hatch" ? (
+                                                        {s.source === "Sleep" ? (
                                                             <Moon className="h-4 w-4 shrink-0 text-[var(--chart-4)]" />
                                                         ) : (
                                                             <Lightbulb className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />

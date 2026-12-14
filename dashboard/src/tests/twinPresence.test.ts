@@ -27,6 +27,7 @@ import {
     projectDetectionToGroundZUp,
     solveGroundHomography,
 } from "../components/house/twinCameraPresence";
+import { classifyNetworkRole, defaultFovForResource } from "../components/house/twinDevices";
 import { projectFlightToGltf } from "../components/house/twinFlights";
 import {
     BUILTIN_LIBRARY_ASSETS,
@@ -595,5 +596,95 @@ describe("3D camera presence & 4-point ground calibration (zero AprilTags)", () 
         const dec25 = computeSantaTrackerStatus(new Date(2026, 11, 25, 7, 0, 0));
         expect(dec25.isChristmasMorning).toBe(true);
         expect(dec25.arrived).toBe(true);
+    });
+
+    it("detects network roles, multi-lens FOV, and structured detection_kind via capabilities rather than vendor model strings", () => {
+        const base: Resource = {
+            id: "dev-1",
+            integration_instance_id: "int-1",
+            external_id: "ext-1",
+            kind: "network_device",
+            name: "Core Rack Device",
+            health: "healthy",
+            trust_state: "authorized",
+            apple_home_mode: "not_applicable",
+            capabilities: [{ kind: "network_gateway", supported_commands: [], supported_events: [] }],
+            state: { device_role: "gateway", ports_total: 8 },
+            metadata: {},
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+        };
+        expect(classifyNetworkRole(base)).toBe("gateway");
+        expect(
+            classifyNetworkRole({
+                ...base,
+                id: "sw-1",
+                capabilities: [],
+                state: { poe_budget_watts: 120, ports_total: 16 },
+            }),
+        ).toBe("switch");
+        expect(
+            classifyNetworkRole({
+                ...base,
+                id: "ap-1",
+                capabilities: [],
+                state: { channel_6g: 37, wifi_clients: 12 },
+            }),
+        ).toBe("ap");
+
+        const multiLensCam: Resource = {
+            ...base,
+            id: "cam-entry",
+            kind: "camera",
+            name: "Front Entry",
+            model: "Generic Cam X2",
+            capabilities: [{ kind: "multi_lens", supported_commands: [], supported_events: [] }],
+            state: {},
+        };
+        expect(defaultFovForResource(multiLensCam)).toEqual({
+            hfovDeg: 138,
+            vfovDeg: 95,
+            rangeM: 8,
+            pitchDeg: -10,
+        });
+
+        const nowMs = Date.now();
+        const detections = extractLiveCameraDetections({
+            events: [
+                {
+                    id: "ev-structured",
+                    resource_id: "cam-entry",
+                    event_type: "smart.detected",
+                    severity: "info",
+                    source: "camera_provider",
+                    timestamp: new Date(nowMs - 4000).toISOString(),
+                    persist: true,
+                    schema_version: 1,
+                    payload: {
+                        detection_kind: "package",
+                        message: "Motion triggered",
+                    },
+                },
+            ],
+            resourcesById: new Map([[multiLensCam.id, multiLensCam]]),
+            resolvedCameraPins: new Map([
+                [
+                    multiLensCam.id,
+                    {
+                        resourceId: multiLensCam.id,
+                        positionZUp: [10, 4, 2.5],
+                        floorId: "fl_exterior",
+                        yawDeg: 0,
+                        pitchDeg: -10,
+                        hfovDeg: 155,
+                        vfovDeg: 70,
+                        rangeM: 12,
+                        showFov: true,
+                    },
+                ],
+            ]),
+            nowMs,
+        });
+        expect(detections[0]?.kind).toBe("package");
     });
 });

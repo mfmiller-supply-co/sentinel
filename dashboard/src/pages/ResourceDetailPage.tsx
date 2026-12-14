@@ -23,7 +23,14 @@ import {
     WifiOff,
     Zap,
 } from "lucide-react";
-import { api, sentinelQueries, SentinelApiError, type Resource, type TrustState } from "../api/client";
+import {
+    api,
+    sentinelQueries,
+    SentinelApiError,
+    type IntegrationDescriptor,
+    type Resource,
+    type TrustState,
+} from "../api/client";
 import { ClimateOrbDial } from "../components/ClimateOrbDial";
 import { DeviceAssignmentSection } from "../components/DeviceAssignmentEditor";
 import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
@@ -47,7 +54,9 @@ import {
     hasCap,
     isLightReachable,
     resolveLightRgb,
+    resolveLightRoomName,
     rgbToHsv,
+    supportsCommand,
     type HueScene,
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
@@ -64,22 +73,35 @@ import {
     healthTone,
 } from "../components/ui";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
-import { extractUniFiClientWifiMap, resolveBulbWifiInfo, type BulbWifiInfo } from "../lib/lightNetwork";
+import { buildLanClientWifiMap, resolveBulbWifiInfo, type BulbWifiInfo } from "../lib/lightNetwork";
 import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 
-function isLifxResource(r: Resource): boolean {
+function hasWifiSetupSupport(r: Resource, descriptor?: IntegrationDescriptor | null): boolean {
     if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") return false;
+    if (
+        descriptor?.setup_flows?.some((fl) => fl.flow_type === "wifi_migrate" || fl.flow_type === "qr_code")
+    ) {
+        return true;
+    }
+    const st = typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
     const meta = (r.metadata ?? {}) as Record<string, unknown>;
-    return r.manufacturer?.toLowerCase() === "lifx" || typeof meta.lifx_serial === "string";
+    return (
+        typeof st.ip === "string" ||
+        typeof meta.serial === "string" ||
+        typeof meta.mac === "string" ||
+        typeof meta.wifi_ssid === "string"
+    );
 }
 
-function isHueResource(r: Resource): boolean {
+function canEditLightResource(r: Resource, descriptor?: IntegrationDescriptor | null): boolean {
     if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") return false;
-    const meta = (r.metadata ?? {}) as Record<string, unknown>;
-    const m = (r.manufacturer ?? "").toLowerCase();
-    return meta.hue_rtype === "light" || m.includes("hue") || m.includes("signify") || m.includes("philips");
+    return (
+        supportsCommand(r, "light.set_label", descriptor) ||
+        supportsCommand(r, "light.set_room", descriptor) ||
+        supportsCommand(r, "light.identify", descriptor)
+    );
 }
 
 const TRUST_STATES: TrustState[] = [
@@ -123,7 +145,7 @@ function LightHeroControl({
     stateObj,
     currentRoom = "",
     wifiInfo = null,
-    isLifx = false,
+    supportsWifiConfig = false,
     canEdit = false,
     blinking = false,
     onEdit,
@@ -135,7 +157,7 @@ function LightHeroControl({
     stateObj: Record<string, unknown>;
     currentRoom?: string;
     wifiInfo?: BulbWifiInfo | null;
-    isLifx?: boolean;
+    supportsWifiConfig?: boolean;
     canEdit?: boolean;
     blinking?: boolean;
     onEdit?: () => void;
@@ -511,7 +533,7 @@ function LightHeroControl({
                             {blinking ? "Blinking…" : "Blink Bulb"}
                         </Button>
                     )}
-                    {isLifx && onOpenWifi && (
+                    {supportsWifiConfig && onOpenWifi && (
                         <Button size="sm" variant="secondary" onClick={onOpenWifi} className="min-h-[36px]">
                             <ArrowRightLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
                             {wifiInfo?.isIot ? "Wi-Fi Settings" : "Move to IoT Wi-Fi"}
@@ -534,7 +556,7 @@ function PlugHeroControl({
 }) {
     const serverOn = asBool(stateObj.on) ?? false;
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
-    const watts = asNum(stateObj.power_watts);
+    const watts = asNum(stateObj.power_w) ?? asNum(stateObj.power_watts);
     const volts = asNum(stateObj.voltage_v);
 
     return (
@@ -589,7 +611,7 @@ function ThermostatHeroControl({
     stateObj: Record<string, unknown>;
     onCommand: (command_name: string, input: Record<string, unknown>) => void;
 }) {
-    const curF = asNum(stateObj.current_temp_f);
+    const curF = asNum(stateObj.temp_f) ?? asNum(stateObj.current_temp_f);
     const serverTarget = Math.round(asNum(stateObj.target_temp_f) ?? 70);
     const heatSetpointF = Math.round(asNum(stateObj.heat_setpoint_f) ?? 68);
     const coolSetpointF = Math.round(asNum(stateObj.cool_setpoint_f) ?? 74);
@@ -664,7 +686,7 @@ function ApplianceHeroControl({
     const appType = typeof stateObj.appliance_type === "string" ? stateObj.appliance_type : "appliance";
     const isFanLike = appType === "air_purifier" || appType === "fan";
     const isHumidifierLike = appType === "dehumidifier" || appType === "humidifier";
-    const isSoundMachine = appType === "sound_machine";
+    const isSoundMachine = hasCap(resource, "sound_machine") || appType === "sound_machine";
     const serverOn = asBool(stateObj.on) ?? stateObj.operation_state === "running";
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2200);
     const fanPct = asNum(stateObj.percentage);
@@ -855,11 +877,11 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     const qc = useQueryClient();
     const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
     const [showDiagnostics, setShowDiagnostics] = useState(false);
-    const [editLifxTarget, setEditLifxTarget] = useState<{
+    const [editWifiTarget, setEditWifiTarget] = useState<{
         bulb: Resource;
         expandWifi: boolean;
     } | null>(null);
-    const [editHueTarget, setEditHueTarget] = useState<Resource | null>(null);
+    const [editGenericTarget, setEditGenericTarget] = useState<Resource | null>(null);
     const [blinkingBulb, setBlinkingBulb] = useState(false);
     const [doorbellSheet, setDoorbellSheet] = useState<{
         open: boolean;
@@ -877,7 +899,34 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         queryFn: () => api.getResource(resourceId),
     });
     const { data: allResources = [] } = useQuery(sentinelQueries.resources());
-    const wifiMap = useMemo(() => extractUniFiClientWifiMap(allResources), [allResources]);
+    const { data: lanClientsResp } = useQuery({
+        queryKey: ["network-clients"],
+        queryFn: api.listLanClients,
+        staleTime: 30_000,
+    });
+    const { data: integrations = [] } = useQuery({
+        queryKey: ["integrations"],
+        queryFn: api.listIntegrations,
+        staleTime: 60_000,
+    });
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+        staleTime: 60_000,
+    });
+    const descriptorByInstance = useMemo(() => {
+        const descByKey = new Map(descriptors.map((d) => [d.provider_key, d]));
+        const map = new Map<string, IntegrationDescriptor>();
+        for (const inst of integrations) {
+            const desc = descByKey.get(inst.provider_key);
+            if (desc) map.set(inst.id, desc);
+        }
+        return map;
+    }, [descriptors, integrations]);
+    const wifiMap = useMemo(
+        () => buildLanClientWifiMap(lanClientsResp?.clients ?? [], allResources),
+        [lanClientsResp, allResources],
+    );
     const existingLightRooms = useMemo(() => {
         const seen = new Set<string>();
         const names: string[] = [];
@@ -892,20 +941,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     }, [allResources]);
 
     const resolveRoomForLight = (light: Resource): string => {
-        const meta = (light.metadata ?? {}) as Record<string, unknown>;
-        if (meta.sentinel_room_cleared === true) return "";
-        if (typeof meta.lifx_room === "string" && meta.lifx_room.trim()) return meta.lifx_room.trim();
-        if (typeof meta.hue_room === "string" && meta.hue_room.trim()) return meta.hue_room.trim();
-        const grp = allResources.find((r) => {
-            if ((r.kind as string) !== "light_group") return false;
-            if (r.integration_instance_id !== light.integration_instance_id) return false;
-            const gMeta = (r.metadata ?? {}) as Record<string, unknown>;
-            const extIds = Array.isArray(gMeta.member_light_external_ids)
-                ? (gMeta.member_light_external_ids as string[])
-                : [];
-            return extIds.includes(light.external_id);
-        });
-        return grp?.name ?? "";
+        return resolveLightRoomName(light, allResources);
     };
     const { data: liveStates = [] } = useQuery({ queryKey: ["live-state"], queryFn: api.listLiveState });
     const { data: events = [] } = useQuery({
@@ -1051,11 +1087,16 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     const dispatch = (command_name: string, input: Record<string, unknown>) =>
         execMutation.mutate({ command_name, input });
 
-    const isLifx = isLifxResource(resource);
-    const isHue = isHueResource(resource);
-    const canEditBulb = isLifx || isHue;
+    const resourceDescriptor = descriptorByInstance.get(resource.integration_instance_id);
+    const hasWifiMgmt = hasWifiSetupSupport(resource, resourceDescriptor);
+    const hasWifiFlows = Boolean(
+        resourceDescriptor?.setup_flows?.some(
+            (fl) => fl.flow_type === "wifi_migrate" || fl.flow_type === "qr_code",
+        ),
+    );
+    const canEditBulb = canEditLightResource(resource, resourceDescriptor);
     const currentBulbRoom = canEditBulb ? resolveRoomForLight(resource) : "";
-    const bulbWifiInfo = isLifx
+    const bulbWifiInfo = hasWifiMgmt
         ? resolveBulbWifiInfo(
               {
                   metadata: (resource.metadata ?? {}) as Record<string, unknown>,
@@ -1066,10 +1107,14 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         : null;
 
     const openBulbEditor = (target: Resource, expandWifi = false) => {
-        if (isLifxResource(target)) {
-            setEditLifxTarget({ bulb: target, expandWifi });
-        } else if (isHueResource(target)) {
-            setEditHueTarget(target);
+        const desc = descriptorByInstance.get(target.integration_instance_id);
+        const supportsFlowModal = Boolean(
+            desc?.setup_flows?.some((fl) => fl.flow_type === "wifi_migrate" || fl.flow_type === "qr_code"),
+        );
+        if (expandWifi || (hasWifiSetupSupport(target, desc) && supportsFlowModal)) {
+            setEditWifiTarget({ bulb: target, expandWifi });
+        } else if (canEditLightResource(target, desc)) {
+            setEditGenericTarget(target);
         }
     };
 
@@ -1077,11 +1122,11 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         setBlinkingBulb(true);
         hapticTap("light");
         try {
-            if (isLifx) {
-                await api.configureLifxBulb({ resource_id: resource.id, identify: true });
-            } else if (isHue) {
-                await api.configureHueBulb({ resource_id: resource.id, identify: true });
-            }
+            await api.executeCommand({
+                resource_id: resource.id,
+                command_name: "light.identify",
+                input: {},
+            });
             toast.ok(`Blinked "${resource.name}"`);
         } catch (err) {
             toast.err(err instanceof Error ? err.message : "Could not blink bulb");
@@ -1147,7 +1192,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     stateObj={stateObj}
                     currentRoom={currentBulbRoom}
                     wifiInfo={bulbWifiInfo}
-                    isLifx={isLifx}
+                    supportsWifiConfig={hasWifiFlows && hasWifiMgmt}
                     canEdit={canEditBulb}
                     blinking={blinkingBulb}
                     onEdit={() => openBulbEditor(resource, false)}
@@ -1212,7 +1257,8 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                     const mBri = Math.round(asNum(mst.brightness) ?? (mOn ? 100 : 0));
                                     const mReachable = isLightReachable(m);
                                     const mEffectiveOn = mReachable && mOn;
-                                    const mWifi = isLifxResource(m)
+                                    const mDesc = descriptorByInstance.get(m.integration_instance_id);
+                                    const mWifi = hasWifiSetupSupport(m, mDesc)
                                         ? resolveBulbWifiInfo(
                                               {
                                                   metadata: (m.metadata ?? {}) as Record<string, unknown>,
@@ -1221,7 +1267,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                                               wifiMap,
                                           )
                                         : null;
-                                    const mCanEdit = isLifxResource(m) || isHueResource(m);
+                                    const mCanEdit = canEditLightResource(m, mDesc);
                                     const [mr, mg, mb] = resolveLightRgb(m);
                                     const mGlow = mEffectiveOn ? Math.max(0.08, (mBri / 100) * 0.22) : 0;
                                     return (
@@ -1547,27 +1593,27 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                 )}
             </div>
 
-            {editLifxTarget && (
+            {editWifiTarget && (
                 <LifxSetupModal
-                    key={`${editLifxTarget.bulb.id}-${editLifxTarget.expandWifi ? "wifi" : "edit"}`}
+                    key={`${editWifiTarget.bulb.id}-${editWifiTarget.expandWifi ? "wifi" : "edit"}`}
                     open
                     onOpenChange={(open) => {
-                        if (!open) setEditLifxTarget(null);
+                        if (!open) setEditWifiTarget(null);
                     }}
                     existingRooms={existingLightRooms}
-                    initialBulb={editLifxTarget.bulb}
-                    currentRoom={resolveRoomForLight(editLifxTarget.bulb)}
-                    initialExpandWifi={editLifxTarget.expandWifi}
+                    initialBulb={editWifiTarget.bulb}
+                    currentRoom={resolveRoomForLight(editWifiTarget.bulb)}
+                    initialExpandWifi={editWifiTarget.expandWifi}
                 />
             )}
 
-            {editHueTarget && (
+            {editGenericTarget && (
                 <HueLightEditModal
-                    key={editHueTarget.id}
-                    light={editHueTarget}
-                    currentRoom={resolveRoomForLight(editHueTarget)}
+                    key={editGenericTarget.id}
+                    light={editGenericTarget}
+                    currentRoom={resolveRoomForLight(editGenericTarget)}
                     existingRooms={existingLightRooms}
-                    onClose={() => setEditHueTarget(null)}
+                    onClose={() => setEditGenericTarget(null)}
                 />
             )}
 

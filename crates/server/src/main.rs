@@ -26,7 +26,7 @@ use sentinel_integrations::{
     EvVehicleProvider, FrigidaireProvider, HatchRestProvider, HomeAssistantProvider,
     IntegrationRegistry, LgThinQProvider, LifxProvider, LocksGarageProvider, MediaHubProvider,
     MockHouseholdProvider, MqttBridgeProvider, PhilipsHueProvider, RtspCamerasProvider,
-    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider,
+    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider, WeatherProvider,
 };
 use sentinel_runtime::{RuntimeConfig, RuntimeSupervisor};
 use sentinel_storage::{Database, DatabaseConfig, MasterKey, SecretBox, Store};
@@ -413,6 +413,7 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
     registry.register(Arc::new(BoschHomeConnectProvider::new()));
     registry.register(Arc::new(LgThinQProvider::new()));
     registry.register(Arc::new(MqttBridgeProvider::new()));
+    registry.register(Arc::new(WeatherProvider::new()));
     registry.register(Arc::new(MediaHubProvider::new()));
     registry.register(Arc::new(LocksGarageProvider::new()));
     registry.register(Arc::new(EvVehicleProvider::new()));
@@ -897,6 +898,9 @@ streamable_http_enabled = true
             }
             let app = compose_app(&cfg)?;
             app.ensure_house_initialized().await?;
+            if let Err(err) = app.ensure_default_weather_integration().await {
+                tracing::warn!(error = %err, "Failed bootstrapping default weather integration");
+            }
             if demo_mode {
                 let report = app
                     .seed_alder_ridge_demo(demo_stwin_dir.as_deref())

@@ -1,18 +1,24 @@
 use std::collections::BTreeMap;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use sentinel_core::{
     ActorContext, AutomationDefinition, AutomationId, AutomationRun, AutomationRunStatus,
     AutomationStatsSummary, CapabilityKind, CommandRequest, CorrelationId, DomainError,
-    DomainEvent, DomainResult, DryRunResult, LiveResourceState, PermissionScope, Relationship,
-    RelationshipId, RelationshipKind, Resource, ResourceId, RuntimeIntrospection, Space, SpaceId,
-    SpaceKind,
+    DomainEvent, DomainResult, DryRunResult, LiveResourceState, MetricValue, NormalizedLanClient,
+    PermissionScope, Relationship, RelationshipId, RelationshipKind, Resource, ResourceId,
+    RuntimeIntrospection, Space, SpaceId, SpaceKind, TelemetrySample, canonicalize_metric_name,
 };
 use sentinel_homekit::{HomeKitMediaDelegate, HomeKitStatus};
-use sentinel_integrations::CameraTimelineEvent;
-use sentinel_storage::{AuditRecord, HomeKitPairingRecord, HomeKitPublishedAccessory};
+use sentinel_integrations::{CameraClipExport, CameraTimelineEvent, StreamEndpoint};
+use sentinel_storage::{
+    AuditRecord, HomeKitPairingRecord, HomeKitPublishedAccessory, TelemetryPointRow,
+    TelemetrySeriesQuery,
+};
+
+use crate::runtime_state::ArchitectureTopology;
 
 use super::{AppService, map_storage, require_scope};
 
@@ -63,15 +69,7 @@ impl AppService {
         &self,
         actor: &ActorContext,
         id: ResourceId,
-    ) -> DomainResult<Vec<u8>> {
-        self.fetch_resource_snapshot_lens(actor, id, false).await
-    }
-
-    pub async fn fetch_resource_snapshot_lens(
-        &self,
-        actor: &ActorContext,
-        id: ResourceId,
-        package_lens: bool,
+        lens_id: Option<&str>,
     ) -> DomainResult<Vec<u8>> {
         require_scope(actor, PermissionScope::Security)?;
         let res = self.store.get_resource(id).await.map_err(map_storage)?;
@@ -102,17 +100,80 @@ impl AppService {
         let provider = self
             .registry
             .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        let res_bytes = if package_lens {
-            provider
-                .fetch_package_snapshot(inst.id, &cfg, &res.external_id)
-                .await
-        } else {
-            provider
-                .fetch_snapshot(inst.id, &cfg, &res.external_id)
-                .await
-        };
-        res_bytes.map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        let lens = lens_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let bytes = media
+            .fetch_snapshot(inst.id, &cfg, &res.external_id, lens)
+            .await
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        self.runtime.record_media_activity(&inst.provider_key);
+        Ok(bytes)
+    }
+
+    pub async fn fetch_resource_snapshot_lens(
+        &self,
+        actor: &ActorContext,
+        id: ResourceId,
+        package_lens: bool,
+    ) -> DomainResult<Vec<u8>> {
+        self.fetch_resource_snapshot(
+            actor,
+            id,
+            Some(if package_lens { "package" } else { "main" }),
+        )
+        .await
+    }
+
+    pub async fn provision_resource_stream(
+        &self,
+        actor: &ActorContext,
+        id: ResourceId,
+        lens_id: Option<&str>,
+        quality: Option<&str>,
+    ) -> DomainResult<StreamEndpoint> {
+        require_scope(actor, PermissionScope::Security)?;
+        let res = self.store.get_resource(id).await.map_err(map_storage)?;
+        if !res.has_capability(CapabilityKind::Streamable) {
+            return Err(DomainError::CapabilityMissing("streamable".into()));
+        }
+        let (inst, cfg) = self
+            .store
+            .get_integration_decrypted_config(res.integration_instance_id)
+            .await
+            .map_err(map_storage)?;
+        let provider = self
+            .registry
+            .get(&inst.provider_key)
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        let lens = lens_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let qual = quality
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("high");
+        let ep = media
+            .provision_stream(inst.id, &cfg, &res.external_id, lens, qual)
+            .await
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        self.runtime.record_media_activity(&inst.provider_key);
+        Ok(ep)
     }
 
     pub async fn resolve_resource_stream_url(
@@ -130,31 +191,19 @@ impl AppService {
         id: ResourceId,
         package_lens: bool,
     ) -> DomainResult<String> {
-        require_scope(actor, PermissionScope::Security)?;
-        let res = self.store.get_resource(id).await.map_err(map_storage)?;
-        if !res.has_capability(CapabilityKind::Streamable) {
-            return Err(DomainError::CapabilityMissing("streamable".into()));
-        }
-        let (inst, cfg) = self
-            .store
-            .get_integration_decrypted_config(res.integration_instance_id)
-            .await
-            .map_err(map_storage)?;
-        let provider = self
-            .registry
-            .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        let ep = if package_lens {
-            provider
-                .provision_package_stream(inst.id, &cfg, &res.external_id)
-                .await
-        } else {
-            provider
-                .provision_stream(inst.id, &cfg, &res.external_id)
-                .await
-        }
-        .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
-        Ok(ep.rtsp_url)
+        let ep = self
+            .provision_resource_stream(
+                actor,
+                id,
+                Some(if package_lens { "package" } else { "main" }),
+                Some("high"),
+            )
+            .await?;
+        Ok(ep
+            .source
+            .rtsp_url()
+            .unwrap_or_else(|| ep.source.url())
+            .to_string())
     }
 
     pub async fn list_camera_timeline(
@@ -170,6 +219,10 @@ impl AppService {
                 "timeline window must be positive and at most 7 days".into(),
             ));
         }
+        let start = DateTime::from_timestamp_millis(start_ms)
+            .ok_or_else(|| DomainError::Validation("invalid start timestamp".into()))?;
+        let end = DateTime::from_timestamp_millis(end_ms)
+            .ok_or_else(|| DomainError::Validation("invalid end timestamp".into()))?;
         let res = self.store.get_resource(id).await.map_err(map_storage)?;
         let (inst, cfg) = self
             .store
@@ -179,9 +232,15 @@ impl AppService {
         let provider = self
             .registry
             .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        provider
-            .list_camera_timeline(inst.id, &cfg, &res.external_id, start_ms, end_ms)
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        media
+            .list_camera_timeline(inst.id, &cfg, &res.external_id, start, end)
             .await
             .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
     }
@@ -190,9 +249,12 @@ impl AppService {
         &self,
         actor: &ActorContext,
         id: ResourceId,
+        lens_id: Option<&str>,
         ts_ms: i64,
     ) -> DomainResult<Vec<u8>> {
         require_scope(actor, PermissionScope::Security)?;
+        let ts = DateTime::from_timestamp_millis(ts_ms)
+            .ok_or_else(|| DomainError::Validation("invalid snapshot timestamp".into()))?;
         let res = self.store.get_resource(id).await.map_err(map_storage)?;
         let (inst, cfg) = self
             .store
@@ -202,11 +264,23 @@ impl AppService {
         let provider = self
             .registry
             .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        provider
-            .fetch_snapshot_at(inst.id, &cfg, &res.external_id, ts_ms)
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        let lens = lens_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main");
+        let bytes = media
+            .fetch_snapshot_at(inst.id, &cfg, &res.external_id, lens, ts)
             .await
-            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        self.runtime.record_media_activity(&inst.provider_key);
+        Ok(bytes)
     }
 
     pub async fn fetch_camera_event_thumbnail(
@@ -232,9 +306,15 @@ impl AppService {
         let provider = self
             .registry
             .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        provider
-            .fetch_event_thumbnail(inst.id, &cfg, event_id)
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        media
+            .fetch_event_thumbnail(inst.id, &cfg, &res.external_id, event_id)
             .await
             .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
     }
@@ -245,7 +325,7 @@ impl AppService {
         id: ResourceId,
         start_ms: i64,
         end_ms: i64,
-    ) -> DomainResult<Vec<u8>> {
+    ) -> DomainResult<CameraClipExport> {
         require_scope(actor, PermissionScope::Security)?;
         // Cap individual clip playback window to 5 minutes so export & Range scrubbing stay fast
         if end_ms <= start_ms || end_ms - start_ms > 5 * 60 * 1000 {
@@ -253,6 +333,10 @@ impl AppService {
                 "clip window must be positive and at most 5 minutes".into(),
             ));
         }
+        let start = DateTime::from_timestamp_millis(start_ms)
+            .ok_or_else(|| DomainError::Validation("invalid start timestamp".into()))?;
+        let end = DateTime::from_timestamp_millis(end_ms)
+            .ok_or_else(|| DomainError::Validation("invalid end timestamp".into()))?;
         let res = self.store.get_resource(id).await.map_err(map_storage)?;
         let (inst, cfg) = self
             .store
@@ -262,11 +346,19 @@ impl AppService {
         let provider = self
             .registry
             .get(&inst.provider_key)
-            .ok_or(DomainError::IntegrationUnavailable(inst.provider_key))?;
-        provider
-            .export_camera_clip(inst.id, &cfg, &res.external_id, start_ms, end_ms)
+            .ok_or_else(|| DomainError::IntegrationUnavailable(inst.provider_key.clone()))?;
+        let media = provider.as_media_provider().ok_or_else(|| {
+            DomainError::CapabilityMissing(format!(
+                "provider '{}' does not support camera media",
+                inst.provider_key
+            ))
+        })?;
+        let clip = media
+            .export_camera_clip(inst.id, &cfg, &res.external_id, start, end)
             .await
-            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))
+            .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+        self.runtime.record_media_activity(&inst.provider_key);
+        Ok(clip)
     }
 
     pub async fn list_spaces(&self, actor: &ActorContext) -> DomainResult<Vec<Space>> {
@@ -385,6 +477,10 @@ impl AppService {
             .upsert_automation(&def)
             .await
             .map_err(map_storage)?;
+        if let Ok(all) = self.store.list_automations().await {
+            self.runtime
+                .set_cached_enabled_automations(all.into_iter().filter(|a| a.enabled).count());
+        }
         self.record_audit(
             actor,
             "automation.save",
@@ -408,6 +504,10 @@ impl AppService {
             .delete_automation(id)
             .await
             .map_err(map_storage)?;
+        if let Ok(all) = self.store.list_automations().await {
+            self.runtime
+                .set_cached_enabled_automations(all.into_iter().filter(|a| a.enabled).count());
+        }
         self.record_audit(
             actor,
             "automation.delete",
@@ -515,11 +615,119 @@ impl AppService {
         };
         Ok(self.runtime.introspection(stats).await)
     }
+
+    pub async fn ingest_telemetry(
+        &self,
+        actor: &ActorContext,
+        samples: Vec<TelemetrySample>,
+    ) -> DomainResult<Vec<String>> {
+        if !actor.has_scope(PermissionScope::Control) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "Control or Admin scope required to ingest telemetry".into(),
+            ));
+        }
+        if samples.len() > 500 {
+            return Err(DomainError::Validation(
+                "at most 500 telemetry samples may be ingested per request".into(),
+            ));
+        }
+        if samples.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut normalized = Vec::with_capacity(samples.len());
+        let mut ids = Vec::with_capacity(samples.len());
+        for mut s in samples {
+            let metric = canonicalize_metric_name(&s.metric).into_owned();
+            if metric.trim().is_empty() {
+                return Err(DomainError::Validation(
+                    "telemetry sample metric cannot be empty".into(),
+                ));
+            }
+            if let MetricValue::Number(v) = s.value
+                && !v.is_finite()
+            {
+                return Err(DomainError::Validation(format!(
+                    "telemetry metric '{metric}' value must be finite"
+                )));
+            }
+            if s.id.trim().is_empty() {
+                s.id = Uuid::now_v7().to_string();
+            }
+            if s.provider_key.trim().is_empty() {
+                s.provider_key = "external".to_string();
+            }
+            if s.resolution.trim().is_empty() {
+                s.resolution = "raw".to_string();
+            }
+            s.metric = metric;
+            ids.push(s.id.clone());
+            normalized.push(s);
+        }
+
+        self.store
+            .insert_telemetry_batch(normalized.clone())
+            .await
+            .map_err(map_storage)?;
+        self.runtime.record_persisted_telemetry_observed(normalized);
+        Ok(ids)
+    }
+
+    pub async fn query_telemetry_series(
+        &self,
+        actor: &ActorContext,
+        query: TelemetrySeriesQuery,
+    ) -> DomainResult<Vec<TelemetryPointRow>> {
+        require_scope(actor, PermissionScope::Observe)?;
+        if query.from > query.to {
+            return Err(DomainError::Validation(
+                "telemetry query 'from' must be <= 'to'".into(),
+            ));
+        }
+        self.store
+            .query_telemetry_series(query)
+            .await
+            .map_err(map_storage)
+    }
+
+    pub async fn list_lan_clients(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<Vec<NormalizedLanClient>> {
+        require_scope(actor, PermissionScope::Observe)?;
+        Ok(self.runtime.list_lan_clients())
+    }
+
+    pub async fn architecture_topology(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<ArchitectureTopology> {
+        require_scope(actor, PermissionScope::Observe)?;
+        if !self.runtime.is_cache_hydrated() {
+            let _ = self.hydrate_live_state().await;
+        }
+        Ok(self
+            .runtime
+            .architecture_snapshot(
+                &self.registry,
+                self.commands.len(),
+                self.events.receiver_count(),
+            )
+            .await)
+    }
 }
 
 #[async_trait::async_trait]
 impl HomeKitMediaDelegate for AppService {
     async fn fetch_snapshot(&self, resource_id: ResourceId) -> anyhow::Result<Vec<u8>> {
+        self.fetch_snapshot_for_lens(resource_id, "main").await
+    }
+
+    async fn fetch_snapshot_for_lens(
+        &self,
+        resource_id: ResourceId,
+        lens_id: &str,
+    ) -> anyhow::Result<Vec<u8>> {
         let res = self.store.get_resource(resource_id).await?;
         let (inst, cfg) = self
             .store
@@ -528,14 +736,33 @@ impl HomeKitMediaDelegate for AppService {
         let provider = self.registry.get(&inst.provider_key).ok_or_else(|| {
             anyhow::anyhow!("integration provider {} unavailable", inst.provider_key)
         })?;
-        let bytes = provider
-            .fetch_snapshot(inst.id, &cfg, &res.external_id)
+        let media = provider.as_media_provider().ok_or_else(|| {
+            anyhow::anyhow!(
+                "integration provider {} does not support camera media",
+                inst.provider_key
+            )
+        })?;
+        let bytes = media
+            .fetch_snapshot(inst.id, &cfg, &res.external_id, lens_id)
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        self.runtime.record_media_activity(&inst.provider_key);
         Ok(bytes)
     }
 
     async fn resolve_stream_url(&self, resource_id: ResourceId) -> anyhow::Result<String> {
+        let ep = self.resolve_stream_endpoint(resource_id, "main").await?;
+        ep.source
+            .rtsp_url()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("stream endpoint does not provide an RTSP URL"))
+    }
+
+    async fn resolve_stream_endpoint(
+        &self,
+        resource_id: ResourceId,
+        lens_id: &str,
+    ) -> anyhow::Result<StreamEndpoint> {
         let res = self.store.get_resource(resource_id).await?;
         let (inst, cfg) = self
             .store
@@ -544,11 +771,18 @@ impl HomeKitMediaDelegate for AppService {
         let provider = self.registry.get(&inst.provider_key).ok_or_else(|| {
             anyhow::anyhow!("integration provider {} unavailable", inst.provider_key)
         })?;
-        let ep = provider
-            .provision_stream(inst.id, &cfg, &res.external_id)
+        let media = provider.as_media_provider().ok_or_else(|| {
+            anyhow::anyhow!(
+                "integration provider {} does not support camera media",
+                inst.provider_key
+            )
+        })?;
+        let ep = media
+            .provision_stream(inst.id, &cfg, &res.external_id, lens_id, "high")
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        Ok(ep.rtsp_url)
+        self.runtime.record_media_activity(&inst.provider_key);
+        Ok(ep)
     }
 
     async fn execute_characteristic_command(

@@ -47,6 +47,24 @@ pub struct NetworkRequirement {
     pub purpose: String,
 }
 
+/// Declarative setup flow descriptor rendered by dynamic schema-driven UI forms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct SetupFlowDescriptor {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// One of: `"form"`, `"lan_discover"`, `"qr_code"`, `"pair_button"`, `"hap_pin"`, `"wifi_migrate"`
+    pub flow_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub ui_schema: Value,
+}
+
 /// Self-describing metadata for an integration provider, including Sentinel's
 /// Apple Home positioning, network connectivity requirements, and vendor-app disclosures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]
@@ -65,6 +83,10 @@ pub struct IntegrationDescriptor {
     pub parity_and_limitations: Vec<String>,
     #[serde(default)]
     pub network_requirements: Vec<NetworkRequirement>,
+    #[serde(default)]
+    pub ui_schema: Value,
+    #[serde(default)]
+    pub setup_flows: Vec<SetupFlowDescriptor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]

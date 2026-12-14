@@ -31,6 +31,7 @@ import { PwaAppCard } from "../components/PwaManager";
 import { RolesManagerCard } from "../components/RolesManagerCard";
 import { ServerUpdateCard } from "../components/ServerUpdateCard";
 import { SynologyBackupCard } from "../components/SynologyBackupCard";
+import { SystemArchitectureDiagram } from "../components/SystemArchitectureDiagram";
 import { SystemWatchdogCard } from "../components/SystemWatchdogCard";
 import {
     DEFAULT_SEARCH_ENGINES,
@@ -393,6 +394,8 @@ export function SystemPage() {
 
                     <SystemWatchdogCard />
 
+                    <SystemArchitectureDiagram />
+
                     <Section
                         title="System Tools"
                         subtitle="Manage hubs, AI agents, device security, and server diagnostics."
@@ -403,7 +406,7 @@ export function SystemPage() {
                                     {
                                         to: "/integrations",
                                         label: "Integrations",
-                                        desc: "UniFi, Ecobee, Hue & local auto-discovery",
+                                        desc: "Smart home hubs, bridges & local auto-discovery",
                                         icon: Plug,
                                     },
                                     {

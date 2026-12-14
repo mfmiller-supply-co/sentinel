@@ -82,6 +82,32 @@ impl CameraStreamSession {
         }
     }
 
+    /// Negotiates accessory-side SRTP parameters from a canonical `StreamEndpoint`.
+    pub fn negotiate_from_endpoint(
+        session_id: [u8; 16],
+        endpoint: &sentinel_core::StreamEndpoint,
+        controller_ip: IpAddr,
+        video_port: u16,
+        audio_port: u16,
+        two_way_audio_enabled: bool,
+    ) -> Result<Self, MediaError> {
+        let rtsp_url = endpoint.source.rtsp_url().ok_or_else(|| {
+            MediaError::InvalidSetup(format!(
+                "stream for lens '{}' does not expose an RTSP source",
+                endpoint.lens_id
+            ))
+        })?;
+        Ok(Self::negotiate(
+            session_id,
+            rtsp_url.to_string(),
+            &endpoint.codec_video,
+            controller_ip,
+            video_port,
+            audio_port,
+            two_way_audio_enabled,
+        ))
+    }
+
     /// Generates the exact FFmpeg command-line arguments for isolated SRTP delivery
     /// (preferring `-vcodec copy` passthrough when the camera already outputs HomeKit-compatible H.264).
     #[must_use]

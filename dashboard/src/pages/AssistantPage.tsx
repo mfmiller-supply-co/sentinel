@@ -1476,7 +1476,7 @@ export function AssistantPage() {
                                         </h2>
                                         <p className="mx-auto max-w-md text-[13px] leading-snug text-[var(--text-muted)]">
                                             {taskMode
-                                                ? "Chain multi-step commands like adding family members, assigning rooms, checking sensors, or controlling Hatch—every step runs deterministically."
+                                                ? "Chain multi-step commands like adding family members, assigning rooms, checking sensors, or controlling sound machines—every step runs deterministically."
                                                 : "Control lights, climate & cameras—Sentinel learns your habits automatically."}
                                         </p>
                                     </div>

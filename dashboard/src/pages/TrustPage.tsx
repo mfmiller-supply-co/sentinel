@@ -80,7 +80,7 @@ export function TrustPage() {
             <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                 <PageHeader
                     title="Security & Access"
-                    description="UniFi-style Zone Firewall, AI & MCP guardrails, device quarantine, vault encryption, and local port reference."
+                    description="Zone-based firewall, AI & MCP guardrails, device quarantine, vault encryption, and local port reference."
                 />
 
                 <div className="no-scrollbar flex max-w-full min-w-0 shrink-0 gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-subtle)] p-1">
@@ -271,7 +271,7 @@ export function TrustPage() {
 
                     <Section
                         title="Local Network Ports Reference"
-                        subtitle={`${networkRows.length} ports used by Sentinel integrations for UniFi VLAN & router firewall rules.`}
+                        subtitle={`${networkRows.length} ports used by Sentinel integrations for VLAN & router firewall rules.`}
                     >
                         <div className="divide-y divide-[var(--border-subtle)]">
                             {networkRows.map((row) => (

@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, MetricValue, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
+    ResourceKind, SetupFlowDescriptor, TelemetrySample, metrics,
 };
 
 use crate::contract::{
@@ -123,12 +123,21 @@ struct CachedTuyaToken {
 #[derive(Default, Clone)]
 pub struct TuyaSmartLifeProvider {
     tokens: Arc<RwLock<HashMap<IntegrationInstanceId, CachedTuyaToken>>>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
 }
 
 impl TuyaSmartLifeProvider {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
+        }
     }
 
     async fn get_token(
@@ -423,6 +432,34 @@ impl IntegrationProvider for TuyaSmartLifeProvider {
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec!["switch.set_state".into()],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Connect Smart Life",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "access_id", "label": "Tuya Access ID / Client ID", "type": "text", "required": true },
+                    { "key": "access_secret", "label": "Tuya Access Secret / Client Secret", "type": "password", "required": true },
+                    { "key": "region", "label": "Data Center Region", "type": "select", "options": ["us", "eu", "in", "cn"], "default": "us" },
+                    { "key": "uid", "label": "Smart Life App UID (optional)", "type": "text" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "tuya_smart_life_form".into(),
+                title: "Connect Tuya / Smart Life OpenAPI".into(),
+                description: "Link a Tuya IoT Platform project (Access ID & Secret) to control Smart Life plugs and energy monitors.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["access_id", "access_secret"],
+                    "properties": {
+                        "access_id": { "type": "string" },
+                        "access_secret": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Smart Life" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Smart Life / Tuya smart plug On/Off control across VLANs".into(),
@@ -544,10 +581,54 @@ impl IntegrationProvider for TuyaSmartLifeProvider {
             state_map.insert("online".into(), json!(online));
             state_map.insert("switch_dp_code".into(), json!(dp_code));
             if let Some(w) = power_watts {
+                state_map.insert("power_w".into(), json!(w));
                 state_map.insert("power_watts".into(), json!(w));
             }
             if let Some(v) = voltage_v {
                 state_map.insert("voltage_v".into(), json!(v));
+            }
+            let current_a = status_arr
+                .iter()
+                .find(|s| s.get("code").and_then(Value::as_str) == Some("cur_current"))
+                .and_then(|s| s.get("value").and_then(Value::as_f64))
+                .map(|ma| ((ma / 1000.0) * 100.0).round() / 100.0);
+            if let Some(a) = current_a {
+                state_map.insert("current_a".into(), json!(a));
+            }
+            let energy_kwh = status_arr
+                .iter()
+                .find(|s| {
+                    matches!(
+                        s.get("code").and_then(Value::as_str),
+                        Some("add_ele" | "total_forward_energy")
+                    )
+                })
+                .and_then(|s| s.get("value").and_then(Value::as_f64))
+                .map(|raw| ((raw / 1000.0) * 100.0).round() / 100.0);
+            if let Some(kwh) = energy_kwh {
+                state_map.insert("energy_kwh".into(), json!(kwh));
+            }
+
+            let ext_id = format!("tuya:{dev_id}:{dp_code}");
+            let now = Utc::now();
+            for (state_key, metric_name) in [
+                ("power_w", metrics::POWER_W),
+                ("energy_kwh", metrics::ENERGY_KWH),
+                ("voltage_v", metrics::VOLTAGE_V),
+                ("current_a", metrics::CURRENT_A),
+            ] {
+                if let Some(val) = state_map.get(state_key).and_then(Value::as_f64) {
+                    self.emit_telemetry(
+                        TelemetrySample::new(
+                            "tuya_smart_life",
+                            metric_name,
+                            MetricValue::Number(val),
+                        )
+                        .with_ts(now)
+                        .with_integration_instance_id(instance_id.as_uuid())
+                        .with_tag("external_id", ext_id.clone()),
+                    );
+                }
             }
 
             let mut metadata = BTreeMap::new();
@@ -559,7 +640,7 @@ impl IntegrationProvider for TuyaSmartLifeProvider {
             }
 
             out.push(DiscoveredResource {
-                external_id: format!("tuya:{dev_id}:{dp_code}"),
+                external_id: ext_id,
                 name,
                 kind,
                 manufacturer: Some("Smart Life / Tuya".into()),
@@ -667,6 +748,12 @@ impl IntegrationProvider for TuyaSmartLifeProvider {
             state_patch: Some(json!({ "on": on })),
             output: json!({ "device_id": dev_id, "code": dp_code, "on": on }),
         })
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
     }
 }
 

@@ -59,7 +59,12 @@ import type {
     WatchdogHealResponse,
     WatchdogStatusResponse,
 } from "./typesCore";
-import type { SendDeviceCommandRequest, SendDeviceCommandResponse } from "./typesDomain";
+import type {
+    ArchitectureTopologyDto,
+    NetworkClientsResponse,
+    SendDeviceCommandRequest,
+    SendDeviceCommandResponse,
+} from "./typesDomain";
 import type { DiscoveredLifxBulb, ParsedMatterQr } from "./typesExtended";
 
 export const endpointsCore = {
@@ -193,6 +198,13 @@ export const endpointsCore = {
             method: "POST",
             body: JSON.stringify({ enabled }),
         }),
+    invokeSetupFlow: <T = unknown>(endpoint: string, method: string, payload?: Record<string, unknown>) => {
+        const upper = method.toUpperCase();
+        return apiFetch<T>(endpoint, {
+            method: upper,
+            body: upper === "GET" || upper === "HEAD" ? undefined : JSON.stringify(payload ?? {}),
+        });
+    },
     deleteIntegration: (id: string) =>
         apiFetch<void>(`/api/v1/integrations/${encodeURIComponent(id)}`, { method: "DELETE" }),
     restartIntegration: (id: string) =>
@@ -348,6 +360,8 @@ export const endpointsCore = {
         }),
 
     systemDiagnostics: () => apiFetch<SystemDiagnostics>("/api/v1/system/diagnostics"),
+    getSystemArchitecture: () => apiFetch<ArchitectureTopologyDto>("/api/v1/system/architecture"),
+    listLanClients: () => apiFetch<NetworkClientsResponse>("/api/v1/network/clients"),
     getHostResources: () => apiFetch<HostResourcesSnapshot>("/api/v1/system/host-resources"),
     getSystemUpdateStatus: () => apiFetch<SystemUpdateStatus>("/api/v1/system/update/status"),
     applySystemUpdate: () =>

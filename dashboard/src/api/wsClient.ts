@@ -8,6 +8,7 @@ import type {
     Resource,
     RuntimeIntrospection,
     SubscriptionFilter,
+    TelemetrySample,
     WsClientMessage,
     WsServerMessage,
 } from "./client";
@@ -26,30 +27,19 @@ type StatusListener = (status: WsStatusSnapshot) => void;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 7_000;
 const RESUME_PROBE_TIMEOUT_MS = 4_000;
+const ARCH_INVALIDATE_INTERVAL_MS = 8_000;
+const TELEMETRY_INVALIDATE_INTERVAL_MS = 5_000;
 
 /**
  * Merges a live runtime snapshot/update into a cached `Resource`, keeping
- * `state`, `health`, `last_seen_at`, and `metadata.lifx_ip` synchronized in-place.
+ * `state`, `health`, and `last_seen_at` synchronized in-place.
  */
 export function mergeLiveStateIntoResource(r: Resource, live: LiveResourceState): Resource {
-    let nextMetadata = r.metadata;
-    const obs =
-        typeof live.observed_state === "object" && live.observed_state !== null
-            ? (live.observed_state as Record<string, unknown>)
-            : null;
-    const nextIp = typeof obs?.ip === "string" ? obs.ip.trim() : "";
-    if (nextIp && r.metadata && typeof r.metadata === "object") {
-        const meta = r.metadata as Record<string, unknown>;
-        if (("lifx_ip" in meta || "lifx_serial" in meta) && meta.lifx_ip !== nextIp) {
-            nextMetadata = { ...meta, lifx_ip: nextIp };
-        }
-    }
     return {
         ...r,
         state: live.observed_state,
         health: live.availability,
         last_seen_at: live.last_observed_at ?? r.last_seen_at,
-        metadata: nextMetadata,
     };
 }
 
@@ -79,6 +69,10 @@ export class SentinelWsClient {
     private devicePresence: Omit<DevicePresenceWsMessage, "type" | "visibility"> | null = null;
     private pendingLiveUpdates = new Map<string, LiveResourceState>();
     private liveFlushTimer: number | null = null;
+    private lastArchInvalidatedAt = 0;
+    private archInvalidateTimer: number | null = null;
+    private lastTelemetryInvalidatedAt = 0;
+    private telemetryInvalidateTimer: number | null = null;
 
     public constructor(queryClient: QueryClient) {
         this.queryClient = queryClient;
@@ -209,6 +203,14 @@ export class SentinelWsClient {
         if (this.liveFlushTimer !== null) {
             window.clearTimeout(this.liveFlushTimer);
             this.liveFlushTimer = null;
+        }
+        if (this.archInvalidateTimer !== null) {
+            window.clearTimeout(this.archInvalidateTimer);
+            this.archInvalidateTimer = null;
+        }
+        if (this.telemetryInvalidateTimer !== null) {
+            window.clearTimeout(this.telemetryInvalidateTimer);
+            this.telemetryInvalidateTimer = null;
         }
         this.pendingLiveUpdates.clear();
         const prev = this.ws;
@@ -454,6 +456,7 @@ export class SentinelWsClient {
             case "integration_lifecycle":
                 this.trackSequence(msg.sequence);
                 void this.queryClient.invalidateQueries({ queryKey: ["integrations"] });
+                this.scheduleArchitectureInvalidation();
                 break;
             case "runtime_health":
                 this.trackSequence(msg.sequence);
@@ -461,6 +464,11 @@ export class SentinelWsClient {
                     ["runtime-introspection"],
                     msg.introspection,
                 );
+                this.scheduleArchitectureInvalidation();
+                break;
+            case "telemetry_sample":
+                this.applyTelemetrySample(msg.sample);
+                this.scheduleArchitectureInvalidation();
                 break;
             case "device_command":
                 if (typeof window !== "undefined") {
@@ -476,6 +484,14 @@ export class SentinelWsClient {
         if (this.liveFlushTimer !== null) {
             window.clearTimeout(this.liveFlushTimer);
             this.liveFlushTimer = null;
+        }
+        if (this.archInvalidateTimer !== null) {
+            window.clearTimeout(this.archInvalidateTimer);
+            this.archInvalidateTimer = null;
+        }
+        if (this.telemetryInvalidateTimer !== null) {
+            window.clearTimeout(this.telemetryInvalidateTimer);
+            this.telemetryInvalidateTimer = null;
         }
         this.pendingLiveUpdates.clear();
         this.queryClient.setQueryData<LiveResourceState[]>(["live-state"], liveStates);
@@ -533,7 +549,6 @@ export class SentinelWsClient {
             return list;
         });
 
-        let ipChanged = false;
         this.queryClient.setQueryData<Resource[]>(["resources"], (prev) => {
             if (!prev) return prev;
             let anyChanged = false;
@@ -541,11 +556,7 @@ export class SentinelWsClient {
                 const live = batch.get(r.id);
                 if (!live) return r;
                 anyChanged = true;
-                const merged = mergeLiveStateIntoResource(r, live);
-                if (merged.metadata !== r.metadata) {
-                    ipChanged = true;
-                }
-                return merged;
+                return mergeLiveStateIntoResource(r, live);
             });
             return anyChanged ? next : prev;
         });
@@ -555,9 +566,57 @@ export class SentinelWsClient {
                 prev ? mergeLiveStateIntoResource(prev, live) : prev,
             );
         }
+    }
 
-        if (ipChanged) {
-            void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
+    private applyTelemetrySample(sample: TelemetrySample): void {
+        this.queryClient.setQueryData<TelemetrySample[]>(["telemetry-live-samples"], (prev) => {
+            const list = prev ?? [];
+            if (list.some((item) => item.id === sample.id)) {
+                return list;
+            }
+            return [sample, ...list].slice(0, 200);
+        });
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("sentinel:telemetry-sample", { detail: sample }));
+        }
+        const now = Date.now();
+        const elapsed = now - this.lastTelemetryInvalidatedAt;
+        if (elapsed >= TELEMETRY_INVALIDATE_INTERVAL_MS) {
+            if (this.telemetryInvalidateTimer !== null) {
+                window.clearTimeout(this.telemetryInvalidateTimer);
+                this.telemetryInvalidateTimer = null;
+            }
+            this.lastTelemetryInvalidatedAt = now;
+            void this.queryClient.invalidateQueries({ queryKey: ["telemetry-series"] });
+            return;
+        }
+        if (this.telemetryInvalidateTimer === null && typeof window !== "undefined") {
+            this.telemetryInvalidateTimer = window.setTimeout(() => {
+                this.telemetryInvalidateTimer = null;
+                this.lastTelemetryInvalidatedAt = Date.now();
+                void this.queryClient.invalidateQueries({ queryKey: ["telemetry-series"] });
+            }, TELEMETRY_INVALIDATE_INTERVAL_MS - elapsed);
+        }
+    }
+
+    private scheduleArchitectureInvalidation(): void {
+        const now = Date.now();
+        const elapsed = now - this.lastArchInvalidatedAt;
+        if (elapsed >= ARCH_INVALIDATE_INTERVAL_MS) {
+            if (this.archInvalidateTimer !== null) {
+                window.clearTimeout(this.archInvalidateTimer);
+                this.archInvalidateTimer = null;
+            }
+            this.lastArchInvalidatedAt = now;
+            void this.queryClient.invalidateQueries({ queryKey: ["system-architecture"] });
+            return;
+        }
+        if (this.archInvalidateTimer === null && typeof window !== "undefined") {
+            this.archInvalidateTimer = window.setTimeout(() => {
+                this.archInvalidateTimer = null;
+                this.lastArchInvalidatedAt = Date.now();
+                void this.queryClient.invalidateQueries({ queryKey: ["system-architecture"] });
+            }, ARCH_INVALIDATE_INTERVAL_MS - elapsed);
         }
     }
 

@@ -15,6 +15,8 @@ pub mod rtsp_cameras;
 pub mod smart_outlets;
 pub mod tuya_smart_life;
 pub mod unifi_network;
+pub mod weather;
+pub mod weather_radar;
 
 pub use blueair::BlueairProvider;
 pub use bosch_home_connect::BoschHomeConnectProvider;
@@ -31,9 +33,18 @@ pub use lifx::{
 };
 pub use locks_garage::LocksGarageProvider;
 pub use media_hub::MediaHubProvider;
-pub use mqtt_bridge::MqttBridgeProvider;
+pub use mqtt_bridge::{MqttBridgeProvider, parse_mqtt_payload_to_state_patch};
 pub use philips_hue::{HuePairingResult, PhilipsHueProvider, pair_hue_bridge};
 pub use rtsp_cameras::RtspCamerasProvider;
 pub use smart_outlets::SmartOutletsProvider;
 pub use tuya_smart_life::TuyaSmartLifeProvider;
 pub use unifi_network::UniFiNetworkProvider;
+pub use weather::{
+    LOCAL_STATION_PREF_KEY, LocalWeatherStationReading, PersistedLocalStation, WeatherAirQuality,
+    WeatherCurrentConditions, WeatherDailyPoint, WeatherForecastResponse, WeatherHourlyPoint,
+    WeatherMinutelyPoint, WeatherProvider,
+};
+pub use weather_radar::{
+    RadarFieldPoint, RadarFieldResponse, RadarFrame, WeatherAlertItem, WeatherRadarMetaResponse,
+    is_safe_rv_path,
+};

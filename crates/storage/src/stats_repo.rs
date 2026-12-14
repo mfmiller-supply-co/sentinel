@@ -224,6 +224,26 @@ struct DayHourRow {
 }
 
 #[derive(QueryableByName)]
+struct DayTpDetectionAggRow {
+    #[diesel(sql_type = Text)]
+    day: String,
+    #[diesel(sql_type = BigInt)]
+    total_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    motion_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    person_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    vehicle_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    package_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    animal_detections: i64,
+    #[diesel(sql_type = BigInt)]
+    ring_detections: i64,
+}
+
+#[derive(QueryableByName)]
 struct DayObsAggRow {
     #[diesel(sql_type = Text)]
     day: String,
@@ -592,11 +612,32 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
                 COUNT(*) AS total_events,
                 SUM(CASE WHEN event_type = 'motion.detected' THEN 1 ELSE 0 END) AS motion_events,
                 SUM(CASE WHEN event_type = 'smart.detected' THEN 1 ELSE 0 END) AS smart_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%person%' THEN 1 ELSE 0 END) AS person_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%vehicle%' THEN 1 ELSE 0 END) AS vehicle_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%package%' THEN 1 ELSE 0 END) AS package_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%animal%' THEN 1 ELSE 0 END) AS animal_detections,
-                SUM(CASE WHEN event_type IN ('doorbell.ring', 'ring.detected') OR (event_type = 'smart.detected' AND lower(payload_json) LIKE '%ring%') THEN 1 ELSE 0 END) AS doorbell_rings,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'person'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"person\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%person%')
+                ) THEN 1 ELSE 0 END) AS person_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'vehicle'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"vehicle\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%vehicle%')
+                ) THEN 1 ELSE 0 END) AS vehicle_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'package'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"package\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%package%')
+                ) THEN 1 ELSE 0 END) AS package_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'animal'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"animal\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%animal%')
+                ) THEN 1 ELSE 0 END) AS animal_detections,
+                SUM(CASE WHEN event_type IN ('doorbell.ring', 'ring.detected')
+                    OR (event_type = 'smart.detected' AND (
+                        lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'ring'
+                        OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"ring\"%'
+                        OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%ring%')
+                    )) THEN 1 ELSE 0 END) AS doorbell_rings,
                 SUM(CASE WHEN event_type LIKE 'light.%' THEN 1 ELSE 0 END) AS light_events,
                 SUM(CASE WHEN event_type LIKE 'climate.%' THEN 1 ELSE 0 END) AS climate_events,
                 SUM(CASE WHEN event_type LIKE 'network.%' THEN 1 ELSE 0 END) AS network_events
@@ -613,16 +654,72 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
                 COUNT(*) AS total_events,
                 SUM(CASE WHEN event_type = 'motion.detected' THEN 1 ELSE 0 END) AS motion_events,
                 SUM(CASE WHEN event_type = 'smart.detected' THEN 1 ELSE 0 END) AS smart_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%person%' THEN 1 ELSE 0 END) AS person_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%vehicle%' THEN 1 ELSE 0 END) AS vehicle_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%package%' THEN 1 ELSE 0 END) AS package_detections,
-                SUM(CASE WHEN event_type = 'smart.detected' AND lower(payload_json) LIKE '%animal%' THEN 1 ELSE 0 END) AS animal_detections,
-                SUM(CASE WHEN event_type IN ('doorbell.ring', 'ring.detected') OR (event_type = 'smart.detected' AND lower(payload_json) LIKE '%ring%') THEN 1 ELSE 0 END) AS doorbell_rings,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'person'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"person\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%person%')
+                ) THEN 1 ELSE 0 END) AS person_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'vehicle'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"vehicle\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%vehicle%')
+                ) THEN 1 ELSE 0 END) AS vehicle_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'package'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"package\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%package%')
+                ) THEN 1 ELSE 0 END) AS package_detections,
+                SUM(CASE WHEN event_type = 'smart.detected' AND (
+                    lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'animal'
+                    OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"animal\"%'
+                    OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%animal%')
+                ) THEN 1 ELSE 0 END) AS animal_detections,
+                SUM(CASE WHEN event_type IN ('doorbell.ring', 'ring.detected')
+                    OR (event_type = 'smart.detected' AND (
+                        lower(COALESCE(json_extract(payload_json, '$.detection_kind'), '')) = 'ring'
+                        OR lower(COALESCE(json_extract(payload_json, '$.detection_kinds'), '')) LIKE '%\"ring\"%'
+                        OR (json_extract(payload_json, '$.detection_kind') IS NULL AND json_extract(payload_json, '$.detection_kinds') IS NULL AND lower(payload_json) LIKE '%ring%')
+                    )) THEN 1 ELSE 0 END) AS doorbell_rings,
                 SUM(CASE WHEN event_type LIKE 'light.%' THEN 1 ELSE 0 END) AS light_events,
                 SUM(CASE WHEN event_type LIKE 'climate.%' THEN 1 ELSE 0 END) AS climate_events,
                 SUM(CASE WHEN event_type LIKE 'network.%' THEN 1 ELSE 0 END) AS network_events
              FROM domain_events
              GROUP BY substr(timestamp, 1, 10)",
+        )
+        .load(conn)?
+    };
+
+    let tp_det_rows: Vec<DayTpDetectionAggRow> = if !day_filter_ev.is_empty() {
+        diesel::sql_query(
+            "SELECT
+                substr(ts, 1, 10) AS day,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) != 'motion' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS total_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'motion' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS motion_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'person' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS person_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'vehicle' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS vehicle_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'package' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS package_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'animal' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS animal_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'ring' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS ring_detections
+             FROM telemetry_points
+             WHERE metric = 'camera_detection_count' AND ts >= ?
+             GROUP BY substr(ts, 1, 10)",
+        )
+        .bind::<Text, _>(&day_filter_ev)
+        .load(conn)?
+    } else {
+        diesel::sql_query(
+            "SELECT
+                substr(ts, 1, 10) AS day,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) != 'motion' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS total_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'motion' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS motion_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'person' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS person_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'vehicle' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS vehicle_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'package' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS package_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'animal' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS animal_detections,
+                CAST(COALESCE(SUM(CASE WHEN lower(COALESCE(json_extract(tags_json, '$.detection_kind'), '')) = 'ring' THEN COALESCE(value_num, 1) ELSE 0 END), 0) AS INTEGER) AS ring_detections
+             FROM telemetry_points
+             WHERE metric = 'camera_detection_count'
+             GROUP BY substr(ts, 1, 10)",
         )
         .load(conn)?
     };
@@ -665,6 +762,42 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
             "SELECT substr(started_at, 1, 10) AS day, COUNT(*) AS cnt
              FROM automation_runs
              GROUP BY substr(started_at, 1, 10)",
+        )
+        .load(conn)?
+    };
+
+    let tp_obs_rows: Vec<DayObsAggRow> = if !day_filter_ev.is_empty() {
+        diesel::sql_query(
+            "SELECT
+                substr(ts, 1, 10) AS day,
+                AVG(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS avg_temp_f,
+                MIN(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS min_temp_f,
+                MAX(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS max_temp_f,
+                AVG(CASE WHEN metric IN ('humidity_pct', 'humidity') THEN value_num END) AS avg_humidity_pct,
+                AVG(CASE WHEN metric IN ('power_w', 'poe_power_w', 'poe_watts', 'power_watts') AND value_num > 0 THEN value_num END) AS avg_poe_watts,
+                MAX(CASE WHEN metric IN ('power_w', 'poe_power_w', 'poe_watts', 'power_watts') THEN value_num END) AS peak_poe_watts,
+                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_num AS INTEGER) END), 0) AS peak_clients,
+                SUM(CASE WHEN metric IN ('connected_clients', 'power_w', 'poe_power_w', 'poe_watts', 'power_watts', 'wan_down_mbps', 'wan_up_mbps', 'latency_ms') THEN 1 ELSE 0 END) AS network_obs_count
+             FROM telemetry_points
+             WHERE ts >= ?
+             GROUP BY substr(ts, 1, 10)",
+        )
+        .bind::<Text, _>(&day_filter_ev)
+        .load(conn)?
+    } else {
+        diesel::sql_query(
+            "SELECT
+                substr(ts, 1, 10) AS day,
+                AVG(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS avg_temp_f,
+                MIN(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS min_temp_f,
+                MAX(CASE WHEN metric IN ('temp_f', 'current_temp_f') THEN value_num END) AS max_temp_f,
+                AVG(CASE WHEN metric IN ('humidity_pct', 'humidity') THEN value_num END) AS avg_humidity_pct,
+                AVG(CASE WHEN metric IN ('power_w', 'poe_power_w', 'poe_watts', 'power_watts') AND value_num > 0 THEN value_num END) AS avg_poe_watts,
+                MAX(CASE WHEN metric IN ('power_w', 'poe_power_w', 'poe_watts', 'power_watts') THEN value_num END) AS peak_poe_watts,
+                COALESCE(MAX(CASE WHEN metric = 'connected_clients' THEN CAST(value_num AS INTEGER) END), 0) AS peak_clients,
+                SUM(CASE WHEN metric IN ('connected_clients', 'power_w', 'poe_power_w', 'poe_watts', 'power_watts', 'wan_down_mbps', 'wan_up_mbps', 'latency_ms') THEN 1 ELSE 0 END) AS network_obs_count
+             FROM telemetry_points
+             GROUP BY substr(ts, 1, 10)",
         )
         .load(conn)?
     };
@@ -777,6 +910,19 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
         entry.network_events = r.network_events;
     }
 
+    for r in tp_det_rows {
+        let entry = by_day
+            .entry(r.day.clone())
+            .or_insert_with(|| make_empty(&r.day));
+        entry.motion_events = entry.motion_events.max(r.motion_detections);
+        entry.smart_detections = entry.smart_detections.max(r.total_detections);
+        entry.person_detections = entry.person_detections.max(r.person_detections);
+        entry.vehicle_detections = entry.vehicle_detections.max(r.vehicle_detections);
+        entry.package_detections = entry.package_detections.max(r.package_detections);
+        entry.animal_detections = entry.animal_detections.max(r.animal_detections);
+        entry.doorbell_rings = entry.doorbell_rings.max(r.ring_detections);
+    }
+
     for r in cmd_rows {
         let entry = by_day
             .entry(r.day.clone())
@@ -792,7 +938,8 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
         entry.automation_runs = r.cnt;
     }
 
-    for r in obs_rows {
+    // Read telemetry metrics primarily from `telemetry_points`
+    for r in tp_obs_rows {
         let entry = by_day
             .entry(r.day.clone())
             .or_insert_with(|| make_empty(&r.day));
@@ -803,6 +950,39 @@ fn rollup_days_sync(conn: &mut SqliteConnection, min_day: Option<&str>) -> Stora
         entry.avg_poe_watts = r.avg_poe_watts.map(round1);
         entry.peak_poe_watts = r.peak_poe_watts.map(round1);
         entry.peak_clients = r.peak_clients;
+        if r.network_obs_count > entry.network_events {
+            let delta = r.network_obs_count - entry.network_events;
+            entry.network_events = r.network_obs_count;
+            entry.total_events += delta;
+        }
+    }
+
+    // Fallback to `house_observations` only for fields/days lacking `telemetry_points` coverage
+    for r in obs_rows {
+        let entry = by_day
+            .entry(r.day.clone())
+            .or_insert_with(|| make_empty(&r.day));
+        if entry.avg_temp_f.is_none() {
+            entry.avg_temp_f = r.avg_temp_f.map(round1);
+        }
+        if entry.min_temp_f.is_none() {
+            entry.min_temp_f = r.min_temp_f.map(round1);
+        }
+        if entry.max_temp_f.is_none() {
+            entry.max_temp_f = r.max_temp_f.map(round1);
+        }
+        if entry.avg_humidity_pct.is_none() {
+            entry.avg_humidity_pct = r.avg_humidity_pct.map(round1);
+        }
+        if entry.avg_poe_watts.is_none() {
+            entry.avg_poe_watts = r.avg_poe_watts.map(round1);
+        }
+        if entry.peak_poe_watts.is_none() {
+            entry.peak_poe_watts = r.peak_poe_watts.map(round1);
+        }
+        if r.peak_clients > entry.peak_clients {
+            entry.peak_clients = r.peak_clients;
+        }
         // Since network.telemetry_updated is ephemeral, count compact network observations
         // so network activity stats remain rich without storing 300+ MB of raw JSON blobs.
         if r.network_obs_count > entry.network_events {
@@ -1182,11 +1362,11 @@ impl Store {
                     }
                 }
 
-                // HVAC state & target temperature breakdown
-                let avg_target_temp_f: Option<f64> = diesel::sql_query(
-                    "SELECT AVG(CAST(value_json AS REAL)) AS val
-                     FROM house_observations
-                     WHERE metric = 'target_temp_f' AND observed_at >= ? AND observed_at <= ?",
+                // HVAC state & target temperature breakdown (primary: `telemetry_points`, fallback: `house_observations`)
+                let tp_avg_target_temp_f: Option<f64> = diesel::sql_query(
+                    "SELECT AVG(value_num) AS val
+                     FROM telemetry_points
+                     WHERE metric = 'target_temp_f' AND value_num IS NOT NULL AND ts >= ? AND ts <= ?",
                 )
                 .bind::<Text, _>(&start_ts)
                 .bind::<Text, _>(&end_ts)
@@ -1194,15 +1374,42 @@ impl Store {
                 .val
                 .map(round1);
 
-                let hvac_states: Vec<TextCountRow> = diesel::sql_query(
-                    "SELECT lower(trim(value_json, '\"')) AS label, COUNT(*) AS cnt
-                     FROM house_observations
-                     WHERE metric = 'hvac_state' AND observed_at >= ? AND observed_at <= ?
-                     GROUP BY lower(trim(value_json, '\"'))",
+                let avg_target_temp_f: Option<f64> = if tp_avg_target_temp_f.is_some() {
+                    tp_avg_target_temp_f
+                } else {
+                    diesel::sql_query(
+                        "SELECT AVG(CAST(value_json AS REAL)) AS val
+                         FROM house_observations
+                         WHERE metric = 'target_temp_f' AND observed_at >= ? AND observed_at <= ?",
+                    )
+                    .bind::<Text, _>(&start_ts)
+                    .bind::<Text, _>(&end_ts)
+                    .get_result::<OptDoubleRow>(conn)?
+                    .val
+                    .map(round1)
+                };
+
+                let mut hvac_states: Vec<TextCountRow> = diesel::sql_query(
+                    "SELECT lower(trim(value_text, '\"')) AS label, COUNT(*) AS cnt
+                     FROM telemetry_points
+                     WHERE metric = 'hvac_state' AND value_text IS NOT NULL AND ts >= ? AND ts <= ?
+                     GROUP BY lower(trim(value_text, '\"'))",
                 )
                 .bind::<Text, _>(&start_ts)
                 .bind::<Text, _>(&end_ts)
                 .load(conn)?;
+
+                if hvac_states.is_empty() {
+                    hvac_states = diesel::sql_query(
+                        "SELECT lower(trim(value_json, '\"')) AS label, COUNT(*) AS cnt
+                         FROM house_observations
+                         WHERE metric = 'hvac_state' AND observed_at >= ? AND observed_at <= ?
+                         GROUP BY lower(trim(value_json, '\"'))",
+                    )
+                    .bind::<Text, _>(&start_ts)
+                    .bind::<Text, _>(&end_ts)
+                    .load(conn)?;
+                }
                 let mut hvac_heating = 0i64;
                 let mut hvac_cooling = 0i64;
                 let mut hvac_idle = 0i64;

@@ -95,7 +95,7 @@ export const ROLE_SECTION_CATALOG: ReadonlyArray<{
     {
         id: "network",
         label: "Network & Guest Wi-Fi",
-        description: "UniFi network topology, connected clients, and Guest Wi-Fi QR",
+        description: "Network topology, connected clients, and Guest Wi-Fi QR",
         recommendedScope: "admin",
     },
     {

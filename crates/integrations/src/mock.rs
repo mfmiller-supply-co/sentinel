@@ -8,14 +8,15 @@ use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
-    AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    AppleHomeMode, Capability, CapabilityKind, DetectionKind, ExecutionLocality,
+    IntegrationDescriptor, IntegrationInstanceId, MetricValue, NativeAppleHomeSupport,
+    NetworkRequirement, ResourceHealth, ResourceKind, SetupFlowDescriptor, StreamSource,
+    TelemetrySample, metrics,
 };
 
 use crate::contract::{
-    DiscoveredResource, IntegrationError, IntegrationProvider, IntegrationResult,
-    ProviderCommandResult, ProviderEvent, StreamEndpoint,
+    CameraMediaProvider, DiscoveredResource, IntegrationError, IntegrationProvider,
+    IntegrationResult, ProviderCommandResult, ProviderEvent, StreamEndpoint,
 };
 
 /// Minimal valid 1x1 JPEG bytes for deterministic offline snapshot testing.
@@ -35,6 +36,7 @@ const SYNTHETIC_JPEG: &[u8] = &[
 #[derive(Clone, Default)]
 pub struct MockHouseholdProvider {
     states: Arc<RwLock<BTreeMap<String, Value>>>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
 }
 
 impl MockHouseholdProvider {
@@ -43,7 +45,7 @@ impl MockHouseholdProvider {
         let mut init = BTreeMap::new();
         init.insert(
             "home-server-host".to_string(),
-            json!({"online": true, "cpu_percent": 14.2, "memory_used_gb": 11.4, "memory_total_gb": 64.0, "uptime_hours": 812}),
+            json!({"online": true, "cpu_percent": 14.2, "memory_used_gb": 11.4, "memory_total_gb": 64.0, "uptime_hours": 812, "power_w": 85.0}),
         );
         init.insert(
             "nas-zfs-tank".to_string(),
@@ -67,6 +69,15 @@ impl MockHouseholdProvider {
         );
         Self {
             states: Arc::new(RwLock::new(init)),
+            telemetry_sink: Arc::new(std::sync::RwLock::new(None)),
+        }
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
         }
     }
 }
@@ -94,10 +105,12 @@ impl IntegrationProvider for MockHouseholdProvider {
                 CapabilityKind::Recordable,
                 CapabilityKind::MotionSensing,
                 CapabilityKind::Doorbell,
+                CapabilityKind::MultiLens,
                 CapabilityKind::Switchable,
                 CapabilityKind::Dimmable,
                 CapabilityKind::ContactSensing,
                 CapabilityKind::TemperatureSensing,
+                CapabilityKind::EnergyMonitoring,
                 CapabilityKind::BatteryMonitoring,
                 CapabilityKind::StorageMonitoring,
                 CapabilityKind::HealthReporting,
@@ -110,6 +123,29 @@ impl IntegrationProvider for MockHouseholdProvider {
                 "camera.set_status_led".to_string(),
                 "device.reboot".to_string(),
             ],
+            ui_schema: json!({
+                "category": "bridge",
+                "submit_label": "Enable Simulator",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "emit_interval_seconds", "label": "Synthetic Event Interval (s)", "type": "number", "default": 0 }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "mock_household_form".into(),
+                title: "Configure Mock Household".into(),
+                description: "Deterministic fixture for local development and tests.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "emit_interval_seconds": { "type": "integer", "minimum": 0, "default": 0 }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Enable Simulator" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Compute node & ZFS pool telemetry".to_string(),
@@ -152,6 +188,17 @@ impl IntegrationProvider for MockHouseholdProvider {
         let states = self.states.read().await;
         let get_state = |k: &str| states.get(k).cloned().unwrap_or_else(|| json!({}));
 
+        if let Some(p) = get_state("home-server-host")
+            .get("power_w")
+            .and_then(Value::as_f64)
+        {
+            self.emit_telemetry(
+                TelemetrySample::new("mock_household", metrics::POWER_W, MetricValue::Number(p))
+                    .with_integration_instance_id(_instance_id.as_uuid())
+                    .with_tag("external_id", "home-server-host"),
+            );
+        }
+
         Ok(vec![
             DiscoveredResource {
                 external_id: "home-server-host".into(),
@@ -165,6 +212,7 @@ impl IntegrationProvider for MockHouseholdProvider {
                 capabilities: vec![
                     Capability::new(CapabilityKind::HealthReporting),
                     Capability::new(CapabilityKind::NetworkConnectivity),
+                    Capability::new(CapabilityKind::EnergyMonitoring),
                     Capability::new(CapabilityKind::Restartable).with_commands(["device.reboot"]),
                 ],
                 state: get_state("home-server-host"),
@@ -222,13 +270,23 @@ impl IntegrationProvider for MockHouseholdProvider {
                         .with_commands(["camera.set_privacy", "camera.set_status_led"]),
                     Capability::new(CapabilityKind::Recordable),
                     Capability::new(CapabilityKind::Doorbell).with_events(["doorbell.ring"]),
+                    Capability::new(CapabilityKind::MultiLens),
                     Capability::new(CapabilityKind::MotionSensing)
                         .with_events(["motion.detected", "smart.detected"]),
                     Capability::new(CapabilityKind::TwoWayAudio),
                     Capability::new(CapabilityKind::Restartable).with_commands(["device.reboot"]),
                 ],
                 state: get_state("front-door-cam"),
-                metadata: BTreeMap::from([("hksv_supported".into(), json!(true))]),
+                metadata: BTreeMap::from([
+                    ("hksv_supported".into(), json!(true)),
+                    (
+                        "lenses".into(),
+                        json!([
+                            { "id": "main", "label": "Main Camera", "default": true },
+                            { "id": "package", "label": "Package Camera", "default": false }
+                        ]),
+                    ),
+                ]),
             },
             DiscoveredResource {
                 external_id: "driveway-floodlight".into(),
@@ -292,13 +350,39 @@ impl IntegrationProvider for MockHouseholdProvider {
                 _ = cancel.cancelled() => break,
                 _ = ticker.tick() => {
                     toggle = !toggle;
+                    let kind = if toggle {
+                        Some(DetectionKind::Person)
+                    } else {
+                        None
+                    };
+                    let detection_label = kind.as_ref().map_or("none", DetectionKind::as_str);
                     let ev = ProviderEvent {
                         external_resource_id: Some("front-door-cam".to_string()),
                         event_type: "motion.detected".to_string(),
-                        state_patch: Some(json!({"motion_detected": toggle})),
+                        state_patch: Some(json!({
+                            "motion_detected": toggle,
+                            "detection_kind": detection_label,
+                        })),
                         health: Some(ResourceHealth::Healthy),
-                        payload: json!({"motion": toggle, "smart_detect_type": if toggle { "person" } else { "none" }}),
+                        payload: json!({
+                            "motion": toggle,
+                            "detection_kind": detection_label,
+                            "smart_detect_type": detection_label,
+                            "detection_kinds": kind.as_ref().map(|k| vec![k.as_str()]).unwrap_or_default(),
+                        }),
                     };
+                    if let Some(k) = kind {
+                        self.emit_telemetry(
+                            TelemetrySample::new(
+                                "mock_household",
+                                metrics::CAMERA_DETECTION_COUNT,
+                                MetricValue::Number(1.0),
+                            )
+                            .with_integration_instance_id(_instance_id.as_uuid())
+                            .with_tag("external_id", "front-door-cam")
+                            .with_tag("detection_kind", k.as_str()),
+                        );
+                    }
                     if tx.send(ev).await.is_err() {
                         break;
                     }
@@ -375,11 +459,25 @@ impl IntegrationProvider for MockHouseholdProvider {
         })
     }
 
+    fn as_media_provider(&self) -> Option<&dyn CameraMediaProvider> {
+        Some(self)
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
+    }
+}
+
+#[async_trait]
+impl CameraMediaProvider for MockHouseholdProvider {
     async fn fetch_snapshot(
         &self,
         _instance_id: IntegrationInstanceId,
         _config: &Value,
         _external_resource_id: &str,
+        _lens_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
         Ok(SYNTHETIC_JPEG.to_vec())
     }
@@ -389,11 +487,21 @@ impl IntegrationProvider for MockHouseholdProvider {
         _instance_id: IntegrationInstanceId,
         _config: &Value,
         external_resource_id: &str,
+        lens_id: &str,
+        _quality: &str,
     ) -> IntegrationResult<StreamEndpoint> {
+        let lens = if lens_id.trim().is_empty() {
+            "main".to_string()
+        } else {
+            lens_id.trim().to_string()
+        };
         Ok(StreamEndpoint {
-            rtsp_url: format!("rtsp://127.0.0.1:7447/mock/{external_resource_id}"),
+            source: StreamSource::Rtsp {
+                url: format!("rtsp://127.0.0.1:7447/mock/{external_resource_id}/{lens}"),
+            },
+            lens_id: lens,
             codec_video: "H264".into(),
-            codec_audio: "AAC".into(),
+            codec_audio: Some("AAC".into()),
             width: 1920,
             height: 1080,
             fps: 24,

@@ -132,7 +132,7 @@ impl AppService {
                 "  conditions (array of {type:\"time_window\",start_hhmm:\"HH:MM\",end_hhmm:\"HH:MM\"} ",
                 "OR {type:\"resource_state_compare\",resource_id:uuid,field:string,op:\"eq\"|\"neq\"|\"gt\"|\"gte\"|\"lt\"|\"lte\",value:any} ",
                 "OR {type:\"resource_state_equals\",resource_id:uuid,field:string,expected:any}),\n",
-                "  actions (array of {type:\"invoke_command\",command_name:\"switch.set_state\"|\"light.set_state\"|\"climate.set_target_temp\"|\"camera.set_lcd_message\"|\"camera.play_tts\",resource_id:uuid|null,input:object} ",
+                "  actions (array of {type:\"invoke_command\",command_name:\"switch.set_state\"|\"light.set_brightness\"|\"light.set_color\"|\"light.set_color_temp\"|\"climate.set_target_temperature\"|\"camera.set_lcd_message\"|\"camera.speak\",resource_id:uuid|null,input:object} ",
                 "OR {type:\"delay\",duration_ms:number}).\n",
                 "Use ONLY real resource_id UUIDs from the provided Household Devices list. Never invent UUIDs."
             );
@@ -319,8 +319,48 @@ fn parse_ai_compiled_automation(
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let actions: Vec<AutomationAction> =
+    let mut actions: Vec<AutomationAction> =
         serde_json::from_value(val.get("actions")?.clone()).ok()?;
+
+    // Normalize any legacy LLM-emitted command aliases to canonical Command Bus descriptors
+    for act in &mut actions {
+        if let AutomationAction::InvokeCommand {
+            command_name,
+            input,
+            ..
+        } = act
+        {
+            match command_name.as_str() {
+                "climate.set_target_temp" => {
+                    *command_name = "climate.set_target_temperature".to_string();
+                }
+                "camera.play_tts" => {
+                    *command_name = "camera.speak".to_string();
+                }
+                "light.set_state" => {
+                    if input.get("hue").is_some()
+                        || input.get("x").is_some()
+                        || input.get("r").is_some()
+                        || input.get("hex").is_some()
+                    {
+                        *command_name = "light.set_color".to_string();
+                    } else if input.get("color_temp_k").is_some() || input.get("mirek").is_some() {
+                        *command_name = "light.set_color_temp".to_string();
+                    } else if input.get("brightness").is_some() {
+                        *command_name = "light.set_brightness".to_string();
+                    } else {
+                        *command_name = "switch.set_state".to_string();
+                    }
+                    if let Some(obj) = input.as_object_mut()
+                        && command_name != "switch.set_state"
+                    {
+                        obj.remove("on");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 
     if triggers.is_empty() || actions.is_empty() {
         return None;
@@ -516,19 +556,19 @@ fn parse_number_after_keywords(lower: &str, keywords: &[&str]) -> Option<f64> {
     None
 }
 
-fn extract_color_rgb(lower: &str) -> Option<(&'static str, [u8; 3])> {
+fn extract_color_hs(lower: &str) -> Option<(&'static str, f64, f64)> {
     if lower.contains("red") {
-        Some(("Red", [255, 24, 16]))
+        Some(("Red", 0.0, 100.0))
     } else if lower.contains("blue") {
-        Some(("Blue", [32, 118, 255]))
+        Some(("Blue", 220.0, 90.0))
     } else if lower.contains("green") {
-        Some(("Green", [34, 214, 96]))
+        Some(("Green", 140.0, 90.0))
     } else if lower.contains("purple") || lower.contains("violet") {
-        Some(("Purple", [168, 85, 247]))
+        Some(("Purple", 270.0, 85.0))
     } else if lower.contains("orange") || lower.contains("amber") {
-        Some(("Amber", [255, 138, 28]))
+        Some(("Amber", 30.0, 95.0))
     } else if lower.contains("pink") || lower.contains("magenta") {
-        Some(("Pink", [244, 63, 152]))
+        Some(("Pink", 330.0, 85.0))
     } else {
         None
     }
@@ -692,7 +732,7 @@ pub(crate) fn compile_automation_locally(
         .unwrap_or(68.0)
         .clamp(50.0, 85.0);
         actions.push(AutomationAction::InvokeCommand {
-            command_name: "climate.set_target_temp".into(),
+            command_name: "climate.set_target_temperature".into(),
             resource_id: therm.map(|t| t.id),
             input: json!({ "target_temp_f": target_f }),
         });
@@ -707,7 +747,11 @@ pub(crate) fn compile_automation_locally(
         actions.push(AutomationAction::InvokeCommand {
             command_name: "camera.set_lcd_message".into(),
             resource_id: cam.map(|c| c.id),
-            input: json!({ "text": "Welcome! Be right there.", "duration_seconds": 60 }),
+            input: json!({
+                "message_type": "CUSTOM_MESSAGE",
+                "text": "Welcome! Be right there.",
+                "duration_minutes": 1
+            }),
         });
         summary_parts.push("displays doorbell LCD message".into());
     }
@@ -726,7 +770,7 @@ pub(crate) fn compile_automation_locally(
             || lower.contains("shut off")
             || lower.contains("switch off")
             || lower.contains("lights off");
-        let color = extract_color_rgb(&lower);
+        let color = extract_color_hs(&lower);
         let warm_white = lower.contains("warm white") || lower.contains("incandescent");
         let brightness = parse_number_after_keywords(&lower, &["brightness", "dim to", "at"])
             .filter(|&v| (1.0..=100.0).contains(&v))
@@ -743,34 +787,36 @@ pub(crate) fn compile_automation_locally(
                 light.map(|l| l.name.as_str()).unwrap_or("light")
             ));
         } else {
-            let mut input = json!({ "on": true });
-            if let Some(bri) = brightness {
-                input["brightness"] = json!(bri);
-            }
-            if let Some((cname, rgb)) = color {
-                input["rgb"] = json!(rgb);
+            let (cmd_name, mut input) = if let Some((cname, hue, sat)) = color {
                 summary_parts.push(format!(
                     "sets {} to {cname}",
                     light.map(|l| l.name.as_str()).unwrap_or("light")
                 ));
+                ("light.set_color", json!({ "hue": hue, "saturation": sat }))
             } else if warm_white {
-                input["color_temp_k"] = json!(2700);
                 summary_parts.push(format!(
                     "turns on {} (warm white)",
                     light.map(|l| l.name.as_str()).unwrap_or("light")
                 ));
+                ("light.set_color_temp", json!({ "color_temp_k": 2700 }))
+            } else if let Some(bri) = brightness {
+                summary_parts.push(format!(
+                    "sets {} to {bri}%",
+                    light.map(|l| l.name.as_str()).unwrap_or("light")
+                ));
+                ("light.set_brightness", json!({ "brightness": bri }))
             } else {
                 summary_parts.push(format!(
                     "turns on {}",
                     light.map(|l| l.name.as_str()).unwrap_or("light")
                 ));
-            }
-
-            let cmd_name = if color.is_some() || warm_white || brightness.is_some() {
-                "light.set_state"
-            } else {
-                "switch.set_state"
+                ("switch.set_state", json!({ "on": true }))
             };
+            if let Some(bri) = brightness
+                && (cmd_name == "light.set_color" || cmd_name == "light.set_color_temp")
+            {
+                input["brightness"] = json!(bri);
+            }
             actions.push(AutomationAction::InvokeCommand {
                 command_name: cmd_name.into(),
                 resource_id: light.map(|l| l.id),
@@ -782,13 +828,13 @@ pub(crate) fn compile_automation_locally(
                     duration_ms: mins * 60_000,
                 });
                 let revert_input = if lower.contains("back to warm") {
-                    json!({ "on": true, "color_temp_k": 2700 })
+                    json!({ "color_temp_k": 2700 })
                 } else {
                     json!({ "on": false })
                 };
                 actions.push(AutomationAction::InvokeCommand {
                     command_name: if lower.contains("back to warm") {
-                        "light.set_state"
+                        "light.set_color_temp"
                     } else {
                         "switch.set_state"
                     }

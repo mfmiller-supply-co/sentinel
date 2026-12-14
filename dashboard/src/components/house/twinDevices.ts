@@ -1,5 +1,5 @@
 import { api, type Resource } from "../../api/client";
-import { resolveLightRgb } from "../LightControls";
+import { hasCap, resolveLightRgb } from "../LightControls";
 import type { TwinCameraCalibrationPair, TwinCameraGroundCalibration } from "./twinCameraPresence";
 import { buildingZUpToGltf } from "./twinTypes";
 
@@ -269,23 +269,41 @@ export function classifyNetworkRole(resource: Resource): NetworkDeviceRole | nul
     if (String(resource.kind) !== "network_device") return null;
     const st = (resource.state ?? {}) as Record<string, unknown>;
     const role = typeof st.device_role === "string" ? st.device_role.toLowerCase() : "";
-    const model = (resource.model ?? "").toLowerCase();
     const name = resource.name.toLowerCase();
-    if (role.includes("udm") || role.includes("ugw") || role.includes("uxg") || model.includes("udm")) {
+    if (
+        hasCap(resource, "network_gateway") ||
+        role === "gateway" ||
+        role === "router" ||
+        Array.isArray(st.networks) ||
+        typeof st.wan_ip === "string" ||
+        typeof st.wan_status === "string"
+    ) {
         return "gateway";
     }
-    if (role.includes("usw") || model.includes("usw") || model.includes("usl") || model.includes("usmini")) {
+    if (
+        role === "switch" ||
+        st.ports_total !== undefined ||
+        st.poe_budget_watts !== undefined ||
+        hasCap(resource, "energy_monitoring")
+    ) {
         return "switch";
     }
     if (
-        model.includes("-iw") ||
-        model.includes("in-wall") ||
-        model.includes("u6iw") ||
-        model.includes("u7iw") ||
+        st.mount_style === "wall" ||
+        role === "wall_ap" ||
         name.includes("wall ap") ||
         name.includes("in-wall")
     ) {
         return "wall_ap";
+    }
+    if (
+        role === "ap" ||
+        st.channel_6g !== undefined ||
+        st.channel_5g !== undefined ||
+        st.tx_power_dbm !== undefined ||
+        st.rssi_avg_dbm !== undefined
+    ) {
+        return "ap";
     }
     return "ap";
 }
@@ -294,13 +312,7 @@ export function isWifiApResource(resource: Resource): boolean {
     const netRole = classifyNetworkRole(resource);
     if (netRole === "ap" || netRole === "wall_ap") return true;
     const text = `${resource.name} ${resource.model ?? ""}`.toLowerCase();
-    return (
-        text.includes("access point") ||
-        text.includes("wall ap") ||
-        text.includes("u6-") ||
-        text.includes("u7-") ||
-        text.includes("uap")
-    );
+    return text.includes("access point") || text.includes("wall ap") || text.includes("wi-fi ap");
 }
 
 export function isCameraLikeResource(resource: Resource): boolean {
@@ -400,8 +412,8 @@ export function extractSmartLightState(resource: Resource, allResources?: Resour
     } else if (colorMode === "ct" && colorTempK !== null) {
         colorHex = kelvinToHex(colorTempK);
     } else {
-        // Reuse Sentinel's exact LightControls color resolver (handles Philips Hue CIE xy, LIFX hs/xy,
-        // Home Assistant rgb/hs, Kelvin ct, and light_group member lights identically to LightsPage!)
+        // Reuse Sentinel's exact LightControls color resolver (handles CIE xy, hs/xy,
+        // RGB/HS, Kelvin ct, and light_group member lights identically to LightsPage)
         const [r, g, b] = resolveLightRgb(resource, allResources);
         colorHex = rgbToHex(r, g, b);
     }
@@ -444,11 +456,10 @@ export function defaultFovForResource(resource: Resource): {
         };
     }
     const kind = String(resource.kind);
-    const nameLower = resource.name.toLowerCase();
-    if (kind === "doorbell" || nameLower.includes("doorbell")) {
+    if (kind === "doorbell" || hasCap(resource, "multi_lens")) {
         return { hfovDeg: 138, vfovDeg: 95, pitchDeg: -10, rangeM: 8 };
     }
-    if (kind === "floodlight" || nameLower.includes("flood")) {
+    if (kind === "floodlight") {
         return { hfovDeg: 120, vfovDeg: 70, pitchDeg: -22, rangeM: 12 };
     }
     return { hfovDeg: 105, vfovDeg: 58, pitchDeg: -18, rangeM: 11 };

@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -454,6 +454,33 @@ impl IntegrationProvider for BlueairProvider {
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec!["switch.set_state".into(), "appliance.control".into()],
+            ui_schema: json!({
+                "category": "climate",
+                "submit_label": "Connect Blueair",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "email", "label": "Blueair Account Email", "type": "email", "required": true },
+                    { "key": "password", "label": "Blueair Account Password", "type": "password", "required": true },
+                    { "key": "region", "label": "Account Region", "type": "select", "options": ["us", "eu", "au", "cn"], "default": "us" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "blueair_form".into(),
+                title: "Sign In with Blueair Account".into(),
+                description: "Authenticate with your Blueair app credentials to monitor PM2.5, VOC, filter usage, and fan speeds.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["email", "password"],
+                    "properties": {
+                        "email": { "type": "string" },
+                        "password": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Blueair" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Power On/Off, Fan Speed %, Auto & Night presets".into(),

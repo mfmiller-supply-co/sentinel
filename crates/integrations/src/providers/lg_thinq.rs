@@ -13,7 +13,7 @@ use uuid::Uuid;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -109,6 +109,32 @@ impl IntegrationProvider for LgThinQProvider {
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec!["appliance.control".into()],
+            ui_schema: json!({
+                "category": "appliance",
+                "submit_label": "Connect LG ThinQ",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "pat_token", "label": "LG ThinQ Personal Access Token", "type": "password", "required": true },
+                    { "key": "country", "label": "Country Code (ISO-2)", "type": "text", "default": "US" },
+                    { "key": "region", "label": "Region", "type": "select", "options": ["aic", "eic", "kic"], "default": "aic" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "lg_thinq_form".into(),
+                title: "Connect LG ThinQ Connect PAT".into(),
+                description: "Enter an official Personal Access Token generated at connect-pat.lgthinq.com.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["pat_token"],
+                    "properties": {
+                        "pat_token": { "type": "string", "format": "password" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect LG ThinQ" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Washer / Dryer / Dishwasher active cycle & time remaining".into(),

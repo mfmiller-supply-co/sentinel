@@ -219,7 +219,7 @@ export function buildClimateActivityFeed(
                     direction: "neutral",
                     title: `${actor} set ${tName} comfort to ${formatModeLabel(cm)}`,
                     deltaLabel: null,
-                    detail: "Ecobee native comfort mode",
+                    detail: "Thermostat comfort mode",
                 });
             } else if (cmd === "climate.resume_schedule") {
                 feed.push({
@@ -230,7 +230,7 @@ export function buildClimateActivityFeed(
                     actor,
                     sourceKind,
                     direction: "neutral",
-                    title: `${actor} resumed Ecobee schedule on ${tName}`,
+                    title: `${actor} resumed schedule on ${tName}`,
                     deltaLabel: null,
                     detail: "Hold cleared",
                 });
@@ -260,7 +260,7 @@ export function buildClimateActivityFeed(
                         timestamp: ev.timestamp,
                         resourceId: resId,
                         thermostatName: tName,
-                        actor: "Ecobee / Wall",
+                        actor: "Wall Thermostat",
                         sourceKind: "wall",
                         direction: diff > 0 ? "up" : "down",
                         title: `${tName} ${diff > 0 ? "raised" : "lowered"} to ${rounded}°F`,
@@ -278,7 +278,7 @@ export function buildClimateActivityFeed(
                         timestamp: ev.timestamp,
                         resourceId: resId,
                         thermostatName: tName,
-                        actor: "Ecobee / Wall",
+                        actor: "Wall Thermostat",
                         sourceKind: "wall",
                         direction: "neutral",
                         title: `${tName} switched to ${formatModeLabel(nextMode)}`,

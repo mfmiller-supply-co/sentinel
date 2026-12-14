@@ -26,7 +26,7 @@ export interface TwinLiveCameraDetection {
     accentHex: string;
     timestampMs: number;
     confidence?: number;
-    /** Optional UniFi Protect native event ID for thumbnail preview */
+    /** Optional camera provider event ID for thumbnail preview */
     protectEventId?: string;
     /** Optional real COCO-17 pose keypoints extracted in-browser from the event thumbnail (Tier 2) */
     poseKeypoints?: GhostPoseKeypoint[];
@@ -256,6 +256,16 @@ function extractSmartKindFromPayload(payload: Record<string, unknown>): TwinDete
     const candidates: string[] = [];
     for (const src of [payload, rawObj]) {
         if (!src) continue;
+        if (typeof src.detection_kind === "string" && src.detection_kind.trim()) {
+            candidates.push(src.detection_kind.trim());
+        }
+        if (Array.isArray(src.detection_kinds)) {
+            for (const entry of src.detection_kinds) {
+                if (typeof entry === "string" && entry.trim()) {
+                    candidates.push(entry.trim());
+                }
+            }
+        }
         if (typeof src.smart_type === "string" && src.smart_type.trim()) {
             candidates.push(src.smart_type.trim());
         }
@@ -359,7 +369,7 @@ export function extractLiveCameraDetections(opts: {
                 const kind = normalizeDetectionKind(
                     typeof box.object_type === "string"
                         ? box.object_type
-                        : String(payload.smart_type ?? "person"),
+                        : String(payload.detection_kind ?? payload.smart_type ?? "person"),
                 );
                 const key = `${ev.resource_id}:${kind}:${idx}`;
                 if (seenCamKind.has(key)) return;
@@ -529,7 +539,7 @@ export function extractReplayDetectionTimeline(opts: {
                 const kind = normalizeDetectionKind(
                     typeof box.object_type === "string"
                         ? box.object_type
-                        : String(payload.smart_type ?? "person"),
+                        : String(payload.detection_kind ?? payload.smart_type ?? "person"),
                 );
                 const u = typeof box.u === "number" ? Math.max(0, Math.min(1, box.u)) : 0.5;
                 const v = typeof box.v_bottom === "number" ? Math.max(0, Math.min(1, box.v_bottom)) : 0.72;

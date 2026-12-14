@@ -27,6 +27,7 @@ import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from
 import {
     LuminousBrightnessBar,
     applyOptimisticLightCommand,
+    hasCap,
     isLightGroupReachable,
     isLightReachable,
     resolveLightRgb,
@@ -54,9 +55,7 @@ function asBool(v: unknown): boolean | null {
 
 function isSoundMachine(r: Resource): boolean {
     const st = asState(r);
-    return (
-        asStr(st.appliance_type) === "sound_machine" || (r.manufacturer ?? "").toLowerCase().includes("hatch")
-    );
+    return hasCap(r, "sound_machine") || asStr(st.appliance_type) === "sound_machine";
 }
 
 function isLightKind(kind: string): boolean {
@@ -611,8 +610,8 @@ export function QuickControlsWidget({
                         Pin Your Everyday Devices
                     </div>
                     <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--text-muted)]">
-                        Add lights, rooms, Hatch sound machine, thermostats, or plugs for instant 1-tap
-                        control right here.
+                        Add lights, rooms, sound machines, thermostats, or plugs for instant 1-tap control
+                        right here.
                     </p>
                     {onUpdateConfig && (
                         <>
@@ -826,7 +825,7 @@ export function QuickControlsWidget({
                             <input
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder="Search lights, rooms, Hatch, thermostats, plugs…"
+                                placeholder="Search lights, rooms, sound machines, thermostats, plugs…"
                                 className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                             />
                         </div>

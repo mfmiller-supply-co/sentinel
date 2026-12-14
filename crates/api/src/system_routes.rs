@@ -13,8 +13,8 @@ use sentinel_application::{
 use sentinel_core::{AccessTokenSummary, Resource, ResourceId, TokenId};
 
 use crate::{
-    ApiError, ApiState, BackupResponse, CreateTokenRequest, SetPreferenceRequest,
-    SetTrustStateRequest, authenticate,
+    ApiError, ApiState, ArchitectureTopologyDto, BackupResponse, CreateTokenRequest,
+    SetPreferenceRequest, SetTrustStateRequest, authenticate,
 };
 
 #[utoipa::path(get, path = "/api/v1/tokens", responses((status = 200, body = Vec<AccessTokenSummary>)))]
@@ -196,6 +196,21 @@ pub(crate) async fn get_system_diagnostics(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(diag))
+}
+
+#[utoipa::path(get, path = "/api/v1/system/architecture", responses((status = 200, body = ArchitectureTopologyDto)))]
+pub(crate) async fn get_system_architecture(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<ArchitectureTopologyDto>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let topo = state
+        .app
+        .architecture_topology(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(topo.into()))
 }
 
 #[utoipa::path(post, path = "/api/v1/system/backup", responses((status = 200, body = BackupResponse)))]

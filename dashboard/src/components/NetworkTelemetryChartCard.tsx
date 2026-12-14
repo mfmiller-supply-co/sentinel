@@ -93,7 +93,7 @@ export function NetworkTelemetryChartCard() {
                             </span>
                         </div>
                         <p className="text-[11.5px] text-[var(--text-muted)]">
-                            60-second probes to Cloudflare &amp; Google + live UniFi PoE &amp; client history
+                            60-second probes to Cloudflare &amp; Google + live PoE &amp; client history
                         </p>
                     </div>
                 </div>

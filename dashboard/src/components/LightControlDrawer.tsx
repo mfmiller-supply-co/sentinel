@@ -41,7 +41,7 @@ export interface LightControlDrawerProps {
  * Tactile iOS detent bottom drawer for adjusting a Room (`light_group`) or individual Light:
  * - Instant power switch + live-colored header orb (matching real bulb RGB/Kelvin)
  * - Full-width LuminousBrightnessBar + quick-dim percentage pills
- * - Hue Scenes (when present on a room)
+ * - Room Scenes (when present on a room)
  * - White Temperature presets + continuous Kelvin bar, and Color swatches + 2D Hue×Sat canvas
  * - Member bulbs drill-down when adjusting a Room (tap any lamp to dial it in individually)
  */
@@ -375,7 +375,7 @@ export function LightControlDrawer({ resourceId, resources, onClose }: LightCont
                         </div>
                     )}
 
-                    {/* Room Scenes (Hue / LIFX) */}
+                    {/* Room Scenes */}
                     {scenes.length > 0 && reachable && (
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[var(--text-muted)]">

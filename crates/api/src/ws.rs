@@ -572,6 +572,11 @@ fn actor_authorized_for_signal(
             }
             true
         }
+        RuntimeSignal::Telemetry { sample, .. } => sample
+            .resource_id
+            .map(ResourceId::from_uuid)
+            .and_then(|rid| idx.resources.get(&rid))
+            .is_none_or(|r| r.trust_state.allows_observation()),
         RuntimeSignal::CommandProgress { .. } | RuntimeSignal::IntegrationLifecycle { .. } => true,
     }
 }
@@ -647,6 +652,24 @@ fn matches_filter(
             }
             true
         }
+        RuntimeSignal::Telemetry { sample, .. } => {
+            if !filter.resource_ids.is_empty() {
+                let Some(rid) = sample.resource_id.map(ResourceId::from_uuid) else {
+                    return false;
+                };
+                if !filter.resource_ids.contains(&rid) {
+                    return false;
+                }
+            }
+            if !filter.event_types.is_empty()
+                && !filter.event_types.iter().any(|t| {
+                    t == "telemetry" || t == "*" || t == "telemetry_sample" || t == &sample.metric
+                })
+            {
+                return false;
+            }
+            true
+        }
     }
 }
 
@@ -691,5 +714,6 @@ fn signal_to_ws_message(sig: RuntimeSignal) -> Option<WsServerMessage> {
             last_error,
             timestamp,
         },
+        RuntimeSignal::Telemetry { sample, .. } => WsServerMessage::TelemetrySample { sample },
     })
 }

@@ -334,7 +334,7 @@ export function HatchControlPanel({
                     <button
                         type="button"
                         disabled={busy}
-                        title="Refresh routines & schedules from Hatch Cloud"
+                        title="Refresh routines & schedules from cloud"
                         aria-label="Refresh routines and schedules"
                         onClick={() => onCommand("appliance.control", { action: "refresh_routines" })}
                         className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
@@ -645,7 +645,7 @@ export function HatchControlPanel({
                         <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] px-4 py-5 text-center">
                             <Sparkles className="h-4 w-4 text-[var(--accent)]" />
                             <p className="text-xs text-[var(--text-muted)]">
-                                No Hatch routines or favorites synced yet.
+                                No routines or favorites synced yet.
                             </p>
                             <button
                                 type="button"
@@ -654,7 +654,7 @@ export function HatchControlPanel({
                                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
                             >
                                 <RefreshCw className="h-3.5 w-3.5" />
-                                Refresh from Hatch
+                                Refresh Routines
                             </button>
                         </div>
                     ) : (
@@ -835,12 +835,11 @@ export function HatchControlPanel({
                         <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] px-4 py-5 text-center">
                             <CalendarClock className="h-4 w-4 text-[var(--accent)]" />
                             <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                No Hatch Schedules Synced Yet
+                                No Sound Machine Schedules Synced Yet
                             </div>
                             <p className="max-w-xs text-[11px] leading-snug text-[var(--text-muted)]">
-                                Time-for-Bed, Time-to-Rise, and scheduled routines configured in the Hatch
-                                Sleep app appear here automatically. Tap refresh to pull the latest schedules
-                                now.
+                                Bedtime, wake-up, and scheduled routines configured on your sound machine
+                                appear here automatically. Tap refresh to pull the latest schedules now.
                             </p>
                             <button
                                 type="button"
@@ -849,7 +848,7 @@ export function HatchControlPanel({
                                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
                             >
                                 <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-                                Sync Schedules from Hatch
+                                Sync Schedules
                             </button>
                         </div>
                     ) : (

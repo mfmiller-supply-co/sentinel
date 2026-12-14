@@ -1802,7 +1802,7 @@ async fn get_notifications(
                                 "security",
                                 "info",
                                 format!("{label} at {res_name}"),
-                                "UniFi Protect · Tap to view clip".into(),
+                                "Camera event · Tap to view clip".into(),
                                 camera_clip_route(&ev, "timeline", true),
                             ))
                         }
@@ -1828,7 +1828,7 @@ async fn get_notifications(
                             "security",
                             "info",
                             format!("Motion at {res_name}"),
-                            "UniFi Protect · Tap to view clip".into(),
+                            "Camera event · Tap to view clip".into(),
                             camera_clip_route(&ev, "timeline", true),
                         ))
                     }
@@ -1843,7 +1843,7 @@ async fn get_notifications(
                         "home",
                         "ok",
                         format!("{member} arrived home"),
-                        "Detected via UniFi Wi-Fi presence".into(),
+                        "Detected via local network presence".into(),
                         "/network".into(),
                     ))
                 }
@@ -1857,7 +1857,7 @@ async fn get_notifications(
                         "home",
                         "info",
                         format!("{member} left home"),
-                        "UniFi Wi-Fi presence updated".into(),
+                        "Local network presence updated".into(),
                         "/network".into(),
                     ))
                 }

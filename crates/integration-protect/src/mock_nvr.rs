@@ -73,6 +73,8 @@ impl MockNvrState {
                     talkback_settings: None,
                     active_patrol_slot: None,
                     channels: vec![],
+                    power_w: Some(10.5),
+                    wired_connection_state: None,
                 },
                 ProtectCamera {
                     id: "cam-backyard-02".into(),
@@ -107,6 +109,8 @@ impl MockNvrState {
                     talkback_settings: None,
                     active_patrol_slot: None,
                     channels: vec![],
+                    power_w: None,
+                    wired_connection_state: None,
                 },
             ])),
             lights: Arc::new(RwLock::new(vec![ProtectLight {
@@ -120,6 +124,7 @@ impl MockNvrState {
                     led_level: 5,
                     pir_duration: 60_000,
                 }),
+                power_w: None,
             }])),
             sensors: Arc::new(RwLock::new(vec![ProtectSensor {
                 id: "sensor-garage-01".into(),
@@ -144,6 +149,7 @@ impl MockNvrState {
                 state: "CONNECTED".into(),
                 firmware_version: Some("1.6.1".into()),
                 volume: 75,
+                power_w: None,
             }])),
             event_tx,
         }
@@ -185,7 +191,15 @@ pub async fn start_mock_nvr(api_key: impl Into<String>) -> std::io::Result<Runni
             get(get_snapshot),
         )
         .route(
+            "/proxy/protect/integration/v1/cameras/{id}/package-snapshot",
+            get(get_snapshot),
+        )
+        .route(
             "/proxy/protect/integration/v1/cameras/{id}/rtsp",
+            post(post_rtsp),
+        )
+        .route(
+            "/proxy/protect/integration/v1/cameras/{id}/rtsps-stream",
             post(post_rtsp),
         )
         .route("/proxy/protect/integration/v1/lights", get(get_lights))
@@ -242,6 +256,7 @@ async fn get_nvr(
         firmware_version: Some("4.1.11".into()),
         doorbells: None,
         ports: None,
+        power_w: None,
     }))
 }
 
@@ -299,6 +314,7 @@ async fn post_rtsp(
         "high": format!("rtsps://127.0.0.1:7441/{id}-high?enableSrtp"),
         "medium": format!("rtsps://127.0.0.1:7441/{id}-medium?enableSrtp"),
         "low": format!("rtsps://127.0.0.1:7441/{id}-low?enableSrtp"),
+        "package": format!("rtsps://127.0.0.1:7441/{id}-package?enableSrtp"),
     })))
 }
 

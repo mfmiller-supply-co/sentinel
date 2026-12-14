@@ -3,20 +3,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
-    AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    AppleHomeMode, Capability, CapabilityKind, DetectionKind, ExecutionLocality,
+    IntegrationDescriptor, IntegrationInstanceId, MetricValue, NativeAppleHomeSupport,
+    NetworkRequirement, NormalizedLanClient, ResourceHealth, ResourceKind, SetupFlowDescriptor,
+    StreamSource, TelemetrySample, metrics,
 };
 
 use crate::contract::{
-    CameraTimelineEvent, DetectedObjectBox, DiscoveredResource, IntegrationError,
-    IntegrationProvider, IntegrationResult, ProviderCommandResult, ProviderEvent,
+    CameraMediaProvider, CameraTimelineEvent, DetectedObjectBox, DiscoveredResource,
+    IntegrationError, IntegrationProvider, IntegrationResult, ProviderCommandResult, ProviderEvent,
+    StreamEndpoint,
 };
 
 /// Minimal valid 1x1 JPEG fallback if demo camera stills are unavailable on disk.
@@ -38,6 +40,7 @@ const FALLBACK_JPEG: &[u8] = &[
 pub struct AlderRidgeDemoProvider {
     states: Arc<RwLock<BTreeMap<String, Value>>>,
     default_cameras_dir: Option<PathBuf>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
 }
 
 impl Default for AlderRidgeDemoProvider {
@@ -185,6 +188,7 @@ impl AlderRidgeDemoProvider {
                 "grid_status": "connected",
                 "home_load_kw": 3.2,
                 "power_watts": 3200,
+                "power_w": 3200.0,
                 "solar_pv_kw": 5.8,
                 "net_grid_kw": -2.6,
                 "voltage_v": 240.4,
@@ -235,6 +239,7 @@ impl AlderRidgeDemoProvider {
                 "mode": "heat_pump",
                 "available_hot_water_pct": 96,
                 "power_watts": 420,
+                "power_w": 420.0,
                 "twin_asset_id": "ast_mech_water_heater"
             }),
         );
@@ -299,6 +304,8 @@ impl AlderRidgeDemoProvider {
                 "device_role": "usw",
                 "ip": "10.42.0.2",
                 "poe_watts": 68.4,
+                "poe_power_w": 68.4,
+                "power_w": 68.4,
                 "poe_budget_watts": 400,
                 "ports_up": 14,
                 "ports_total": 24,
@@ -423,6 +430,15 @@ impl AlderRidgeDemoProvider {
         Self {
             states: Arc::new(RwLock::new(init)),
             default_cameras_dir: cameras_dir,
+            telemetry_sink: Arc::new(std::sync::RwLock::new(None)),
+        }
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
         }
     }
 
@@ -510,6 +526,22 @@ fn camera_resource(
         caps.push(Capability::new(CapabilityKind::Doorbell).with_events(["doorbell.ring"]));
         caps.push(Capability::new(CapabilityKind::TwoWayAudio));
     }
+    let mut metadata = BTreeMap::from([
+        ("provider".into(), json!("unifi_protect")),
+        ("demo".into(), json!(true)),
+        ("hksv_supported".into(), json!(true)),
+        ("twin_asset_id".into(), json!(asset_id)),
+    ]);
+    if external_id == "cam.doorbell" {
+        caps.push(Capability::new(CapabilityKind::MultiLens));
+        metadata.insert(
+            "lenses".into(),
+            json!([
+                { "id": "main", "label": "Main Camera", "default": true },
+                { "id": "package", "label": "Package Camera", "default": false }
+            ]),
+        );
+    }
     DiscoveredResource {
         external_id: external_id.into(),
         name: name.into(),
@@ -521,12 +553,7 @@ fn camera_resource(
         default_apple_home_mode: AppleHomeMode::BridgedBySentinel,
         capabilities: caps,
         state,
-        metadata: BTreeMap::from([
-            ("provider".into(), json!("unifi_protect")),
-            ("demo".into(), json!(true)),
-            ("hksv_supported".into(), json!(true)),
-            ("twin_asset_id".into(), json!(asset_id)),
-        ]),
+        metadata,
     }
 }
 
@@ -548,13 +575,21 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 CapabilityKind::Dimmable,
                 CapabilityKind::ColorTempControl,
                 CapabilityKind::ColorControl,
+                CapabilityKind::ClimateControl,
                 CapabilityKind::TemperatureSensing,
                 CapabilityKind::HumiditySensing,
+                CapabilityKind::BarometricPressure,
+                CapabilityKind::ClimateSchedule,
                 CapabilityKind::Streamable,
                 CapabilityKind::Recordable,
                 CapabilityKind::Doorbell,
+                CapabilityKind::MultiLens,
                 CapabilityKind::MotionSensing,
                 CapabilityKind::NetworkConnectivity,
+                CapabilityKind::NetworkGateway,
+                CapabilityKind::GuestWifi,
+                CapabilityKind::EnergyMonitoring,
+                CapabilityKind::VehicleControl,
                 CapabilityKind::BatteryMonitoring,
                 CapabilityKind::HealthReporting,
             ],
@@ -565,12 +600,35 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 "light.set_color".into(),
                 "climate.set_target_temperature".into(),
                 "climate.set_mode".into(),
-                "climate.set_comfort_profile".into(),
+                "climate.set_comfort_mode".into(),
                 "climate.resume_schedule".into(),
                 "camera.set_privacy".into(),
                 "camera.set_status_led".into(),
-                "ev.set_charge_limit".into(),
+                "vehicle.set_charge_limit".into(),
             ],
+            ui_schema: json!({
+                "category": "bridge",
+                "submit_label": "Enable Sandbox",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "cameras_dir", "label": "Demo Camera Stills Path", "type": "text" }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "alder_ridge_demo_form".into(),
+                title: "Configure Sandbox".into(),
+                description: "Self-contained Alder Ridge House simulator with zero external network egress.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "cameras_dir": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Enable Sandbox" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Partial,
             capabilities_exposed_by_sentinel: vec![
                 "Interactive simulated lighting, heat pump, EV charger, and Moen Flo shutoff".into(),
@@ -611,7 +669,7 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         let states = self.states.read().await;
         let get = |k: &str| states.get(k).cloned().unwrap_or_else(|| json!({}));
 
-        Ok(vec![
+        let out = vec![
             // Lighting
             light_resource(
                 "light.kitchen_island_pendants",
@@ -672,13 +730,16 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 health: ResourceHealth::Healthy,
                 default_apple_home_mode: AppleHomeMode::NativeDirect,
                 capabilities: vec![
-                    Capability::new(CapabilityKind::TemperatureSensing).with_commands([
+                    Capability::new(CapabilityKind::ClimateControl).with_commands([
                         "climate.set_target_temperature",
                         "climate.set_mode",
-                        "climate.set_comfort_profile",
+                        "climate.set_comfort_mode",
                         "climate.resume_schedule",
                     ]),
+                    Capability::new(CapabilityKind::TemperatureSensing),
                     Capability::new(CapabilityKind::HumiditySensing),
+                    Capability::new(CapabilityKind::ClimateSchedule)
+                        .with_commands(["climate.set_comfort_mode", "climate.resume_schedule"]),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("climate.main_heat_pump"),
@@ -733,7 +794,10 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 firmware_version: Some("2026.11.4".into()),
                 health: ResourceHealth::Healthy,
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
-                capabilities: vec![Capability::new(CapabilityKind::HealthReporting)],
+                capabilities: vec![
+                    Capability::new(CapabilityKind::EnergyMonitoring),
+                    Capability::new(CapabilityKind::HealthReporting),
+                ],
                 state: get("energy.span_main_panel"),
                 metadata: BTreeMap::from([
                     ("role".into(), json!("electrical_panel")),
@@ -769,8 +833,9 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 health: ResourceHealth::Healthy,
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: vec![
-                    Capability::new(CapabilityKind::Switchable)
-                        .with_commands(["switch.set_state", "ev.set_charge_limit"]),
+                    Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                    Capability::new(CapabilityKind::VehicleControl)
+                        .with_commands(["vehicle.set_charge_limit"]),
                     Capability::new(CapabilityKind::BatteryMonitoring),
                 ],
                 state: get("ev.wall_connector"),
@@ -830,6 +895,8 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: vec![
                     Capability::new(CapabilityKind::NetworkConnectivity),
+                    Capability::new(CapabilityKind::NetworkGateway),
+                    Capability::new(CapabilityKind::GuestWifi),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("net.udm_pro_max"),
@@ -849,6 +916,8 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: vec![
                     Capability::new(CapabilityKind::NetworkConnectivity),
+                    Capability::new(CapabilityKind::NetworkGateway),
+                    Capability::new(CapabilityKind::GuestWifi),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("net.pro_max_24_poe"),
@@ -868,6 +937,8 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: vec![
                     Capability::new(CapabilityKind::NetworkConnectivity),
+                    Capability::new(CapabilityKind::NetworkGateway),
+                    Capability::new(CapabilityKind::GuestWifi),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("net.u7_pro_main"),
@@ -887,6 +958,8 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
                 capabilities: vec![
                     Capability::new(CapabilityKind::NetworkConnectivity),
+                    Capability::new(CapabilityKind::NetworkGateway),
+                    Capability::new(CapabilityKind::GuestWifi),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("net.u7_pro_loft"),
@@ -941,6 +1014,7 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 capabilities: vec![
                     Capability::new(CapabilityKind::TemperatureSensing),
                     Capability::new(CapabilityKind::HumiditySensing),
+                    Capability::new(CapabilityKind::BarometricPressure),
                     Capability::new(CapabilityKind::HealthReporting),
                 ],
                 state: get("sensor.weather_station"),
@@ -949,7 +1023,54 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                     ("twin_asset_id".into(), json!("ast_ext_weather_station")),
                 ]),
             },
-        ])
+        ];
+
+        for item in &out {
+            let now = Utc::now();
+            let emit = |metric: &str, val: f64| {
+                self.emit_telemetry(
+                    TelemetrySample::new("alder_ridge_demo", metric, MetricValue::Number(val))
+                        .with_ts(now)
+                        .with_integration_instance_id(_instance_id.as_uuid())
+                        .with_tag("external_id", item.external_id.clone()),
+                );
+            };
+            match item.external_id.as_str() {
+                "energy.span_main_panel" => {
+                    if let Some(p) = item.state.get("power_w").and_then(Value::as_f64) {
+                        emit(metrics::POWER_W, p);
+                    }
+                }
+                "net.udm_pro_max" => {
+                    if let Some(rx) = item.state.get("rx_mbps").and_then(Value::as_f64) {
+                        emit(metrics::WAN_DOWN_MBPS, rx);
+                    }
+                    if let Some(tx) = item.state.get("tx_mbps").and_then(Value::as_f64) {
+                        emit(metrics::WAN_UP_MBPS, tx);
+                    }
+                    if let Some(lat) = item.state.get("latency_ms").and_then(Value::as_f64) {
+                        emit(metrics::LATENCY_MS, lat);
+                    }
+                    if let Some(cnt) = item.state.get("num_clients").and_then(Value::as_f64) {
+                        emit(metrics::CONNECTED_CLIENTS, cnt);
+                    }
+                }
+                "sensor.weather_station" => {
+                    if let Some(t) = item.state.get("temp_f").and_then(Value::as_f64) {
+                        emit(metrics::OUTDOOR_TEMP_F, t);
+                    }
+                    if let Some(h) = item.state.get("humidity_pct").and_then(Value::as_f64) {
+                        emit(metrics::OUTDOOR_HUMIDITY_PCT, h);
+                    }
+                    if let Some(p) = item.state.get("pressure_hpa").and_then(Value::as_f64) {
+                        emit(metrics::BAROMETER_HPA, p);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(out)
     }
 
     async fn subscribe_events(
@@ -1096,9 +1217,10 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
                 };
                 json!({ "mode": mode, "hvac_state": hvac })
             }
-            "climate.set_comfort_profile" => {
+            "climate.set_comfort_mode" | "climate.set_comfort_profile" => {
                 let profile = input
-                    .get("profile")
+                    .get("comfort_mode")
+                    .or_else(|| input.get("profile"))
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("Home");
@@ -1116,7 +1238,7 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
             "climate.resume_schedule" => {
                 json!({ "ecobee_mode": "Home", "hold_active": false, "target_temp_f": 70.0 })
             }
-            "ev.set_charge_limit" => {
+            "ev.set_charge_limit" | "vehicle.set_charge_limit" => {
                 let pct = input
                     .get("charge_limit_pct")
                     .or_else(|| input.get("percent"))
@@ -1160,11 +1282,57 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         })
     }
 
+    fn as_media_provider(&self) -> Option<&dyn CameraMediaProvider> {
+        Some(self)
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
+    }
+
+    fn extract_lan_clients(&self, resources: &[DiscoveredResource]) -> Vec<NormalizedLanClient> {
+        let mut out = Vec::new();
+        for res in resources {
+            let Some(clients) = res.state.get("clients").and_then(Value::as_array) else {
+                continue;
+            };
+            for c in clients {
+                let Some(mac) = c.get("mac").and_then(Value::as_str) else {
+                    continue;
+                };
+                out.push(NormalizedLanClient {
+                    mac: mac.to_string(),
+                    ip: c.get("ip").and_then(Value::as_str).map(str::to_string),
+                    hostname: c.get("name").and_then(Value::as_str).map(str::to_string),
+                    vendor: None,
+                    ssid: None,
+                    vlan_id: None,
+                    vlan_name: c.get("vlan").and_then(Value::as_str).map(str::to_string),
+                    rssi_dbm: c
+                        .get("rssi_dbm")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                    wired: c.get("wired").and_then(Value::as_bool).unwrap_or(false),
+                    ap_or_switch_id: c.get("ap").and_then(Value::as_str).map(str::to_string),
+                    last_seen: Utc::now(),
+                    source_provider: "alder_ridge_demo".into(),
+                });
+            }
+        }
+        out
+    }
+}
+
+#[async_trait]
+impl CameraMediaProvider for AlderRidgeDemoProvider {
     async fn fetch_snapshot(
         &self,
         _instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
+        _lens_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
         if let Some(path) = self.resolve_camera_still_path(config, external_resource_id)
             && let Ok(bytes) = tokio::fs::read(&path).await
@@ -1175,14 +1343,30 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         Ok(FALLBACK_JPEG.to_vec())
     }
 
-    async fn fetch_package_snapshot(
+    async fn provision_stream(
         &self,
-        instance_id: IntegrationInstanceId,
-        config: &Value,
+        _instance_id: IntegrationInstanceId,
+        _config: &Value,
         external_resource_id: &str,
-    ) -> IntegrationResult<Vec<u8>> {
-        self.fetch_snapshot(instance_id, config, external_resource_id)
-            .await
+        lens_id: &str,
+        _quality: &str,
+    ) -> IntegrationResult<StreamEndpoint> {
+        let lens = if lens_id.trim().is_empty() {
+            "main".to_string()
+        } else {
+            lens_id.trim().to_string()
+        };
+        Ok(StreamEndpoint {
+            source: StreamSource::Rtsp {
+                url: format!("rtsp://127.0.0.1:7447/demo/{external_resource_id}/{lens}"),
+            },
+            lens_id: lens,
+            codec_video: "H264".into(),
+            codec_audio: Some("AAC".into()),
+            width: 1920,
+            height: 1080,
+            fps: 24,
+        })
     }
 
     async fn fetch_snapshot_at(
@@ -1190,9 +1374,10 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
-        _ts_ms: i64,
+        lens_id: &str,
+        _ts: DateTime<Utc>,
     ) -> IntegrationResult<Vec<u8>> {
-        self.fetch_snapshot(instance_id, config, external_resource_id)
+        self.fetch_snapshot(instance_id, config, external_resource_id, lens_id)
             .await
     }
 
@@ -1200,18 +1385,19 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         &self,
         instance_id: IntegrationInstanceId,
         config: &Value,
-        event_id: &str,
+        _external_id: &str,
+        thumbnail_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
-        let cam = if event_id.contains("driveway") {
+        let cam = if thumbnail_id.contains("driveway") {
             "cam.driveway"
-        } else if event_id.contains("deck") {
+        } else if thumbnail_id.contains("deck") {
             "cam.deck"
-        } else if event_id.contains("yard") {
+        } else if thumbnail_id.contains("yard") {
             "cam.yard"
         } else {
             "cam.doorbell"
         };
-        self.fetch_snapshot(instance_id, config, cam).await
+        self.fetch_snapshot(instance_id, config, cam, "main").await
     }
 
     async fn list_camera_timeline(
@@ -1219,22 +1405,25 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         _instance_id: IntegrationInstanceId,
         _config: &Value,
         external_resource_id: &str,
-        start_ms: i64,
-        end_ms: i64,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
     ) -> IntegrationResult<Vec<CameraTimelineEvent>> {
+        let start_ms = start.timestamp_millis();
+        let end_ms = end.timestamp_millis();
         let now_ms = Utc::now().timestamp_millis();
-        let make = |suffix: &str, mins_ago: i64, obj: &str, u: f32, v_bot: f32| {
+        let make = |suffix: &str, mins_ago: i64, raw_obj: &str, u: f32, v_bot: f32| {
             let s = now_ms - mins_ago * 60_000;
+            let obj = DetectionKind::from_tag(raw_obj).as_str().to_string();
             CameraTimelineEvent {
                 id: format!("demo_{external_resource_id}_{suffix}"),
                 event_type: "smartDetectZone".into(),
                 start_ms: s,
                 end_ms: Some(s + 14_000),
                 score: Some(92),
-                smart_detect_types: vec![obj.into()],
+                smart_detect_types: vec![obj.clone()],
                 has_thumbnail: true,
                 detected_boxes: vec![DetectedObjectBox {
-                    object_type: obj.into(),
+                    object_type: obj,
                     u,
                     v_bottom: v_bot,
                     w: 0.14,
@@ -1258,5 +1447,114 @@ impl IntegrationProvider for AlderRidgeDemoProvider {
         };
         events.retain(|e| e.start_ms >= start_ms && e.start_ms <= end_ms);
         Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn demo_climate_and_ev_capabilities_match_canonical_commands() {
+        let provider = AlderRidgeDemoProvider::default();
+        let desc = provider.descriptor();
+        assert!(
+            desc.supported_capabilities
+                .contains(&CapabilityKind::ClimateControl)
+        );
+        assert!(
+            desc.supported_capabilities
+                .contains(&CapabilityKind::VehicleControl)
+        );
+        assert!(
+            desc.available_commands
+                .iter()
+                .any(|c| c == "climate.set_comfort_mode")
+        );
+        assert!(
+            desc.available_commands
+                .iter()
+                .any(|c| c == "vehicle.set_charge_limit")
+        );
+
+        let inst = IntegrationInstanceId::new();
+        let Ok(resources) = provider.discover_and_sync(inst, &json!({})).await else {
+            panic!("demo discover_and_sync failed");
+        };
+
+        let Some(climate) = resources
+            .iter()
+            .find(|r| r.external_id == "climate.main_heat_pump")
+        else {
+            panic!("missing climate.main_heat_pump");
+        };
+        let Some(climate_cap) = climate
+            .capabilities
+            .iter()
+            .find(|c| c.kind == CapabilityKind::ClimateControl)
+        else {
+            panic!("climate.main_heat_pump must advertise CapabilityKind::ClimateControl");
+        };
+        assert!(
+            climate_cap
+                .supported_commands
+                .iter()
+                .any(|c| c == "climate.set_comfort_mode")
+        );
+        assert!(
+            !climate
+                .capabilities
+                .iter()
+                .flat_map(|c| c.supported_commands.iter())
+                .any(|c| c == "climate.set_comfort_profile")
+        );
+
+        let Some(ev) = resources
+            .iter()
+            .find(|r| r.external_id == "ev.wall_connector")
+        else {
+            panic!("missing ev.wall_connector");
+        };
+        let Some(ev_cap) = ev
+            .capabilities
+            .iter()
+            .find(|c| c.kind == CapabilityKind::VehicleControl)
+        else {
+            panic!("ev.wall_connector must advertise CapabilityKind::VehicleControl");
+        };
+        assert!(
+            ev_cap
+                .supported_commands
+                .iter()
+                .any(|c| c == "vehicle.set_charge_limit")
+        );
+
+        let Ok(cmd_res) = provider
+            .execute_command(
+                inst,
+                &json!({}),
+                "climate.main_heat_pump",
+                "climate.set_comfort_mode",
+                &json!({ "comfort_mode": "sleep" }),
+            )
+            .await
+        else {
+            panic!("climate.set_comfort_mode should succeed");
+        };
+        assert!(cmd_res.confirmed);
+
+        let Ok(ev_res) = provider
+            .execute_command(
+                inst,
+                &json!({}),
+                "ev.wall_connector",
+                "vehicle.set_charge_limit",
+                &json!({ "charge_limit_pct": 80 }),
+            )
+            .await
+        else {
+            panic!("vehicle.set_charge_limit should succeed");
+        };
+        assert!(ev_res.confirmed);
     }
 }

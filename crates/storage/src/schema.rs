@@ -957,10 +957,31 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    telemetry_points (id) {
+        id -> Text,
+        ts -> Text,
+        resource_id -> Nullable<Text>,
+        asset_id -> Nullable<Text>,
+        integration_instance_id -> Nullable<Text>,
+        provider_key -> Text,
+        metric -> Text,
+        value_num -> Nullable<Double>,
+        value_text -> Nullable<Text>,
+        value_bool -> Nullable<Integer>,
+        unit -> Nullable<Text>,
+        tags_json -> Text,
+        resolution -> Text,
+    }
+}
+
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
 diesel::joinable!(device_enrollments -> admin_users (target_user_id));
 diesel::joinable!(access_requests -> admin_users (user_id));
 diesel::joinable!(ai_chat_messages -> ai_chat_sessions (session_id));
+diesel::joinable!(telemetry_points -> resources (resource_id));
+diesel::joinable!(telemetry_points -> house_assets (asset_id));
+diesel::joinable!(telemetry_points -> integrations (integration_instance_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
@@ -1020,4 +1041,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_memories,
     ai_model_profiles,
     ai_memory_modules,
+    telemetry_points,
 );

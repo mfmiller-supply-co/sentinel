@@ -1,6 +1,6 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Palette, SunDim } from "lucide-react";
-import type { Resource } from "../api/client";
+import type { IntegrationDescriptor, Resource } from "../api/client";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { getScrollOffsetSum, wasRecentlyScrolling } from "../lib/touchScrollGuard";
 import { hapticTap } from "../pwa/nativeCapabilities";
@@ -25,6 +25,42 @@ export function asBool(v: unknown): boolean | null {
 
 export function hasCap(r: Resource, cap: string): boolean {
     return r.capabilities.some((c) => (c.kind as string) === cap);
+}
+
+export function supportsCommand(
+    r: Resource,
+    cmd: string,
+    instanceDescriptor?: IntegrationDescriptor | null,
+): boolean {
+    if (
+        r.capabilities.some((c) => Array.isArray(c.supported_commands) && c.supported_commands.includes(cmd))
+    ) {
+        return true;
+    }
+    return Boolean(instanceDescriptor?.available_commands?.includes(cmd));
+}
+
+export function resolveLightRoomName(r: Resource, allResources?: Resource[]): string {
+    const meta = (r.metadata ?? {}) as Record<string, unknown>;
+    if (meta.sentinel_room_cleared === true) return "";
+    const st = asState(r);
+    if (typeof st.room_name === "string" && st.room_name.trim()) return st.room_name.trim();
+    if (typeof meta.room_name === "string" && meta.room_name.trim()) return meta.room_name.trim();
+    if (typeof meta.hue_room === "string" && meta.hue_room.trim()) return meta.hue_room.trim();
+    if (typeof meta.group_label === "string" && meta.group_label.trim()) return meta.group_label.trim();
+    if (allResources) {
+        const grp = allResources.find((g) => {
+            if ((g.kind as string) !== "light_group") return false;
+            if (g.integration_instance_id !== r.integration_instance_id) return false;
+            const gm = (g.metadata ?? {}) as Record<string, unknown>;
+            const extIds = Array.isArray(gm.member_light_external_ids)
+                ? (gm.member_light_external_ids as string[])
+                : [];
+            return extIds.includes(r.external_id);
+        });
+        if (grp?.name) return grp.name;
+    }
+    return "";
 }
 
 export function isLightReachable(r: Resource): boolean {
@@ -267,9 +303,11 @@ export function getLightGroupMembers(group: Resource, allLights: Resource[]): Re
     return allLights.filter((l) => {
         if (l.integration_instance_id !== group.integration_instance_id) return false;
         const lm = (l.metadata ?? {}) as Record<string, unknown>;
+        const ls = asState(l);
         const roomLabel =
-            (typeof lm.hue_room === "string" && lm.hue_room) ||
+            (typeof ls.room_name === "string" && ls.room_name) ||
             (typeof lm.room_name === "string" && lm.room_name) ||
+            (typeof lm.hue_room === "string" && lm.hue_room) ||
             (typeof lm.group_label === "string" && lm.group_label) ||
             "";
         return roomLabel.trim().toLowerCase() === targetName;
@@ -781,7 +819,7 @@ export function ColorWheelPad({
     );
 }
 
-/** Interactive full 360° Hue Spectrum drag bar for color-capable Hue bulbs. */
+/** Interactive full 360° Hue Spectrum drag bar for color-capable lights. */
 export function SpectrumColorBar({
     label,
     onCommitHue,

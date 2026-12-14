@@ -84,6 +84,12 @@ pub enum CapabilityKind {
     StorageMonitoring,
     Floodlight,
     Chime,
+    MultiLens,
+    SoundMachine,
+    NetworkGateway,
+    GuestWifi,
+    ClimateSchedule,
+    BarometricPressure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]

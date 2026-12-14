@@ -326,6 +326,7 @@ impl Store {
         let audit_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(audit_days.max(1)));
         let noisy_telemetry_cutoff = fmt_dt(Utc::now() - chrono::Duration::hours(1));
         let obs_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(90));
+        let now = Utc::now();
         self.db
             .run(move |conn| {
                 let deleted_noisy = diesel::delete(
@@ -347,6 +348,9 @@ impl Store {
                         .filter(crate::schema::house_observations::observed_at.lt(&obs_cutoff)),
                 )
                 .execute(conn);
+                // Roll `raw` (>7d) -> `5m`, `5m` (>90d) -> `1h`, and prune `1h` (>365d)
+                // so long-term telemetry persists compactly in `telemetry_points`.
+                let _ = super::telemetry::downsample_and_prune_telemetry_sync(conn, 7, 90, now);
                 let _ =
                     diesel::connection::SimpleConnection::batch_execute(conn, "PRAGMA optimize;");
                 Ok((deleted_noisy + deleted_old_events, deleted_audits))

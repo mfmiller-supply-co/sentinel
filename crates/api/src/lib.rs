@@ -17,6 +17,7 @@ mod policy_routes;
 mod static_assets;
 mod stats_routes;
 mod system_routes;
+mod telemetry_routes;
 mod twin_routes;
 mod weather_routes;
 mod ws;
@@ -32,6 +33,7 @@ pub(crate) use auth_helpers::{
 pub(crate) use static_assets::{serve_embedded_dashboard, serve_guest_only_assets};
 pub(crate) use {
     auth_routes::*, core_routes::*, lifx_hue_routes::*, media_routes::*, system_routes::*,
+    telemetry_routes::*,
 };
 
 use std::sync::Arc;
@@ -64,14 +66,15 @@ use sentinel_core::{
     AccessTokenSummary, ActorContext, AppleHomeMode, AutomationAction, AutomationCondition,
     AutomationDefinition, AutomationRun, AutomationRunStatus, AutomationStatsSummary,
     AutomationTrigger, Capability, CapabilityKind, CommandDescriptor, CommandExecution,
-    CommandRequest, CommandStatus, CompareOp, DiscoveredNetworkDevice, DomainEvent, DryRunIssue,
-    DryRunResult, EventSeverity, ExecutionLocality, ExecutionPolicy, FailurePolicy,
+    CommandRequest, CommandStatus, CompareOp, DetectionKind, DiscoveredNetworkDevice, DomainEvent,
+    DryRunIssue, DryRunResult, EventSeverity, ExecutionLocality, ExecutionPolicy, FailurePolicy,
     IntegrationDescriptor, IntegrationHealthStatus, IntegrationInstance, LatencyDistribution,
-    LiveResourceState, NativeAppleHomeSupport, NetworkRequirement, PermissionScope, Relationship,
-    RelationshipKind, Resource, ResourceFreshnessSummary, ResourceHealth, ResourceKind,
-    RuntimeErrorEntry, RuntimeIntrospection, Space, SpaceKind, StateFreshness, SubscriptionFilter,
-    SupervisedTaskInfo, TaskLifecycleState, TransportKind, TrustState, WsClientMessage,
-    WsServerMessage,
+    LiveResourceState, MetricValue, NativeAppleHomeSupport, NetworkRequirement,
+    NormalizedLanClient, PermissionScope, Relationship, RelationshipKind, Resource,
+    ResourceFreshnessSummary, ResourceHealth, ResourceKind, RuntimeErrorEntry,
+    RuntimeIntrospection, SetupFlowDescriptor, Space, SpaceKind, StateFreshness, StreamEndpoint,
+    StreamSource, SubscriptionFilter, SupervisedTaskInfo, TaskLifecycleState, TelemetrySample,
+    TransportKind, TrustState, WsClientMessage, WsServerMessage,
 };
 use sentinel_homekit::HomeKitStatus;
 
@@ -135,6 +138,7 @@ use sentinel_homekit::HomeKitStatus;
         update_role,
         delete_role,
         get_system_diagnostics,
+        get_system_architecture,
         get_security_posture,
         update_resource_trust_state,
         update_resource_assignment,
@@ -145,6 +149,9 @@ use sentinel_homekit::HomeKitStatus;
         get_runtime_introspection,
         list_live_state,
         restart_integration_runtime,
+        post_telemetry_ingest,
+        get_telemetry_series,
+        get_network_clients,
         post_system_backup,
         list_preferences,
         put_preference,
@@ -196,6 +203,7 @@ use sentinel_homekit::HomeKitStatus;
         Relationship,
         RelationshipKind,
         IntegrationDescriptor,
+        SetupFlowDescriptor,
         IntegrationInstance,
         DiscoveredNetworkDevice,
         PairHapIntegrationRequest,
@@ -208,6 +216,7 @@ use sentinel_homekit::HomeKitStatus;
         CommandExecution,
         CommandStatus,
         DomainEvent,
+        DetectionKind,
         EventSeverity,
         AutomationDefinition,
         AutomationTrigger,
@@ -234,6 +243,24 @@ use sentinel_homekit::HomeKitStatus;
         SubscriptionFilter,
         WsClientMessage,
         WsServerMessage,
+        TelemetrySample,
+        MetricValue,
+        StreamSource,
+        StreamEndpoint,
+        NormalizedLanClient,
+        TelemetryIngestRequest,
+        TelemetryIngestItem,
+        TelemetryIngestValue,
+        TelemetryIngestResponse,
+        TelemetrySeriesResponse,
+        TelemetrySeriesPoint,
+        NetworkClientsResponse,
+        ArchitectureTopologyDto,
+        ArchitectureProviderNodeDto,
+        ArchitectureBusLaneDto,
+        ArchitectureMetricSummaryDto,
+        ArchitectureConsumerNodeDto,
+        ArchitectureEdgeDto,
     ))
 )]
 pub struct ApiDoc;
@@ -340,10 +367,6 @@ pub fn build_router_with_guest_info(
             post(configure_lifx_bulb_api),
         )
         .route(
-            "/integrations/lifx/provision-wifi",
-            post(provision_lifx_wifi_api),
-        )
-        .route(
             "/integrations/lifx/migrate-wifi",
             post(provision_lifx_wifi_api),
         )
@@ -415,6 +438,10 @@ pub fn build_router_with_guest_info(
         .route("/roles", get(list_roles).post(create_role))
         .route("/roles/{id}", put(update_role).delete(delete_role))
         .route("/system/diagnostics", get(get_system_diagnostics))
+        .route("/system/architecture", get(get_system_architecture))
+        .route("/telemetry/ingest", post(post_telemetry_ingest))
+        .route("/telemetry/series", get(get_telemetry_series))
+        .route("/network/clients", get(get_network_clients))
         .route(
             "/system/host-resources",
             get(host_resources::get_host_resources),
@@ -492,34 +519,52 @@ pub fn build_router_with_guest_info(
                         let actor_c = sys_actor.clone();
                         let hub_c = warm_hub.clone();
                         tokio::spawn(async move {
-                            if let Ok(rtsp_url) =
-                                app_c.resolve_resource_stream_url(&actor_c, r.id).await
+                            if let Ok(ep) = app_c
+                                .provision_resource_stream(
+                                    &actor_c,
+                                    r.id,
+                                    Some("main"),
+                                    Some("high"),
+                                )
+                                .await
                             {
+                                let rtsp_url = ep
+                                    .source
+                                    .rtsp_url()
+                                    .unwrap_or_else(|| ep.source.url())
+                                    .to_string();
                                 hub_c.warm_persistent(r.id, rtsp_url).await;
                             }
                         });
                     }
-                    let has_pkg = r
-                        .state
-                        .get("has_package_camera")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || r.metadata
+                    let has_pkg = r.has_capability(CapabilityKind::MultiLens)
+                        || r.state
                             .get("has_package_camera")
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
-                        || r.model
-                            .as_deref()
-                            .is_some_and(|m| m.to_ascii_lowercase().contains("doorbell pro"));
+                        || r.metadata
+                            .get("has_package_camera")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                     if has_pkg && !warm_hub.has_live_channel(r.id, true).await {
                         let app_c = warm_app.clone();
                         let actor_c = sys_actor.clone();
                         let hub_c = warm_hub.clone();
                         tokio::spawn(async move {
-                            if let Ok(rtsp_url) = app_c
-                                .resolve_resource_stream_url_lens(&actor_c, r.id, true)
+                            if let Ok(ep) = app_c
+                                .provision_resource_stream(
+                                    &actor_c,
+                                    r.id,
+                                    Some("package"),
+                                    Some("high"),
+                                )
                                 .await
                             {
+                                let rtsp_url = ep
+                                    .source
+                                    .rtsp_url()
+                                    .unwrap_or_else(|| ep.source.url())
+                                    .to_string();
                                 hub_c.warm_persistent_lens(r.id, true, rtsp_url).await;
                             }
                         });
@@ -534,11 +579,11 @@ pub fn build_router_with_guest_info(
                             tokio::time::sleep(Duration::from_millis((idx as u64) * 120)).await;
                         }
                         let _ = snap_app
-                            .fetch_resource_snapshot_lens(&snap_actor, cam_id, false)
+                            .fetch_resource_snapshot(&snap_actor, cam_id, Some("main"))
                             .await;
                         if has_pkg {
                             let _ = snap_app
-                                .fetch_resource_snapshot_lens(&snap_actor, cam_id, true)
+                                .fetch_resource_snapshot(&snap_actor, cam_id, Some("package"))
                                 .await;
                         }
                     });

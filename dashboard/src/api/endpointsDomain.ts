@@ -74,7 +74,11 @@ import type {
     SentinelConfigBundle,
     ShortcutActionResult,
     ShortcutAskResult,
+    TelemetryIngestRequest,
+    TelemetryIngestResponse,
+    TelemetrySeriesQueryParams,
     TelemetrySeriesReport,
+    TelemetrySeriesResponse,
     UnifiedScene,
     UnifiedSceneActivationReport,
     UpdateAiConfigRequest,
@@ -681,6 +685,28 @@ export const endpointsDomain = {
         apiFetch<ClimateRuntimeReport>(`/api/v1/stats/climate-runtime?hours=${encodeURIComponent(hours)}`),
     getTelemetrySeries: (hours = 24) =>
         apiFetch<TelemetrySeriesReport>(`/api/v1/stats/telemetry-series?hours=${encodeURIComponent(hours)}`),
+    queryTelemetrySeries: (params: TelemetrySeriesQueryParams) => {
+        const sp = new URLSearchParams();
+        if (params.metric) sp.set("metric", params.metric);
+        if (params.metrics) {
+            sp.set("metrics", Array.isArray(params.metrics) ? params.metrics.join(",") : params.metrics);
+        }
+        if (params.resource_id) sp.set("resource_id", params.resource_id);
+        if (params.asset_id) sp.set("asset_id", params.asset_id);
+        if (params.provider_key) sp.set("provider_key", params.provider_key);
+        if (params.from) sp.set("from", params.from);
+        if (params.to) sp.set("to", params.to);
+        if (params.resolution) sp.set("resolution", params.resolution);
+        if (params.bucket_minutes !== undefined) sp.set("bucket_minutes", String(params.bucket_minutes));
+        if (params.limit !== undefined) sp.set("limit", String(params.limit));
+        const qs = sp.toString();
+        return apiFetch<TelemetrySeriesResponse>(`/api/v1/telemetry/series${qs ? `?${qs}` : ""}`);
+    },
+    ingestTelemetry: (payload: TelemetryIngestRequest) =>
+        apiFetch<TelemetryIngestResponse>("/api/v1/telemetry/ingest", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
     getWeatherRadarMeta: (lat?: number, lon?: number) => {
         const sp = new URLSearchParams();
         if (typeof lat === "number" && Number.isFinite(lat)) sp.set("lat", lat.toFixed(4));

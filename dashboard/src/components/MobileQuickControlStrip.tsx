@@ -28,7 +28,12 @@ import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { pickPrimaryThermostat, updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { applyOptimisticLightCommand, getLightBadgeContrastInk, resolveLightRgb } from "./LightControls";
+import {
+    applyOptimisticLightCommand,
+    getLightBadgeContrastInk,
+    hasCap,
+    resolveLightRgb,
+} from "./LightControls";
 import { LightControlDrawer } from "./LightControlDrawer";
 import { HapticTapButton, IosSwitch } from "./ui";
 
@@ -56,23 +61,15 @@ function stateOf(r: Resource | null | undefined): Record<string, unknown> {
     return r.state as Record<string, unknown>;
 }
 
-function isHatchDevice(r: Resource): boolean {
-    const provider = String(r.metadata?.provider ?? "").toLowerCase();
-    const manufacturer = (r.manufacturer ?? "").toLowerCase();
-    const name = r.name.toLowerCase();
+function isSoundMachineDevice(r: Resource): boolean {
     const st = stateOf(r);
-    return (
-        provider.includes("hatch") ||
-        manufacturer.includes("hatch") ||
-        name.includes("hatch") ||
-        asStr(st.appliance_type) === "sound_machine"
-    );
+    return hasCap(r, "sound_machine") || asStr(st.appliance_type) === "sound_machine";
 }
 
 /**
  * Thumb-First Mobile Control Center Strip (Home page, mobile only):
  * Live status pills at the top of Home that pop compact half-sheets right under your thumb
- * for 3-second actions (kill lights, nudge thermostat ±1°, control Hatch, peek cameras, run scenes).
+ * for 3-second actions (kill lights, nudge thermostat ±1°, control sound machine, peek cameras, run scenes).
  */
 export type WholeHomeSceneMode = "morning" | "cozy" | "goodnight" | "away";
 
@@ -179,7 +176,7 @@ export function MobileQuickControlStrip({
         () => resources.filter((r) => r.kind === "camera" || r.kind === "doorbell"),
         [resources],
     );
-    const hatches = useMemo(() => resources.filter(isHatchDevice), [resources]);
+    const hatches = useMemo(() => resources.filter(isSoundMachineDevice), [resources]);
     const totalClients = useMemo(
         () =>
             resources
@@ -382,7 +379,7 @@ export function MobileQuickControlStrip({
                                 </span>
                                 <span className="min-w-0 flex-1">
                                     <span className="block truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                                        Hatch
+                                        Sound Machine
                                     </span>
                                     <span className="block truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
                                         {hatchPlaying
@@ -525,7 +522,7 @@ export function MobileQuickControlStrip({
                                         : sheet === "climate"
                                           ? "Quick Climate"
                                           : sheet === "hatch"
-                                            ? (primaryHatch?.name ?? "Hatch Sleep Machine")
+                                            ? (primaryHatch?.name ?? "Sound Machine")
                                             : sheet === "cameras"
                                               ? "Camera Peek"
                                               : "Quick Scenes"}
@@ -934,7 +931,7 @@ export function MobileQuickControlStrip({
                                         }}
                                         className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[var(--bg-subtle)] text-[13px] font-semibold text-[var(--accent)]"
                                     >
-                                        Full Hatch Controls &amp; Schedules{" "}
+                                        Full Sound Machine Controls &amp; Schedules{" "}
                                         <ArrowRight className="h-3.5 w-3.5" />
                                     </button>
                                 </div>

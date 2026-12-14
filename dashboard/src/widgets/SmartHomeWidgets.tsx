@@ -39,7 +39,7 @@ function formatDuration(secs: number): string {
     return `${secs}s`;
 }
 
-// ── 1. Tactile Climate & Ecobee Thermostat Widget ─────────────────────────────
+// ── 1. Tactile Climate & Thermostat Widget ───────────────────────────────────
 
 export function ClimateControlWidget() {
     const qc = useQueryClient();
@@ -69,13 +69,13 @@ export function ClimateControlWidget() {
                             No Thermostat Paired Yet
                         </div>
                         <div className="text-xs text-[var(--text-muted)]">
-                            Pair your Ecobee Smart Thermostat Premium locally via HomeKit code.
+                            Pair your smart thermostat locally via HomeKit or cloud credentials.
                         </div>
                     </div>
                 </div>
                 <Link to="/integrations">
                     <Button size="sm" variant="primary">
-                        Pair Ecobee Thermostat →
+                        Pair Thermostat →
                     </Button>
                 </Link>
             </div>
@@ -87,7 +87,7 @@ export function ClimateControlWidget() {
             <div className="space-y-2">
                 {thermostats.map((t) => {
                     const st = asState(t);
-                    const curF = asNum(st.current_temp_f);
+                    const curF = asNum(st.temp_f) ?? asNum(st.current_temp_f);
                     const serverTarget = Math.round(asNum(st.target_temp_f) ?? curF ?? 70);
                     const opt = optTargets[t.id];
                     const targetF = opt && opt.base === serverTarget ? opt.val : serverTarget;
@@ -531,7 +531,7 @@ export function LightsControlWidget() {
     );
 }
 
-// ── 3. Appliances (Bosch Home Connect & LG ThinQ) Widget ─────────────────────
+// ── 3. Smart Appliances Widget ──────────────────────────────────────────────
 
 export function AppliancesStatusWidget() {
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
@@ -545,11 +545,11 @@ export function AppliancesStatusWidget() {
                         No Smart Appliances Connected
                     </div>
                     <div className="mt-0.5 text-xs text-[var(--text-muted)]">
-                        Connect Bosch Home Connect or LG ThinQ to track dishwasher, wash &amp; dry cycles.
+                        Connect smart appliances or sleep machines to track cycles and status.
                     </div>
                 </div>
                 <Link to="/appliances">
-                    <Button size="sm">Connect Bosch / LG →</Button>
+                    <Button size="sm">Connect Appliances →</Button>
                 </Link>
             </div>
         );
@@ -742,7 +742,7 @@ export function SmartOutletsWidget() {
     );
 }
 
-// ── 5. UniFi Network Telemetry Widget ────────────────────────────────────────
+// ── 5. Network & PoE Telemetry Widget ───────────────────────────────────────
 
 export function NetworkStatusWidget() {
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
@@ -753,21 +753,26 @@ export function NetworkStatusWidget() {
             <div className="flex flex-col items-start justify-between gap-3 rounded-[var(--radius-sm)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-4">
                 <div>
                     <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                        UniFi Network Not Connected
+                        Network Gateway Not Connected
                     </div>
                     <div className="mt-0.5 text-xs text-[var(--text-muted)]">
-                        Connect your UniFi OS console for live WAN, PoE watts & Wi-Fi clients.
+                        Connect your local network gateway for live WAN, PoE watts &amp; Wi-Fi clients.
                     </div>
                 </div>
                 <Link to="/integrations">
-                    <Button size="sm">Connect UniFi Network →</Button>
+                    <Button size="sm">Connect Network Gateway →</Button>
                 </Link>
             </div>
         );
     }
 
     const totalClients = devices.reduce((acc, d) => acc + (asNum(asState(d).connected_clients) ?? 0), 0);
-    const totalPoe = devices.reduce((acc, d) => acc + (asNum(asState(d).poe_watts) ?? 0), 0);
+    const totalPoe = devices.reduce(
+        (acc, d) =>
+            acc +
+            (asNum(asState(d).power_w) ?? asNum(asState(d).poe_power_w) ?? asNum(asState(d).poe_watts) ?? 0),
+        0,
+    );
 
     return (
         <div className="space-y-3">
@@ -801,7 +806,7 @@ export function NetworkStatusWidget() {
                 <div className="space-y-1.5">
                     {devices.slice(0, 6).map((d) => {
                         const st = asState(d);
-                        const poe = asNum(st.poe_watts);
+                        const poe = asNum(st.power_w) ?? asNum(st.poe_power_w) ?? asNum(st.poe_watts);
                         const clients = asNum(st.connected_clients);
                         const wanLat = asNum(st.wan_latency_ms);
                         return (

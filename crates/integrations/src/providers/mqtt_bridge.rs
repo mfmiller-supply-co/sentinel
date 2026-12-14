@@ -4,7 +4,8 @@
 //! water leak sensors, contact sensors, switches, lights, and smart locks over a single
 //! local TCP broker connection with zero external C dependencies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -12,14 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    IntegrationInstanceId, MetricValue, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
+    ResourceKind, SetupFlowDescriptor, TelemetrySample, metrics,
 };
 
 use crate::contract::{
@@ -94,18 +95,78 @@ fn default_true() -> bool {
     true
 }
 
-pub struct MqttBridgeProvider;
+/// Cached topic mapping for both statically configured and dynamically discovered MQTT devices
+/// (Home Assistant Discovery & Zigbee2MQTT).
+#[derive(Debug, Clone)]
+pub struct DiscoveredMqttTopicEntry {
+    pub external_id: String,
+    pub name: String,
+    pub kind: String,
+    pub state_topic: String,
+    pub command_topic: Option<String>,
+    pub payload_on: String,
+    pub payload_off: String,
+    pub value_key: Option<String>,
+    pub value_template: Option<String>,
+    pub availability_topic: Option<String>,
+}
 
-impl Default for MqttBridgeProvider {
-    fn default() -> Self {
-        Self
-    }
+#[derive(Clone, Default)]
+pub struct MqttBridgeProvider {
+    discovered_topics: Arc<RwLock<HashMap<String, DiscoveredMqttTopicEntry>>>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
 }
 
 impl MqttBridgeProvider {
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
+        }
+    }
+
+    async fn upsert_topic_entry(&self, entry: DiscoveredMqttTopicEntry) {
+        if entry.state_topic.trim().is_empty() {
+            return;
+        }
+        let mut guard = self.discovered_topics.write().await;
+        guard.insert(entry.state_topic.clone(), entry);
+    }
+
+    async fn find_entry_for_command(
+        &self,
+        cfg: &MqttBridgeConfig,
+        external_resource_id: &str,
+    ) -> Option<DiscoveredMqttTopicEntry> {
+        let bare_id = external_resource_id.trim_start_matches("mqtt:");
+        if let Some(dev) = cfg.devices.iter().find(|d| d.id.trim() == bare_id) {
+            return Some(DiscoveredMqttTopicEntry {
+                external_id: format!("mqtt:{}", dev.id.trim()),
+                name: dev.name.clone(),
+                kind: dev.kind.clone(),
+                state_topic: dev.state_topic.trim().to_string(),
+                command_topic: dev.command_topic.clone(),
+                payload_on: dev.payload_on.clone(),
+                payload_off: dev.payload_off.clone(),
+                value_key: dev.value_key.clone(),
+                value_template: None,
+                availability_topic: None,
+            });
+        }
+        let guard = self.discovered_topics.read().await;
+        guard
+            .values()
+            .find(|entry| {
+                entry.external_id == external_resource_id
+                    || entry.external_id.trim_start_matches("mqtt:") == bare_id
+            })
+            .cloned()
     }
 
     fn parse_config(config: &Value) -> IntegrationResult<MqttBridgeConfig> {
@@ -149,7 +210,7 @@ fn push_mqtt_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&bytes[..len as usize]);
 }
 
-pub(crate) fn encode_connect(
+pub fn encode_connect(
     client_id: &str,
     username: Option<&str>,
     password: Option<&str>,
@@ -185,7 +246,7 @@ pub(crate) fn encode_connect(
     pkt
 }
 
-pub(crate) fn encode_subscribe(packet_id: u16, topics: &[String]) -> Vec<u8> {
+pub fn encode_subscribe(packet_id: u16, topics: &[String]) -> Vec<u8> {
     let mut body = Vec::with_capacity(64);
     body.extend_from_slice(&packet_id.to_be_bytes());
     for topic in topics {
@@ -199,7 +260,7 @@ pub(crate) fn encode_subscribe(packet_id: u16, topics: &[String]) -> Vec<u8> {
     pkt
 }
 
-pub(crate) fn encode_publish(topic: &str, payload: &[u8], retain: bool) -> Vec<u8> {
+pub fn encode_publish(topic: &str, payload: &[u8], retain: bool) -> Vec<u8> {
     let mut body = Vec::with_capacity(topic.len() + payload.len() + 4);
     push_mqtt_str(&mut body, topic);
     body.extend_from_slice(payload);
@@ -210,7 +271,7 @@ pub(crate) fn encode_publish(topic: &str, payload: &[u8], retain: bool) -> Vec<u
     pkt
 }
 
-pub(crate) fn decode_publish_body(flags: u8, body: &[u8]) -> Option<(String, Vec<u8>)> {
+pub fn decode_publish_body(flags: u8, body: &[u8]) -> Option<(String, Vec<u8>)> {
     if body.len() < 2 {
         return None;
     }
@@ -332,15 +393,26 @@ fn map_kind_and_caps(kind_str: &str, has_cmd: bool) -> (ResourceKind, Vec<Capabi
                 Capability::new(CapabilityKind::BatteryMonitoring),
             ],
         ),
+        "energy_sensor" => (
+            ResourceKind::Sensor,
+            vec![
+                Capability::new(CapabilityKind::EnergyMonitoring),
+                Capability::new(CapabilityKind::HealthReporting),
+            ],
+        ),
         "sensor" => (
             ResourceKind::Sensor,
             vec![
                 Capability::new(CapabilityKind::TemperatureSensing),
                 Capability::new(CapabilityKind::HumiditySensing),
+                Capability::new(CapabilityKind::EnergyMonitoring),
             ],
         ),
         _ => {
-            let mut caps = vec![Capability::new(CapabilityKind::HealthReporting)];
+            let mut caps = vec![
+                Capability::new(CapabilityKind::HealthReporting),
+                Capability::new(CapabilityKind::EnergyMonitoring),
+            ];
             if has_cmd {
                 caps.push(
                     Capability::new(CapabilityKind::Switchable)
@@ -352,7 +424,10 @@ fn map_kind_and_caps(kind_str: &str, has_cmd: bool) -> (ResourceKind, Vec<Capabi
     }
 }
 
-fn parse_ha_discovery_message(topic: &str, payload: &[u8]) -> Option<DiscoveredResource> {
+fn parse_ha_discovery_with_entry(
+    topic: &str,
+    payload: &[u8],
+) -> Option<(DiscoveredResource, DiscoveredMqttTopicEntry)> {
     let parts: Vec<&str> = topic.split('/').collect();
     if parts.len() < 4 || parts.last() != Some(&"config") {
         return None;
@@ -378,28 +453,56 @@ fn parse_ha_discovery_message(topic: &str, payload: &[u8]) -> Option<DiscoveredR
         .get("state_topic")
         .or_else(|| obj.get("stat_t"))
         .and_then(Value::as_str)
+        .map(str::trim)
         .unwrap_or("")
         .to_string();
     let command_topic = obj
         .get("command_topic")
         .or_else(|| obj.get("cmd_t"))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let dev_class = obj
         .get("device_class")
         .or_else(|| obj.get("dev_cla"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    let payload_on = obj
+        .get("payload_on")
+        .or_else(|| obj.get("pl_on"))
+        .and_then(Value::as_str)
+        .unwrap_or("ON")
+        .to_string();
+    let payload_off = obj
+        .get("payload_off")
+        .or_else(|| obj.get("pl_off"))
+        .and_then(Value::as_str)
+        .unwrap_or("OFF")
+        .to_string();
+    let value_template = obj
+        .get("value_template")
+        .or_else(|| obj.get("val_tpl"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let availability_topic = obj
+        .get("availability_topic")
+        .or_else(|| obj.get("avty_t"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let mapped_kind = match (component, dev_class) {
         ("light", _) => "light",
         ("lock", _) => "lock",
         ("cover", _) => "garage_door",
         ("binary_sensor", "moisture" | "water") => "leak_sensor",
         ("binary_sensor", _) => "contact_sensor",
+        ("sensor", "power" | "energy" | "voltage" | "current") => "energy_sensor",
         ("sensor", _) => "sensor",
         _ => "switch",
     };
     let (kind, capabilities) = map_kind_and_caps(mapped_kind, command_topic.is_some());
+    let external_id = format!("mqtt:{unique_id}");
     let mut metadata = BTreeMap::new();
     metadata.insert("provider".into(), json!("mqtt_bridge"));
     metadata.insert("protocol".into(), json!("mqtt"));
@@ -407,13 +510,16 @@ fn parse_ha_discovery_message(topic: &str, payload: &[u8]) -> Option<DiscoveredR
     if let Some(ref ct) = command_topic {
         metadata.insert("command_topic".into(), json!(ct));
     }
+    if let Some(ref av) = availability_topic {
+        metadata.insert("availability_topic".into(), json!(av));
+    }
     metadata.insert("ha_component".into(), json!(component));
     if !dev_class.is_empty() {
         metadata.insert("device_class".into(), json!(dev_class));
     }
-    Some(DiscoveredResource {
-        external_id: format!("mqtt:{unique_id}"),
-        name,
+    let resource = DiscoveredResource {
+        external_id: external_id.clone(),
+        name: name.clone(),
         kind,
         manufacturer: val
             .pointer("/device/manufacturer")
@@ -434,10 +540,131 @@ fn parse_ha_discovery_message(topic: &str, payload: &[u8]) -> Option<DiscoveredR
         capabilities,
         state: json!({ "reachable": true, "protocol": "mqtt" }),
         metadata,
-    })
+    };
+    let entry = DiscoveredMqttTopicEntry {
+        external_id,
+        name,
+        kind: mapped_kind.to_string(),
+        state_topic,
+        command_topic,
+        payload_on,
+        payload_off,
+        value_key: None,
+        value_template,
+        availability_topic,
+    };
+    Some((resource, entry))
 }
 
-fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&str>) -> Value {
+pub fn parse_ha_discovery_message(topic: &str, payload: &[u8]) -> Option<DiscoveredResource> {
+    parse_ha_discovery_with_entry(topic, payload).map(|(res, _)| res)
+}
+
+fn parse_z2m_bridge_devices(payload: &[u8]) -> Vec<(DiscoveredResource, DiscoveredMqttTopicEntry)> {
+    let Ok(Value::Array(zdevs)) = serde_json::from_slice::<Value>(payload) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(zdevs.len());
+    for zd in zdevs {
+        let fname = zd
+            .get("friendly_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let dtype = zd.get("type").and_then(Value::as_str).unwrap_or("");
+        if fname.is_empty() || dtype.eq_ignore_ascii_case("Coordinator") {
+            continue;
+        }
+        let ieee = zd
+            .get("ieee_address")
+            .and_then(Value::as_str)
+            .unwrap_or(fname);
+        let ext_id = format!("mqtt:z2m:{ieee}");
+        let state_topic = format!("zigbee2mqtt/{fname}");
+        let command_topic = format!("zigbee2mqtt/{fname}/set");
+
+        let mut metadata = BTreeMap::new();
+        metadata.insert("provider".into(), json!("mqtt_bridge"));
+        metadata.insert("protocol".into(), json!("zigbee2mqtt"));
+        metadata.insert("state_topic".into(), json!(state_topic));
+        metadata.insert("command_topic".into(), json!(command_topic));
+
+        // Infer richer kind if Z2M exposes definition exposes
+        let exposes_str = zd
+            .pointer("/definition/exposes")
+            .map(ToString::to_string)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mapped_kind = if exposes_str.contains("\"type\":\"light\"") {
+            "light"
+        } else if exposes_str.contains("\"type\":\"lock\"") {
+            "lock"
+        } else if exposes_str.contains("water_leak") {
+            "leak_sensor"
+        } else if exposes_str.contains("\"contact\"") {
+            "contact_sensor"
+        } else if exposes_str.contains("\"type\":\"switch\"") || exposes_str.contains("\"state\"") {
+            "switch"
+        } else {
+            "sensor"
+        };
+        let (kind, caps) = map_kind_and_caps(mapped_kind, true);
+        let resource = DiscoveredResource {
+            external_id: ext_id.clone(),
+            name: fname.to_string(),
+            kind,
+            manufacturer: zd
+                .get("manufacturer")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some("Zigbee2MQTT".into())),
+            model: zd
+                .pointer("/definition/model")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            firmware_version: None,
+            health: ResourceHealth::Healthy,
+            default_apple_home_mode: AppleHomeMode::BridgedBySentinel,
+            capabilities: caps,
+            state: json!({ "reachable": true, "protocol": "zigbee2mqtt" }),
+            metadata,
+        };
+        let entry = DiscoveredMqttTopicEntry {
+            external_id: ext_id,
+            name: fname.to_string(),
+            kind: mapped_kind.to_string(),
+            state_topic,
+            command_topic: Some(command_topic),
+            payload_on: "ON".into(),
+            payload_off: "OFF".into(),
+            value_key: None,
+            value_template: None,
+            availability_topic: None,
+        };
+        out.push((resource, entry));
+    }
+    out
+}
+
+fn json_numeric(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f64> {
+    for k in keys {
+        if let Some(v) = map.get(*k) {
+            if let Some(n) = v.as_f64()
+                && n.is_finite()
+            {
+                return Some(n);
+            }
+            if let Some(s) = v.as_str()
+                && let Ok(n) = s.trim().parse::<f64>()
+                && n.is_finite()
+            {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&str>) -> Value {
     let text = String::from_utf8_lossy(raw).trim().to_string();
     let parsed_json = serde_json::from_str::<Value>(&text).ok();
     let extracted = if let (Some(key), Some(Value::Object(map))) = (value_key, parsed_json.as_ref())
@@ -449,6 +676,10 @@ fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&
                     .or_else(|| Some(v.to_string()))
             })
             .unwrap_or_else(|| text.clone())
+    } else if let Some(Value::Object(map)) = parsed_json.as_ref()
+        && let Some(state_val) = map.get("state").and_then(Value::as_str)
+    {
+        state_val.to_string()
     } else {
         text.clone()
     };
@@ -457,14 +688,15 @@ fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&
     patch.insert("reachable".into(), json!(true));
     patch.insert("raw_payload".into(), json!(text));
 
-    if let Some(Value::Object(map)) = parsed_json {
-        if let Some(t) = map.get("temperature").and_then(Value::as_f64) {
+    if let Some(Value::Object(map)) = parsed_json.as_ref() {
+        if let Some(t) = json_numeric(map, &["temperature", "temp_f", "temperature_f"]) {
             patch.insert("temperature".into(), json!(t));
         }
-        if let Some(h) = map.get("humidity").and_then(Value::as_f64) {
+        if let Some(h) = json_numeric(map, &["humidity", "humidity_pct"]) {
             patch.insert("humidity".into(), json!(h));
+            patch.insert("humidity_pct".into(), json!(h));
         }
-        if let Some(b) = map.get("battery").and_then(Value::as_f64) {
+        if let Some(b) = json_numeric(map, &["battery", "battery_pct"]) {
             patch.insert("battery_pct".into(), json!(b));
         }
         if let Some(wl) = map.get("water_leak").and_then(Value::as_bool) {
@@ -475,6 +707,29 @@ fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&
         }
         if let Some(bri) = map.get("brightness").and_then(Value::as_u64) {
             patch.insert("brightness".into(), json!((bri * 100 / 255).min(100)));
+        }
+        if let Some(power_w) = json_numeric(
+            map,
+            &[
+                "power_w",
+                "power",
+                "watts",
+                "active_power",
+                "active_power_w",
+            ],
+        ) {
+            patch.insert("power_w".into(), json!(power_w));
+        }
+        if let Some(energy_kwh) =
+            json_numeric(map, &["energy_kwh", "energy", "total_energy", "kwh"])
+        {
+            patch.insert("energy_kwh".into(), json!(energy_kwh));
+        }
+        if let Some(voltage_v) = json_numeric(map, &["voltage_v", "voltage"]) {
+            patch.insert("voltage_v".into(), json!(voltage_v));
+        }
+        if let Some(current_a) = json_numeric(map, &["current_a", "current"]) {
+            patch.insert("current_a".into(), json!(current_a));
         }
     }
 
@@ -522,6 +777,42 @@ fn parse_mqtt_payload_to_state_patch(kind: &str, raw: &[u8], value_key: Option<&
     Value::Object(patch)
 }
 
+pub fn extract_mqtt_telemetry_samples(
+    patch: &Value,
+    external_id: &str,
+    topic: &str,
+    instance_id: Option<IntegrationInstanceId>,
+) -> Vec<TelemetrySample> {
+    let Some(obj) = patch.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let specs = [
+        ("power_w", metrics::POWER_W, "W"),
+        ("energy_kwh", metrics::ENERGY_KWH, "kWh"),
+        ("voltage_v", metrics::VOLTAGE_V, "V"),
+        ("current_a", metrics::CURRENT_A, "A"),
+        ("humidity_pct", metrics::HUMIDITY_PCT, "%"),
+        ("battery_pct", metrics::BATTERY_PCT, "%"),
+        ("temperature", metrics::TEMP_F, "°F"),
+    ];
+    for (field, metric, unit) in specs {
+        if let Some(val) = obj.get(field).and_then(Value::as_f64)
+            && val.is_finite()
+        {
+            let mut sample = TelemetrySample::new("mqtt_bridge", metric, MetricValue::Number(val))
+                .with_unit(unit)
+                .with_tag("external_id", external_id)
+                .with_tag("topic", topic);
+            if let Some(iid) = instance_id {
+                sample = sample.with_integration_instance_id(iid.as_uuid());
+            }
+            out.push(sample);
+        }
+    }
+    out
+}
+
 #[async_trait]
 impl IntegrationProvider for MqttBridgeProvider {
     fn descriptor(&self) -> IntegrationDescriptor {
@@ -534,13 +825,31 @@ impl IntegrationProvider for MqttBridgeProvider {
                 "required": ["host"],
                 "properties": {
                     "host": { "type": "string", "title": "MQTT Broker Host / IP" },
-                    "port": { "type": "integer", "default": 1883 },
-                    "username": { "type": "string" },
-                    "password": { "type": "string" },
-                    "discovery_prefix": { "type": "string", "default": "homeassistant" },
-                    "enable_ha_discovery": { "type": "boolean", "default": true },
-                    "enable_zigbee2mqtt": { "type": "boolean", "default": true },
-                    "devices": { "type": "array" }
+                    "port": { "type": "integer", "default": 1883, "minimum": 1, "maximum": 65535, "title": "Port" },
+                    "username": { "type": "string", "title": "Username (optional)" },
+                    "password": { "type": "string", "format": "password", "title": "Password (optional)" },
+                    "client_id": { "type": "string", "default": "sentinel-mqtt-bridge", "title": "MQTT Client ID" },
+                    "discovery_prefix": { "type": "string", "default": "homeassistant", "title": "HA Discovery Prefix" },
+                    "enable_ha_discovery": { "type": "boolean", "default": true, "title": "Enable Home Assistant Discovery" },
+                    "enable_zigbee2mqtt": { "type": "boolean", "default": true, "title": "Enable Zigbee2MQTT Auto-Import" },
+                    "devices": {
+                        "type": "array",
+                        "title": "Custom Topic-Mapped Devices",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "name", "state_topic"],
+                            "properties": {
+                                "id": { "type": "string", "title": "Device ID" },
+                                "name": { "type": "string", "title": "Name" },
+                                "kind": { "type": "string", "enum": ["switch", "light", "lock", "garage_door", "leak_sensor", "contact_sensor", "sensor"], "default": "switch" },
+                                "state_topic": { "type": "string", "title": "State Topic" },
+                                "command_topic": { "type": "string", "title": "Command Topic (optional)" },
+                                "payload_on": { "type": "string", "default": "ON" },
+                                "payload_off": { "type": "string", "default": "OFF" },
+                                "value_key": { "type": "string", "title": "JSON Value Key (optional)" }
+                            }
+                        }
+                    }
                 }
             }),
             supported_capabilities: vec![
@@ -552,6 +861,7 @@ impl IntegrationProvider for MqttBridgeProvider {
                 CapabilityKind::ContactSensing,
                 CapabilityKind::TemperatureSensing,
                 CapabilityKind::HumiditySensing,
+                CapabilityKind::EnergyMonitoring,
             ],
             available_commands: vec![
                 "switch.set_state".into(),
@@ -566,7 +876,7 @@ impl IntegrationProvider for MqttBridgeProvider {
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Home Assistant MQTT Discovery & Zigbee2MQTT auto-import".into(),
-                "Live topic state streaming for switches, lights, locks, garage doors, leak & contact sensors".into(),
+                "Live topic state streaming & power telemetry for switches, lights, locks, garage doors, leak & contact sensors".into(),
             ],
             capabilities_published_to_apple_home: vec![
                 "Switch, light, and sensor states bridgeable via Sentinel HomeKit".into(),
@@ -586,6 +896,40 @@ impl IntegrationProvider for MqttBridgeProvider {
                 target: "Local MQTT Broker".into(),
                 purpose: "MQTT discovery, live sensor subscriptions, and device control publish".into(),
             }],
+            ui_schema: json!({
+                "category": "bridge",
+                "submit_label": "Connect MQTT Broker",
+                "supports_test_connection": true,
+                "fields": {
+                    "host": { "widget": "host", "placeholder": "192.168.1.50", "order": 1, "group": "Broker" },
+                    "port": { "widget": "number", "placeholder": "1883", "order": 2, "group": "Broker" },
+                    "username": { "widget": "text", "order": 3, "group": "Authentication" },
+                    "password": { "widget": "password", "sensitive": true, "order": 4, "group": "Authentication" },
+                    "discovery_prefix": { "widget": "text", "order": 5, "group": "Discovery" },
+                    "enable_ha_discovery": { "widget": "toggle", "order": 6, "group": "Discovery" },
+                    "enable_zigbee2mqtt": { "widget": "toggle", "order": 7, "group": "Discovery" },
+                    "devices": { "widget": "array", "order": 8, "group": "Custom Devices" }
+                }
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "mqtt_broker_form".into(),
+                title: "Connect Local MQTT Broker".into(),
+                description: "Connect to Mosquitto, EMQX, Zigbee2MQTT, or ESPHome MQTT on your LAN.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["host"],
+                    "properties": {
+                        "host": { "type": "string" },
+                        "port": { "type": "integer", "default": 1883 },
+                        "username": { "type": "string" },
+                        "password": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Broker" }),
+            }],
         }
     }
 
@@ -594,14 +938,20 @@ impl IntegrationProvider for MqttBridgeProvider {
         Ok(())
     }
 
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
+    }
+
     async fn discover_and_sync(
         &self,
-        _instance_id: IntegrationInstanceId,
+        instance_id: IntegrationInstanceId,
         config: &Value,
     ) -> IntegrationResult<Vec<DiscoveredResource>> {
         let cfg = Self::parse_config(config)?;
         let mut resources: Vec<DiscoveredResource> = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_ids = HashSet::new();
 
         // 1. Add explicit user-mapped MQTT devices
         for dev in &cfg.devices {
@@ -619,6 +969,19 @@ impl IntegrationProvider for MqttBridgeProvider {
             if let Some(ref vk) = dev.value_key {
                 metadata.insert("value_key".into(), json!(vk));
             }
+            self.upsert_topic_entry(DiscoveredMqttTopicEntry {
+                external_id: ext_id.clone(),
+                name: dev.name.clone(),
+                kind: dev.kind.clone(),
+                state_topic: dev.state_topic.trim().to_string(),
+                command_topic: dev.command_topic.clone(),
+                payload_on: dev.payload_on.clone(),
+                payload_off: dev.payload_off.clone(),
+                value_key: dev.value_key.clone(),
+                value_template: None,
+                availability_topic: None,
+            })
+            .await;
             seen_ids.insert(ext_id.clone());
             resources.push(DiscoveredResource {
                 external_id: ext_id,
@@ -655,6 +1018,8 @@ impl IntegrationProvider for MqttBridgeProvider {
             let sub_pkt = encode_subscribe(1, &subs);
             let _ = stream.write_all(&sub_pkt).await;
 
+            let mut subscribed_topics: HashSet<String> = subs.iter().cloned().collect();
+            let mut pkt_id: u16 = 2;
             let deadline = tokio::time::Instant::now() + Duration::from_millis(2200);
             while tokio::time::Instant::now() < deadline {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -671,63 +1036,41 @@ impl IntegrationProvider for MqttBridgeProvider {
                 }
                 if let Some((topic, payload)) = decode_publish_body(hdr & 0x0f, &body) {
                     if topic.ends_with("/config") {
-                        if let Some(disc) = parse_ha_discovery_message(&topic, &payload)
-                            && seen_ids.insert(disc.external_id.clone())
+                        if let Some((disc, entry)) = parse_ha_discovery_with_entry(&topic, &payload)
                         {
-                            resources.push(disc);
+                            if !entry.state_topic.is_empty()
+                                && subscribed_topics.insert(entry.state_topic.clone())
+                            {
+                                let _ = stream
+                                    .write_all(&encode_subscribe(
+                                        pkt_id,
+                                        std::slice::from_ref(&entry.state_topic),
+                                    ))
+                                    .await;
+                                pkt_id = pkt_id.wrapping_add(1).max(1);
+                            }
+                            self.upsert_topic_entry(entry).await;
+                            if seen_ids.insert(disc.external_id.clone()) {
+                                resources.push(disc);
+                            }
                         }
-                    } else if topic == "zigbee2mqtt/bridge/devices"
-                        && let Ok(Value::Array(zdevs)) = serde_json::from_slice::<Value>(&payload)
-                    {
-                        for zd in zdevs {
-                            let fname = zd
-                                .get("friendly_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let dtype = zd.get("type").and_then(Value::as_str).unwrap_or("");
-                            if fname.is_empty() || dtype.eq_ignore_ascii_case("Coordinator") {
-                                continue;
+                    } else if topic == "zigbee2mqtt/bridge/devices" {
+                        for (disc, entry) in parse_z2m_bridge_devices(&payload) {
+                            if !entry.state_topic.is_empty()
+                                && subscribed_topics.insert(entry.state_topic.clone())
+                            {
+                                let _ = stream
+                                    .write_all(&encode_subscribe(
+                                        pkt_id,
+                                        std::slice::from_ref(&entry.state_topic),
+                                    ))
+                                    .await;
+                                pkt_id = pkt_id.wrapping_add(1).max(1);
                             }
-                            let ieee = zd
-                                .get("ieee_address")
-                                .and_then(Value::as_str)
-                                .unwrap_or(fname);
-                            let ext_id = format!("mqtt:z2m:{ieee}");
-                            if !seen_ids.insert(ext_id.clone()) {
-                                continue;
+                            self.upsert_topic_entry(entry).await;
+                            if seen_ids.insert(disc.external_id.clone()) {
+                                resources.push(disc);
                             }
-                            let mut metadata = BTreeMap::new();
-                            metadata.insert("provider".into(), json!("mqtt_bridge"));
-                            metadata.insert("protocol".into(), json!("zigbee2mqtt"));
-                            metadata.insert(
-                                "state_topic".into(),
-                                json!(format!("zigbee2mqtt/{fname}")),
-                            );
-                            metadata.insert(
-                                "command_topic".into(),
-                                json!(format!("zigbee2mqtt/{fname}/set")),
-                            );
-                            let (kind, caps) = map_kind_and_caps("switch", true);
-                            resources.push(DiscoveredResource {
-                                external_id: ext_id,
-                                name: fname.to_string(),
-                                kind,
-                                manufacturer: zd
-                                    .get("manufacturer")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string)
-                                    .or_else(|| Some("Zigbee2MQTT".into())),
-                                model: zd
-                                    .pointer("/definition/model")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                                firmware_version: None,
-                                health: ResourceHealth::Healthy,
-                                default_apple_home_mode: AppleHomeMode::BridgedBySentinel,
-                                capabilities: caps,
-                                state: json!({ "reachable": true, "protocol": "zigbee2mqtt" }),
-                                metadata,
-                            });
                         }
                     } else {
                         for res in &mut resources {
@@ -739,12 +1082,22 @@ impl IntegrationProvider for MqttBridgeProvider {
                             {
                                 let vk = res.metadata.get("value_key").and_then(Value::as_str);
                                 let kind_str = match res.kind {
+                                    ResourceKind::Light => "light",
                                     ResourceKind::Lock => "lock",
                                     ResourceKind::GarageDoor => "garage_door",
                                     _ => "switch",
                                 };
-                                res.state =
+                                let patch =
                                     parse_mqtt_payload_to_state_patch(kind_str, &payload, vk);
+                                for sample in extract_mqtt_telemetry_samples(
+                                    &patch,
+                                    &res.external_id,
+                                    &topic,
+                                    Some(instance_id),
+                                ) {
+                                    self.emit_telemetry(sample);
+                                }
+                                res.state = patch;
                             }
                         }
                     }
@@ -758,7 +1111,7 @@ impl IntegrationProvider for MqttBridgeProvider {
 
     async fn subscribe_events(
         &self,
-        _instance_id: IntegrationInstanceId,
+        instance_id: IntegrationInstanceId,
         config: &Value,
         tx: mpsc::Sender<ProviderEvent>,
         cancel: CancellationToken,
@@ -770,18 +1123,62 @@ impl IntegrationProvider for MqttBridgeProvider {
             }
             match mqtt_connect(&cfg, "sub").await {
                 Ok(mut stream) => {
-                    let mut topics: Vec<String> = cfg
-                        .devices
-                        .iter()
-                        .map(|d| d.state_topic.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .collect();
+                    // Seed discovered_topics with static devices so lookups are unified.
+                    for dev in &cfg.devices {
+                        self.upsert_topic_entry(DiscoveredMqttTopicEntry {
+                            external_id: format!("mqtt:{}", dev.id.trim()),
+                            name: dev.name.clone(),
+                            kind: dev.kind.clone(),
+                            state_topic: dev.state_topic.trim().to_string(),
+                            command_topic: dev.command_topic.clone(),
+                            payload_on: dev.payload_on.clone(),
+                            payload_off: dev.payload_off.clone(),
+                            value_key: dev.value_key.clone(),
+                            value_template: None,
+                            availability_topic: None,
+                        })
+                        .await;
+                    }
+
+                    let mut topics: Vec<String> = Vec::new();
+                    let mut subscribed_set: HashSet<String> = HashSet::new();
+                    let mut push_topic = |t: String| {
+                        let clean = t.trim().to_string();
+                        if !clean.is_empty() && subscribed_set.insert(clean.clone()) {
+                            topics.push(clean);
+                        }
+                    };
+
+                    if cfg.enable_ha_discovery {
+                        let pfx = cfg.discovery_prefix.trim().trim_matches('/');
+                        push_topic(format!("{pfx}/+/+/config"));
+                        push_topic(format!("{pfx}/+/+/+/config"));
+                    }
                     if cfg.enable_zigbee2mqtt {
-                        topics.push("zigbee2mqtt/+".into());
+                        push_topic("zigbee2mqtt/bridge/devices".into());
+                        push_topic("zigbee2mqtt/+".into());
                     }
+                    for dev in &cfg.devices {
+                        push_topic(dev.state_topic.clone());
+                    }
+                    {
+                        let guard = self.discovered_topics.read().await;
+                        for entry in guard.values() {
+                            push_topic(entry.state_topic.clone());
+                            if let Some(ref av) = entry.availability_topic {
+                                push_topic(av.clone());
+                            }
+                        }
+                    }
+
+                    let mut next_pkt_id: u16 = 2;
                     if !topics.is_empty() {
-                        let _ = stream.write_all(&encode_subscribe(2, &topics)).await;
+                        let _ = stream
+                            .write_all(&encode_subscribe(next_pkt_id, &topics))
+                            .await;
+                        next_pkt_id = next_pkt_id.wrapping_add(1).max(1);
                     }
+
                     let mut ping_interval = tokio::time::interval(Duration::from_secs(30));
                     loop {
                         tokio::select! {
@@ -801,23 +1198,192 @@ impl IntegrationProvider for MqttBridgeProvider {
                                 if (hdr >> 4) != 3 {
                                     continue;
                                 }
-                                if let Some((topic, payload)) = decode_publish_body(hdr & 0x0f, &body) {
-                                    for dev in &cfg.devices {
-                                        if dev.state_topic.trim() == topic {
-                                            let patch = parse_mqtt_payload_to_state_patch(
-                                                &dev.kind,
-                                                &payload,
-                                                dev.value_key.as_deref(),
-                                            );
-                                            let _ = tx.send(ProviderEvent {
-                                                external_resource_id: Some(format!("mqtt:{}", dev.id.trim())),
-                                                event_type: "mqtt.state_changed".into(),
-                                                state_patch: Some(patch),
-                                                health: Some(ResourceHealth::Healthy),
+                                let Some((topic, payload)) = decode_publish_body(hdr & 0x0f, &body) else {
+                                    continue;
+                                };
+
+                                // 1. Dynamic HA Discovery registration + immediate live subscription
+                                if cfg.enable_ha_discovery && topic.ends_with("/config") {
+                                    if let Some((disc, entry)) =
+                                        parse_ha_discovery_with_entry(&topic, &payload)
+                                    {
+                                        let mut new_subs = Vec::new();
+                                        if !entry.state_topic.is_empty()
+                                            && subscribed_set.insert(entry.state_topic.clone())
+                                        {
+                                            new_subs.push(entry.state_topic.clone());
+                                        }
+                                        if let Some(ref av) = entry.availability_topic
+                                            && subscribed_set.insert(av.clone())
+                                        {
+                                            new_subs.push(av.clone());
+                                        }
+                                        self.upsert_topic_entry(entry).await;
+                                        if !new_subs.is_empty() {
+                                            let _ = stream
+                                                .write_all(&encode_subscribe(next_pkt_id, &new_subs))
+                                                .await;
+                                            next_pkt_id = next_pkt_id.wrapping_add(1).max(1);
+                                        }
+                                        let _ = tx
+                                            .send(ProviderEvent {
+                                                external_resource_id: Some(disc.external_id),
+                                                event_type: "mqtt.device_discovered".into(),
+                                                state_patch: Some(disc.state),
+                                                health: Some(disc.health),
                                                 payload: json!({ "topic": topic }),
-                                            }).await;
+                                            })
+                                            .await;
+                                    }
+                                    continue;
+                                }
+
+                                // 2. Dynamic Zigbee2MQTT device catalog registration + topic subscription
+                                if cfg.enable_zigbee2mqtt && topic == "zigbee2mqtt/bridge/devices" {
+                                    let z2m_items = parse_z2m_bridge_devices(&payload);
+                                    let mut new_subs = Vec::new();
+                                    for (disc, entry) in z2m_items {
+                                        if !entry.state_topic.is_empty()
+                                            && subscribed_set.insert(entry.state_topic.clone())
+                                        {
+                                            new_subs.push(entry.state_topic.clone());
+                                        }
+                                        self.upsert_topic_entry(entry).await;
+                                        let _ = tx
+                                            .send(ProviderEvent {
+                                                external_resource_id: Some(disc.external_id),
+                                                event_type: "mqtt.device_discovered".into(),
+                                                state_patch: Some(disc.state),
+                                                health: Some(disc.health),
+                                                payload: json!({ "topic": topic }),
+                                            })
+                                            .await;
+                                    }
+                                    if !new_subs.is_empty() {
+                                        let _ = stream
+                                            .write_all(&encode_subscribe(next_pkt_id, &new_subs))
+                                            .await;
+                                        next_pkt_id = next_pkt_id.wrapping_add(1).max(1);
+                                    }
+                                    continue;
+                                }
+
+                                // 3. Collect all matching configured & auto-discovered entries
+                                let mut matched_entries: Vec<DiscoveredMqttTopicEntry> = Vec::new();
+                                let mut seen_exts: HashSet<String> = HashSet::new();
+
+                                for dev in &cfg.devices {
+                                    if dev.state_topic.trim() == topic {
+                                        let ext = format!("mqtt:{}", dev.id.trim());
+                                        if seen_exts.insert(ext.clone()) {
+                                            matched_entries.push(DiscoveredMqttTopicEntry {
+                                                external_id: ext,
+                                                name: dev.name.clone(),
+                                                kind: dev.kind.clone(),
+                                                state_topic: dev.state_topic.trim().to_string(),
+                                                command_topic: dev.command_topic.clone(),
+                                                payload_on: dev.payload_on.clone(),
+                                                payload_off: dev.payload_off.clone(),
+                                                value_key: dev.value_key.clone(),
+                                                value_template: None,
+                                                availability_topic: None,
+                                            });
                                         }
                                     }
+                                }
+
+                                let mut availability_matches: Vec<(String, bool)> = Vec::new();
+                                {
+                                    let guard = self.discovered_topics.read().await;
+                                    for entry in guard.values() {
+                                        if entry.state_topic == topic
+                                            && seen_exts.insert(entry.external_id.clone())
+                                        {
+                                            matched_entries.push(entry.clone());
+                                        }
+                                        if entry.availability_topic.as_deref() == Some(topic.as_str())
+                                        {
+                                            let av_text = String::from_utf8_lossy(&payload)
+                                                .trim()
+                                                .to_ascii_lowercase();
+                                            let is_online = matches!(
+                                                av_text.as_str(),
+                                                "online" | "true" | "1" | "available"
+                                            );
+                                            availability_matches
+                                                .push((entry.external_id.clone(), is_online));
+                                        }
+                                    }
+                                }
+
+                                for (ext_id, is_online) in availability_matches {
+                                    let _ = tx
+                                        .send(ProviderEvent {
+                                            external_resource_id: Some(ext_id),
+                                            event_type: if is_online {
+                                                "mqtt.online".into()
+                                            } else {
+                                                "mqtt.offline".into()
+                                            },
+                                            state_patch: Some(json!({ "reachable": is_online })),
+                                            health: Some(if is_online {
+                                                ResourceHealth::Healthy
+                                            } else {
+                                                ResourceHealth::Unreachable
+                                            }),
+                                            payload: json!({ "topic": topic }),
+                                        })
+                                        .await;
+                                }
+
+                                // Fallback for Z2M device messages received before bridge/devices catalog arrived
+                                if matched_entries.is_empty()
+                                    && cfg.enable_zigbee2mqtt
+                                    && let Some(fname) = topic.strip_prefix("zigbee2mqtt/")
+                                    && !fname.starts_with("bridge/")
+                                    && !fname.ends_with("/set")
+                                    && !fname.ends_with("/get")
+                                    && !fname.is_empty()
+                                {
+                                    let entry = DiscoveredMqttTopicEntry {
+                                        external_id: format!("mqtt:z2m:{fname}"),
+                                        name: fname.to_string(),
+                                        kind: "switch".into(),
+                                        state_topic: topic.clone(),
+                                        command_topic: Some(format!("zigbee2mqtt/{fname}/set")),
+                                        payload_on: "ON".into(),
+                                        payload_off: "OFF".into(),
+                                        value_key: None,
+                                        value_template: None,
+                                        availability_topic: None,
+                                    };
+                                    self.upsert_topic_entry(entry.clone()).await;
+                                    matched_entries.push(entry);
+                                }
+
+                                for entry in matched_entries {
+                                    let patch = parse_mqtt_payload_to_state_patch(
+                                        &entry.kind,
+                                        &payload,
+                                        entry.value_key.as_deref(),
+                                    );
+                                    for sample in extract_mqtt_telemetry_samples(
+                                        &patch,
+                                        &entry.external_id,
+                                        &topic,
+                                        Some(instance_id),
+                                    ) {
+                                        self.emit_telemetry(sample);
+                                    }
+                                    let _ = tx
+                                        .send(ProviderEvent {
+                                            external_resource_id: Some(entry.external_id),
+                                            event_type: "mqtt.state_changed".into(),
+                                            state_patch: Some(patch),
+                                            health: Some(ResourceHealth::Healthy),
+                                            payload: json!({ "topic": topic }),
+                                        })
+                                        .await;
                                 }
                             }
                         }
@@ -843,15 +1409,16 @@ impl IntegrationProvider for MqttBridgeProvider {
         input: &Value,
     ) -> IntegrationResult<ProviderCommandResult> {
         let cfg = Self::parse_config(config)?;
-        let bare_id = external_resource_id.trim_start_matches("mqtt:");
-        let mapped = cfg.devices.iter().find(|d| d.id.trim() == bare_id);
+        let mapped = self
+            .find_entry_for_command(&cfg, external_resource_id)
+            .await;
 
         let (topic, payload_str, state_patch) = match command_name {
             "mqtt.publish" => {
                 let topic = input
                     .get("topic")
                     .and_then(Value::as_str)
-                    .or_else(|| mapped.and_then(|m| m.command_topic.as_deref()))
+                    .or_else(|| mapped.as_ref().and_then(|m| m.command_topic.as_deref()))
                     .ok_or_else(|| {
                         IntegrationError::InvalidConfig("mqtt.publish requires 'topic'".into())
                     })?
@@ -866,6 +1433,7 @@ impl IntegrationProvider for MqttBridgeProvider {
             "switch.set_state" => {
                 let on = input.get("on").and_then(Value::as_bool).unwrap_or(false);
                 let ct = mapped
+                    .as_ref()
                     .and_then(|m| m.command_topic.clone())
                     .ok_or_else(|| {
                         IntegrationError::UnsupportedCommand(
@@ -874,10 +1442,12 @@ impl IntegrationProvider for MqttBridgeProvider {
                     })?;
                 let payload = if on {
                     mapped
+                        .as_ref()
                         .map(|m| m.payload_on.clone())
                         .unwrap_or_else(|| "ON".into())
                 } else {
                     mapped
+                        .as_ref()
                         .map(|m| m.payload_off.clone())
                         .unwrap_or_else(|| "OFF".into())
                 };
@@ -890,6 +1460,7 @@ impl IntegrationProvider for MqttBridgeProvider {
                     .unwrap_or(100)
                     .min(100);
                 let ct = mapped
+                    .as_ref()
                     .and_then(|m| m.command_topic.clone())
                     .ok_or_else(|| {
                         IntegrationError::UnsupportedCommand(
@@ -910,6 +1481,7 @@ impl IntegrationProvider for MqttBridgeProvider {
             "lock.lock" | "lock.unlock" => {
                 let lock = command_name == "lock.lock";
                 let ct = mapped
+                    .as_ref()
                     .and_then(|m| m.command_topic.clone())
                     .ok_or_else(|| {
                         IntegrationError::UnsupportedCommand(
@@ -921,6 +1493,7 @@ impl IntegrationProvider for MqttBridgeProvider {
             }
             "garage.open" | "garage.close" | "garage.stop" => {
                 let ct = mapped
+                    .as_ref()
                     .and_then(|m| m.command_topic.clone())
                     .ok_or_else(|| {
                         IntegrationError::UnsupportedCommand(
@@ -989,5 +1562,39 @@ mod tests {
         };
         assert_eq!(disc.kind, ResourceKind::GarageDoor);
         assert_eq!(disc.external_id, "mqtt:ratgdo_main");
+    }
+
+    #[test]
+    fn extracts_electrical_metrics_into_canonical_patch_and_telemetry() {
+        let payload =
+            br#"{"state":"ON","power":142.5,"energy":12.34,"voltage":120.4,"current":1.18}"#;
+        let patch = parse_mqtt_payload_to_state_patch("switch", payload, None);
+        assert_eq!(patch["on"], json!(true));
+        assert_eq!(patch["power_w"], json!(142.5));
+        assert_eq!(patch["energy_kwh"], json!(12.34));
+        assert_eq!(patch["voltage_v"], json!(120.4));
+        assert_eq!(patch["current_a"], json!(1.18));
+
+        let samples = extract_mqtt_telemetry_samples(&patch, "mqtt:plug_1", "z2m/plug", None);
+        assert!(
+            samples
+                .iter()
+                .any(|s| s.metric == metrics::POWER_W && s.value == MetricValue::Number(142.5))
+        );
+        assert!(
+            samples
+                .iter()
+                .any(|s| s.metric == metrics::ENERGY_KWH && s.value == MetricValue::Number(12.34))
+        );
+        assert!(
+            samples
+                .iter()
+                .any(|s| s.metric == metrics::VOLTAGE_V && s.value == MetricValue::Number(120.4))
+        );
+        assert!(
+            samples
+                .iter()
+                .any(|s| s.metric == metrics::CURRENT_A && s.value == MetricValue::Number(1.18))
+        );
     }
 }

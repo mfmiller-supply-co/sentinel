@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 
 use ed25519_dalek::{Signer, SigningKey};
+use sentinel_core::{StreamEndpoint, StreamSource};
 use sentinel_homekit::crypto::{
     HapSessionCipher, PairVerifySession, SrpClientHelper, SrpServerSession, aead_decrypt,
     aead_encrypt, hkdf_sha512,
@@ -146,5 +147,54 @@ fn camera_srtp_negotiation_and_hksv_prebuffer_ring() {
             b"moof2-key".to_vec(),
             b"moof3".to_vec()
         ]
+    );
+}
+
+#[test]
+fn camera_stream_session_negotiates_from_stream_endpoint() {
+    let rtsp_ep = StreamEndpoint {
+        source: StreamSource::Rtsp {
+            url: "rtsps://192.168.1.1:7441/cam01".to_string(),
+        },
+        lens_id: "main".to_string(),
+        codec_video: "H264".to_string(),
+        codec_audio: Some("aac".to_string()),
+        width: 1920,
+        height: 1080,
+        fps: 30,
+    };
+    let sess = CameraStreamSession::negotiate_from_endpoint(
+        [2u8; 16],
+        &rtsp_ep,
+        "192.168.1.50".parse::<IpAddr>().unwrap(),
+        55200,
+        55202,
+        false,
+    )
+    .unwrap();
+    assert_eq!(sess.source_rtsp_url, "rtsps://192.168.1.1:7441/cam01");
+    assert!(sess.passthrough_video);
+
+    let hls_ep = StreamEndpoint {
+        source: StreamSource::Hls {
+            url: "https://example.local/live.m3u8".to_string(),
+        },
+        lens_id: "main".to_string(),
+        codec_video: "H264".to_string(),
+        codec_audio: None,
+        width: 1280,
+        height: 720,
+        fps: 24,
+    };
+    assert!(
+        CameraStreamSession::negotiate_from_endpoint(
+            [3u8; 16],
+            &hls_ep,
+            "192.168.1.50".parse::<IpAddr>().unwrap(),
+            55200,
+            55202,
+            false,
+        )
+        .is_err()
     );
 }

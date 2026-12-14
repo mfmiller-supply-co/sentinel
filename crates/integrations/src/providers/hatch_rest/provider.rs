@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 
 use crate::contract::{
@@ -932,6 +932,7 @@ impl IntegrationProvider for HatchRestProvider {
                 CapabilityKind::Dimmable,
                 CapabilityKind::ColorControl,
                 CapabilityKind::ApplianceControl,
+                CapabilityKind::SoundMachine,
                 CapabilityKind::HealthReporting,
             ],
             available_commands: vec![
@@ -940,6 +941,32 @@ impl IntegrationProvider for HatchRestProvider {
                 "light.set_color".into(),
                 "appliance.control".into(),
             ],
+            ui_schema: json!({
+                "category": "sleep",
+                "submit_label": "Connect Hatch Account",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "email", "label": "Hatch Account Email", "type": "email", "required": true },
+                    { "key": "password", "label": "Hatch Account Password", "type": "password", "required": true }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "hatch_rest_form".into(),
+                title: "Sign In with Hatch Sleep Account".into(),
+                description: "Authenticate with your Hatch Sleep account to discover Wi-Fi Rest, Rest+, Rest Mini, and Restore sound machines.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["email", "password"],
+                    "properties": {
+                        "email": { "type": "string" },
+                        "password": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect Hatch" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "Sound machine power, volume (0-100%), sound tracks & Hatch Favorites".into(),
@@ -1026,6 +1053,7 @@ impl IntegrationProvider for HatchRestProvider {
                 Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
                 Capability::new(CapabilityKind::ApplianceControl)
                     .with_commands(["appliance.control"]),
+                Capability::new(CapabilityKind::SoundMachine).with_commands(["appliance.control"]),
                 Capability::new(CapabilityKind::HealthReporting),
             ];
             if meta.product != "restMini" {

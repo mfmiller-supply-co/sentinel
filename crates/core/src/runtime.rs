@@ -11,6 +11,7 @@ use crate::id::{
 };
 use crate::integration::IntegrationHealthStatus;
 use crate::resource::{CapabilityKind, ResourceHealth};
+use crate::telemetry::TelemetrySample;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -295,6 +296,9 @@ pub enum WsServerMessage {
         payload: Value,
         from_device_name: Option<String>,
         timestamp: DateTime<Utc>,
+    },
+    TelemetrySample {
+        sample: TelemetrySample,
     },
     Error {
         request_id: Option<String>,

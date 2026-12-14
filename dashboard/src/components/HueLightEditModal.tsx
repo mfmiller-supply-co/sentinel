@@ -4,6 +4,7 @@ import { FolderPlus, Lightbulb, Save, Sparkles, X } from "lucide-react";
 import { api, type Resource } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { resolveLightRoomName } from "./LightControls";
 import { Badge, Button, ModalDialog } from "./ui";
 
 const PRESET_ROOMS = [
@@ -30,9 +31,7 @@ export function HueLightEditModal({
     onClose: () => void;
 }) {
     const qc = useQueryClient();
-    const meta = (light?.metadata ?? {}) as Record<string, unknown>;
-    const initialRoom =
-        (typeof meta.hue_room === "string" && meta.hue_room.trim()) || currentRoom.trim() || "";
+    const initialRoom = light ? resolveLightRoomName(light) || currentRoom.trim() : currentRoom.trim();
 
     const [name, setName] = useState(light?.name ?? "");
     const [room, setRoom] = useState(initialRoom);
@@ -59,10 +58,14 @@ export function HueLightEditModal({
         setBlinking(true);
         hapticTap("light");
         try {
-            await api.configureHueBulb({ resource_id: light.id, identify: true });
+            await api.executeCommand({
+                resource_id: light.id,
+                command_name: "light.identify",
+                input: {},
+            });
             toast.ok(`Blinked "${light.name}"`);
         } catch (err) {
-            toast.err(err instanceof Error ? err.message : "Could not blink bulb");
+            toast.err(err instanceof Error ? err.message : "Could not identify light");
         } finally {
             setBlinking(false);
         }
@@ -72,7 +75,7 @@ export function HueLightEditModal({
         const cleanName = name.trim();
         const cleanRoom = room.trim();
         if (!cleanName) {
-            toast.err("Enter a bulb name");
+            toast.err("Enter a light name");
             return;
         }
         const nameChanged = cleanName !== light.name.trim();
@@ -85,27 +88,39 @@ export function HueLightEditModal({
         setSaving(true);
         hapticTap("medium");
         try {
-            const res = await api.configureHueBulb({
-                resource_id: light.id,
-                name: nameChanged ? cleanName : null,
-                room_name: roomChanged ? cleanRoom : null,
-                clear_room: wantsClearRoom,
-            });
+            if (nameChanged) {
+                await api.executeCommand({
+                    resource_id: light.id,
+                    command_name: "light.set_label",
+                    input: { name: cleanName },
+                });
+            }
+            if (wantsClearRoom) {
+                await api.executeCommand({
+                    resource_id: light.id,
+                    command_name: "light.set_room",
+                    input: { clear_room: true },
+                });
+            } else if (roomChanged) {
+                await api.executeCommand({
+                    resource_id: light.id,
+                    command_name: "light.set_room",
+                    input: { room_name: cleanRoom },
+                });
+            }
             hapticTap("success");
             toast.ok(
                 wantsClearRoom
                     ? `Removed "${cleanName}" from ${initialRoom}`
                     : roomChanged
-                      ? res.created_room
-                          ? `Moved "${cleanName}" to new Hue room "${cleanRoom}"`
-                          : `Updated "${cleanName}" → ${cleanRoom}`
-                      : `Renamed Hue bulb to "${cleanName}"`,
+                      ? `Updated "${cleanName}" → ${cleanRoom}`
+                      : `Renamed light to "${cleanName}"`,
             );
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["resource", light.id] });
             onClose();
         } catch (err) {
-            toast.err(err instanceof Error ? err.message : "Failed to update Hue bulb");
+            toast.err(err instanceof Error ? err.message : "Failed to update light");
         } finally {
             setSaving(false);
         }
@@ -119,7 +134,7 @@ export function HueLightEditModal({
                 if (!open) onClose();
             }}
             title={light.name}
-            description="Writes directly to your local Philips Hue Bridge — no Hue app required."
+            description="Updates light name and room assignment directly on your lighting controller."
         >
             <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2.5">
@@ -127,7 +142,7 @@ export function HueLightEditModal({
                         <Lightbulb className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                         <div className="min-w-0">
                             <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                {light.model ?? "Philips Hue Light"}
+                                {light.model ?? light.manufacturer ?? "Smart Light"}
                             </div>
                             <div className="truncate text-[11px] text-[var(--text-muted)]">
                                 {initialRoom ? `Currently in ${initialRoom}` : "No Room (Unassigned)"}
@@ -141,14 +156,14 @@ export function HueLightEditModal({
                         onClick={() => void handleBlink()}
                     >
                         <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        {blinking ? "Blinking…" : "Blink Bulb"}
+                        {blinking ? "Blinking…" : "Identify"}
                     </Button>
                 </div>
 
                 <div className="space-y-3">
                     <div>
                         <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                            Bulb Name (syncs to Hue Bridge &amp; Apple Home)
+                            Light Name
                         </label>
                         <input
                             value={name}
@@ -217,7 +232,7 @@ export function HueLightEditModal({
                         className="min-h-[44px] flex-1"
                     >
                         <Save className="h-4 w-4" />
-                        {saving ? "Updating Hue Bridge…" : "Save to Hue Bridge"}
+                        {saving ? "Saving…" : "Save Changes"}
                     </Button>
                 </div>
             </div>

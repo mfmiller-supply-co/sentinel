@@ -102,7 +102,7 @@ export function ClimatePage() {
         onSuccess: (_res, items) => {
             qc.setQueryData(["preference", COMFORT_PREF_KEY], { schema_version: 1, items });
             setEditingComfort(null);
-            toast.ok("Saved Ecobee comfort settings");
+            toast.ok("Saved comfort settings");
         },
         onError: (err) => {
             toast.err(err instanceof Error ? err.message : "Could not save comfort settings");
@@ -115,11 +115,13 @@ export function ClimatePage() {
     );
     const rawRoomSensors = useMemo(
         () =>
-            resources.filter(
-                (r) =>
-                    (r.kind as string) === "sensor" &&
-                    (asNum(asState(r).current_temp_f) !== null || asBool(asState(r).occupied) !== null),
-            ),
+            resources.filter((r) => {
+                if ((r.kind as string) !== "sensor") return false;
+                const st = asState(r);
+                return (
+                    (asNum(st.temp_f) ?? asNum(st.current_temp_f)) !== null || asBool(st.occupied) !== null
+                );
+            }),
         [resources],
     );
 
@@ -206,7 +208,10 @@ export function ClimatePage() {
     };
 
     const allTemps = [...thermostats, ...roomSensors]
-        .map((r) => asNum(asState(r).current_temp_f))
+        .map((r) => {
+            const st = asState(r);
+            return asNum(st.temp_f) ?? asNum(st.current_temp_f);
+        })
         .filter((v): v is number => v !== null);
     const avgIndoorF = allTemps.length > 0 ? allTemps.reduce((a, b) => a + b, 0) / allTemps.length : null;
 
@@ -406,10 +411,10 @@ export function ClimatePage() {
             {thermostats.length === 0 ? (
                 <EmptyState
                     title="No thermostats paired yet"
-                    description="Pair your Ecobee locally via its 8-digit HomeKit code in Integrations."
+                    description="Pair your thermostat locally via HomeKit or cloud credentials in Integrations."
                     action={
                         <Link to="/integrations">
-                            <Button variant="primary">Pair Ecobee Thermostat →</Button>
+                            <Button variant="primary">Pair Thermostat →</Button>
                         </Link>
                     }
                 />
@@ -791,7 +796,7 @@ export function ClimatePage() {
                         {activityFeed.length === 0 ? (
                             <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
                                 No temperature or mode changes logged yet. Any adjustment made by household
-                                members, schedules, or on the Ecobee wall unit appears here.
+                                members, schedules, or on the wall thermostat appears here.
                             </div>
                         ) : (
                             <div className="sentinel-surface-card divide-y divide-[var(--border-subtle)]/65 overflow-hidden rounded-2xl">

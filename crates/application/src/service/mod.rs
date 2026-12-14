@@ -7,7 +7,9 @@ mod integration_sync;
 mod passkeys;
 mod push;
 mod types;
+mod weather;
 
+pub use integration_sync::extract_resource_telemetry_samples;
 pub use types::*;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -27,7 +29,7 @@ use sentinel_core::{
     PermissionScope, ResourceId,
 };
 use sentinel_homekit::HomeKitBridge;
-use sentinel_integrations::IntegrationRegistry;
+use sentinel_integrations::{IntegrationRegistry, WeatherProvider};
 use sentinel_storage::Store;
 
 use crate::pwa_service::WebAuthnChallengeStore;
@@ -90,6 +92,7 @@ pub struct AppService {
     pub(super) house_storage: Arc<crate::house_files::HouseStorageConfig>,
     pub(super) webauthn_challenges: Arc<WebAuthnChallengeStore>,
     pub(super) push_http: reqwest::Client,
+    pub(super) weather: Arc<WeatherProvider>,
 }
 
 impl AppService {
@@ -111,6 +114,7 @@ impl AppService {
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let weather = Arc::new(WeatherProvider::new());
         Self {
             store,
             registry,
@@ -125,6 +129,7 @@ impl AppService {
             house_storage,
             webauthn_challenges: Arc::new(WebAuthnChallengeStore::default()),
             push_http,
+            weather,
         }
     }
 
@@ -172,10 +177,32 @@ impl AppService {
         &self.automations
     }
 
+    #[must_use]
+    pub fn weather_provider(&self) -> &Arc<WeatherProvider> {
+        &self.weather
+    }
+
     /// Hydrates the authoritative in-memory live state registry from SQLite on boot.
     pub async fn hydrate_live_state(&self) -> DomainResult<()> {
         let resources = self.store.list_resources().await.map_err(map_storage)?;
         self.runtime.hydrate_resources(&resources).await;
+        if let Ok(instances) = self.store.list_integrations().await {
+            self.runtime.set_cached_integrations(instances);
+        }
+        let bridged = self
+            .store
+            .list_homekit_published()
+            .await
+            .map(|list| list.into_iter().filter(|p| p.published).count())
+            .unwrap_or(0);
+        let enabled_autos = self
+            .store
+            .list_automations()
+            .await
+            .map(|list| list.into_iter().filter(|a| a.enabled).count())
+            .unwrap_or(0);
+        self.runtime
+            .set_cached_consumer_counts(bridged, enabled_autos, self.commands.len());
         Ok(())
     }
 }

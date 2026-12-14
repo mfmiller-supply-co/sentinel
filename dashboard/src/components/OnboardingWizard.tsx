@@ -14,7 +14,7 @@ import {
     Smartphone,
     Sparkles,
 } from "lucide-react";
-import { api, sentinelQueries } from "../api/client";
+import { api, sentinelQueries, type IntegrationUiSchema } from "../api/client";
 import { searchWeatherLocations, useLocalWeather, type GeocodingMatch } from "../hooks/useLocalWeather";
 import { useUiStore, type WeatherLocationPref } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
@@ -51,6 +51,12 @@ export function OnboardingWizard({
     const { data: discovered = [] } = useQuery({
         ...sentinelQueries.discoveredDevices(),
         enabled: open && step === 1,
+    });
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+        enabled: open && step === 1,
+        staleTime: 60_000,
     });
 
     const scanMut = useMutation({
@@ -339,8 +345,8 @@ export function OnboardingWizard({
                                     Local Network Auto-Discovery
                                 </h3>
                                 <p className="text-xs text-[var(--text-muted)]">
-                                    Sentinel scans your LAN over mDNS & SSDP for UniFi Protect, Hue Bridges,
-                                    Ecobee thermostats, and local smart outlets.
+                                    Sentinel scans your LAN over mDNS &amp; SSDP for local cameras, lighting
+                                    bridges, thermostats, and smart outlets.
                                 </p>
                             </div>
                             <Button
@@ -384,11 +390,45 @@ export function OnboardingWizard({
                                 ))}
                             </div>
                         ) : (
-                            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
-                                No mDNS/SSDP devices responded yet — that is completely normal if Sentinel is
-                                running in bridged Docker networking or across VLANs. You can connect any
-                                integration manually by IP in <strong>Integrations</strong> (UniFi Protect,
-                                Philips Hue, Ecobee, Home Assistant, Kasa/Shelly, LG ThinQ, Bosch, and more).
+                            <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                <p>
+                                    No mDNS/SSDP devices responded yet — that is normal if Sentinel is running
+                                    in bridged Docker networking or across VLANs. You can connect any
+                                    integration manually in <strong>Integrations</strong>:
+                                </p>
+                                {descriptors.length > 0 && (
+                                    <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                                        {descriptors.map((desc) => {
+                                            const ui = (desc.ui_schema ?? {}) as IntegrationUiSchema;
+                                            const categoryLabel =
+                                                typeof ui.category === "string" && ui.category.trim()
+                                                    ? ui.category.replaceAll("_", " ")
+                                                    : "integration";
+                                            const flowCount = desc.setup_flows?.length ?? 0;
+                                            return (
+                                                <button
+                                                    key={desc.provider_key}
+                                                    type="button"
+                                                    onClick={() => void finishOnboarding("/integrations")}
+                                                    className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-left transition hover:border-[var(--accent)]"
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                                            {desc.display_name}
+                                                        </div>
+                                                        <div className="truncate text-[10px] capitalize text-[var(--text-muted)]">
+                                                            {categoryLabel}
+                                                            {flowCount > 0
+                                                                ? ` · ${flowCount} setup flows`
+                                                                : ""}
+                                                        </div>
+                                                    </div>
+                                                    <ArrowRight className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
                         )}
 

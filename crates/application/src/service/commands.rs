@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -60,6 +60,8 @@ impl AppService {
             })?;
 
         require_scope(actor, desc.required_scope)?;
+        crate::schema_validate::validate_json_schema(&desc.input_schema, &request.input)
+            .map_err(DomainError::Validation)?;
 
         if let Some(ref key) = request.idempotency_key
             && let Some(prior) = self
@@ -463,6 +465,11 @@ impl AppService {
                     .await
                     .map_err(map_storage)?;
                 self.homekit.refresh_mdns().await;
+                if let Ok(all_pub) = self.store.list_homekit_published().await {
+                    self.runtime.set_cached_homekit_bridged(
+                        all_pub.into_iter().filter(|p| p.published).count(),
+                    );
+                }
                 Ok((
                     true,
                     None,
@@ -598,115 +605,20 @@ impl AppService {
                     .get(&provider_key)
                     .ok_or_else(|| DomainError::IntegrationUnavailable(provider_key.clone()))?;
 
-                // For LIFX rooms (`LightGroup`), pass authoritative member light endpoints from
-                // Sentinel's DB so bulbs whose UDP GetGroup reply timed out (e.g. lifx_group_confirmed=false)
-                // are ALWAYS included in room toggles, dimming, color, and scene commands.
-                // For individual LIFX bulbs (`Light`), also attach a lightweight IP/serial hint so a cold
-                // in-memory bulb cache never stalls on a multi-second LAN discovery sweep.
                 let mut effective_input = request.input.clone();
-                if provider_key == "lifx"
-                    && res.kind == ResourceKind::Light
-                    && let Some(obj) = effective_input.as_object_mut()
-                {
-                    let serial = res
-                        .metadata
-                        .get("lifx_serial")
-                        .and_then(Value::as_str)
-                        .or_else(|| res.external_id.strip_prefix("light:"));
-                    let ip = res
-                        .metadata
-                        .get("lifx_ip")
-                        .and_then(Value::as_str)
-                        .or_else(|| res.state.get("ip").and_then(Value::as_str));
-                    if let (Some(serial), Some(ip)) = (serial, ip) {
-                        obj.insert(
-                            "_sentinel_bulb_hint".into(),
-                            json!({
-                                "serial": serial,
-                                "ip": ip,
-                                "port": res.metadata.get("lifx_port").and_then(Value::as_u64),
-                                "label": res.name,
-                            }),
-                        );
-                    }
-                } else if provider_key == "lifx"
-                    && res.kind == ResourceKind::LightGroup
-                    && let Some(obj) = effective_input.as_object_mut()
-                {
-                    let mut wanted_exts: BTreeSet<String> = res
-                        .metadata
-                        .get("member_light_external_ids")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(ToOwned::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let group_id = res
-                        .metadata
-                        .get("lifx_group_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let room_name_lower = res.name.trim().to_ascii_lowercase();
-
-                    if let Ok(instance_resources) = self
-                        .store
-                        .list_resources_by_instance(res.integration_instance_id)
-                        .await
-                    {
-                        let mut members_meta = Vec::new();
-                        for r in instance_resources {
-                            if r.integration_instance_id != res.integration_instance_id
-                                || r.kind != ResourceKind::Light
-                            {
-                                continue;
-                            }
-                            if r.metadata
-                                .get("sentinel_room_cleared")
-                                .and_then(Value::as_bool)
-                                == Some(true)
-                            {
-                                continue;
-                            }
-                            let r_gid = r
-                                .metadata
-                                .get("lifx_group_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim();
-                            let r_room = r
-                                .metadata
-                                .get("lifx_room")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_ascii_lowercase();
-                            let is_member = wanted_exts.contains(&r.external_id)
-                                || (!group_id.is_empty() && r_gid == group_id)
-                                || (!room_name_lower.is_empty() && r_room == room_name_lower);
-                            if is_member {
-                                wanted_exts.insert(r.external_id.clone());
-                                members_meta.push(json!({
-                                    "external_id": r.external_id,
-                                    "serial": r.metadata.get("lifx_serial").and_then(Value::as_str),
-                                    "ip": r.metadata.get("lifx_ip").and_then(Value::as_str),
-                                    "port": r.metadata.get("lifx_port").and_then(Value::as_u64),
-                                    "label": r.name,
-                                }));
-                            }
-                        }
-                        if !members_meta.is_empty() {
-                            obj.insert(
-                                "_sentinel_group_members".into(),
-                                Value::Array(members_meta),
-                            );
-                        }
-                    }
-                }
+                let instance_resources = self
+                    .store
+                    .list_resources_by_instance(res.integration_instance_id)
+                    .await
+                    .unwrap_or_default();
+                let lan_clients = self.runtime.list_lan_clients();
+                provider.prepare_command_input(
+                    res,
+                    &instance_resources,
+                    &lan_clients,
+                    &request.command_name,
+                    &mut effective_input,
+                );
 
                 let result = provider
                     .execute_command(
@@ -960,7 +872,7 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Turn a switchable light, floodlight, or relay on or off.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::Switchable),
-            input_schema: json!({"type": "object", "required": ["on"], "properties": {"on": {"type": "boolean"}}}),
+            input_schema: json!({"type": "object", "required": ["on"], "properties": {"on": {"type": "boolean"}}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -972,7 +884,7 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Set brightness percentage (0-100) for a dimmable light or floodlight.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::Dimmable),
-            input_schema: json!({"type": "object", "required": ["brightness"], "properties": {"brightness": {"type": "integer", "minimum": 0, "maximum": 100}}}),
+            input_schema: json!({"type": "object", "required": ["brightness"], "properties": {"brightness": {"type": "integer", "minimum": 0, "maximum": 100}}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -981,10 +893,32 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "light.set_color".into(),
             title: "Set Light Color".into(),
-            description: "Set color (hue 0-360, saturation 0-100, or xy CIE coordinates) and optional brightness on a color-capable light.".into(),
+            description: "Set color (hue 0-360, saturation 0-100, xy CIE coordinates, RGB, or hex) and optional brightness on a color-capable light.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ColorControl),
-            input_schema: json!({"type": "object", "properties": {"hue": {"type": "number", "minimum": 0, "maximum": 360}, "saturation": {"type": "number", "minimum": 0, "maximum": 100}, "brightness": {"type": "integer", "minimum": 0, "maximum": 100}, "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1}}}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "hue": {"type": "number", "minimum": 0, "maximum": 360},
+                    "saturation": {"type": "number", "minimum": 0, "maximum": 100},
+                    "brightness": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "x": {"type": "number", "minimum": 0, "maximum": 1},
+                    "y": {"type": "number", "minimum": 0, "maximum": 1},
+                    "r": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "g": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "b": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "hex": {"type": "string", "minLength": 1},
+                    "color_hex": {"type": "string", "minLength": 1}
+                },
+                "anyOf": [
+                    {"required": ["hue"]},
+                    {"required": ["x", "y"]},
+                    {"required": ["r", "g", "b"]},
+                    {"required": ["hex"]},
+                    {"required": ["color_hex"]}
+                ],
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -993,10 +927,24 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "light.set_color_temp".into(),
             title: "Set Light Color Temperature".into(),
-            description: "Adjust color temperature in Kelvin (2000-6500K) or Mirek (153-500) on a tunable white light.".into(),
+            description: "Adjust color temperature in Kelvin (1500-9000K) or Mirek (153-500) on a tunable white light.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ColorTempControl),
-            input_schema: json!({"type": "object", "properties": {"color_temp_k": {"type": "integer", "minimum": 2000, "maximum": 6500}, "mirek": {"type": "integer", "minimum": 153, "maximum": 500}, "brightness": {"type": "integer", "minimum": 0, "maximum": 100}}}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "color_temp_k": {"type": "integer", "minimum": 1500, "maximum": 9000},
+                    "kelvin": {"type": "integer", "minimum": 1500, "maximum": 9000},
+                    "mirek": {"type": "integer", "minimum": 153, "maximum": 500},
+                    "brightness": {"type": "integer", "minimum": 0, "maximum": 100}
+                },
+                "anyOf": [
+                    {"required": ["color_temp_k"]},
+                    {"required": ["kelvin"]},
+                    {"required": ["mirek"]}
+                ],
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1008,7 +956,26 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Recall a room or zone scene on a lighting controller such as Philips Hue or LIFX.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::SceneActivatable),
-            input_schema: json!({"type": "object", "required": ["scene_id"], "properties": {"scene_id": {"type": "string"}}}),
+            input_schema: json!({"type": "object", "required": ["scene_id"], "properties": {"scene_id": {"type": "string", "minLength": 1}}, "additionalProperties": false}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 5000,
+        },
+        CommandDescriptor {
+            name: "light.identify".into(),
+            title: "Identify Smart Light".into(),
+            description: "Blink or pulse a smart light to visually identify its physical fixture.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::Switchable),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "duration_sec": {"type": "number", "minimum": 0.5, "maximum": 30},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10}
+                },
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1017,10 +984,21 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "light.set_label".into(),
             title: "Rename Smart Light".into(),
-            description: "Set the display label directly on a local Wi-Fi bulb such as LIFX.".into(),
+            description: "Set the display label directly on a smart light.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::Switchable),
-            input_schema: json!({"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "label": {"type": "string", "minLength": 1, "maxLength": 64}
+                },
+                "anyOf": [
+                    {"required": ["name"]},
+                    {"required": ["label"]}
+                ],
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1029,10 +1007,27 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "light.set_room".into(),
             title: "Assign Light to Room".into(),
-            description: "Assign a local Wi-Fi bulb to a Room group stored on-device.".into(),
+            description: "Assign a smart light to a Room group or clear its room assignment.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::Switchable),
-            input_schema: json!({"type": "object", "required": ["room_name"], "properties": {"room_name": {"type": "string"}}}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "room_name": {"type": "string"},
+                    "clear_room": {"type": "boolean"}
+                },
+                "anyOf": [
+                    {
+                        "required": ["room_name"],
+                        "properties": { "room_name": {"type": "string", "minLength": 1} }
+                    },
+                    {
+                        "required": ["clear_room"],
+                        "properties": { "clear_room": {"const": true} }
+                    }
+                ],
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1044,7 +1039,7 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Set thermostat target mode ('off', 'heat', 'cool', or 'auto').".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ClimateControl),
-            input_schema: json!({"type": "object", "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["off", "heat", "cool", "auto"]}}}),
+            input_schema: json!({"type": "object", "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["off", "heat", "cool", "auto"]}}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1056,7 +1051,23 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Set target temperature in Fahrenheit or Celsius (or heat/cool band thresholds and optional mode).".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ClimateControl),
-            input_schema: json!({"type": "object", "properties": {"mode": {"type": "string", "enum": ["off", "heat", "cool", "auto"]}, "target_temp_f": {"type": "number", "minimum": 45, "maximum": 95}, "target_temp_c": {"type": "number", "minimum": 7, "maximum": 35}, "heat_setpoint_f": {"type": "number", "minimum": 45, "maximum": 90}, "cool_setpoint_f": {"type": "number", "minimum": 50, "maximum": 95}}}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["off", "heat", "cool", "auto"]},
+                    "target_temp_f": {"type": "number", "minimum": 45, "maximum": 95},
+                    "target_temp_c": {"type": "number", "minimum": 7, "maximum": 35},
+                    "heat_setpoint_f": {"type": "number", "minimum": 45, "maximum": 90},
+                    "cool_setpoint_f": {"type": "number", "minimum": 50, "maximum": 95}
+                },
+                "anyOf": [
+                    {"required": ["target_temp_f"]},
+                    {"required": ["target_temp_c"]},
+                    {"required": ["heat_setpoint_f"]},
+                    {"required": ["cool_setpoint_f"]}
+                ],
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1064,11 +1075,11 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         },
         CommandDescriptor {
             name: "climate.set_comfort_mode".into(),
-            title: "Set Ecobee Native Comfort Mode".into(),
-            description: "Switch an Ecobee thermostat's native HomeKit comfort mode ('home', 'sleep', or 'away').".into(),
+            title: "Set Thermostat Comfort Mode".into(),
+            description: "Switch a thermostat's comfort mode ('home', 'sleep', or 'away').".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ClimateControl),
-            input_schema: json!({"type": "object", "required": ["comfort_mode"], "properties": {"comfort_mode": {"type": "string", "enum": ["home", "sleep", "away"]}}}),
+            input_schema: json!({"type": "object", "required": ["comfort_mode"], "properties": {"comfort_mode": {"type": "string", "enum": ["home", "sleep", "away"]}}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1077,10 +1088,10 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "climate.resume_schedule".into(),
             title: "Resume Thermostat Schedule".into(),
-            description: "Clear any manual hold on an Ecobee thermostat and resume its active schedule over local HomeKit.".into(),
+            description: "Clear any manual hold on a thermostat and resume its active schedule.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ClimateControl),
-            input_schema: json!({"type": "object", "properties": {}}),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1089,10 +1100,47 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
         CommandDescriptor {
             name: "appliance.control".into(),
             title: "Control Smart Appliance".into(),
-            description: "Send a control action ('start', 'stop', 'pause', 'power_on', 'power_off', 'set_percentage', 'set_preset_mode', 'set_humidity', 'set_mode') to a supported appliance.".into(),
+            description: "Send a control action to a supported smart appliance or sound machine.".into(),
             required_scope: PermissionScope::Control,
             required_capability: Some(CapabilityKind::ApplianceControl),
-            input_schema: json!({"type": "object", "required": ["action"], "properties": {"action": {"type": "string", "enum": ["start", "stop", "pause", "power_on", "power_off", "set_percentage", "set_preset_mode", "set_humidity", "set_mode"]}, "program": {"type": "string"}, "percentage": {"type": "number"}, "humidity": {"type": "number"}, "mode": {"type": "string"}}}),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "stop", "pause", "power_on", "power_off",
+                            "set_percentage", "set_preset_mode", "set_humidity", "set_mode",
+                            "set_volume", "set_sound", "play_favorite", "play_routine",
+                            "set_color", "turn_light_off", "stop_sound", "turn_off",
+                            "set_toddler_lock", "set_clock", "set_routine_enabled", "refresh_routines"
+                        ]
+                    },
+                    "program": {"type": "string"},
+                    "percentage": {"type": "number", "minimum": 0, "maximum": 100},
+                    "humidity": {"type": "number", "minimum": 0, "maximum": 100},
+                    "mode": {"type": "string"},
+                    "preset_mode": {"type": "string"},
+                    "volume": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "sound": {"type": "string"},
+                    "sound_id": {"type": "integer"},
+                    "routine_id": {"type": "integer"},
+                    "favorite_id": {"type": "integer"},
+                    "routine_name": {"type": "string"},
+                    "favorite_name": {"type": "string"},
+                    "step": {"type": "integer", "minimum": 0},
+                    "r": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "g": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "b": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "brightness": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "enabled": {"type": "boolean"},
+                    "locked": {"type": "boolean"},
+                    "format": {"type": "string"},
+                    "military": {"type": "boolean"}
+                },
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: false,
@@ -1104,7 +1152,17 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Publish a payload to an MQTT broker topic.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object", "properties": {"topic": {"type": "string"}, "payload": {}, "retain": {"type": "boolean"}}}),
+            input_schema: json!({
+                "type": "object",
+                "required": ["topic", "payload"],
+                "properties": {
+                    "topic": {"type": "string", "minLength": 1},
+                    "payload": {},
+                    "retain": {"type": "boolean"},
+                    "qos": {"type": "integer", "minimum": 0, "maximum": 2}
+                },
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: false,
@@ -1536,7 +1594,33 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Create or update an application or bookmark in Sentinel's launcher registry.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object", "required": ["name", "url"]}),
+            input_schema: json!({
+                "type": "object",
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "required": ["app"],
+                        "properties": {
+                            "app": {
+                                "type": "object",
+                                "required": ["name", "url"],
+                                "properties": {
+                                    "name": {"type": "string", "minLength": 1},
+                                    "url": {"type": "string", "minLength": 1}
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["name", "url"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "url": {"type": "string", "minLength": 1}
+                        }
+                    }
+                ]
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1548,7 +1632,7 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Delete an application or bookmark from Sentinel's launcher registry.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object", "required": ["app_id"]}),
+            input_schema: json!({"type": "object", "required": ["app_id"], "properties": {"app_id": {"type": "string", "minLength": 1}}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1560,7 +1644,33 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Create or update a personal workspace layout, widgets, and theme override.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object", "required": ["name"]}),
+            input_schema: json!({
+                "type": "object",
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "required": ["workspace"],
+                        "properties": {
+                            "workspace": {
+                                "type": "object",
+                                "required": ["name"],
+                                "properties": {
+                                    "name": {"type": "string", "minLength": 1}
+                                }
+                            },
+                            "expected_revision": {"type": ["integer", "null"]}
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "expected_revision": {"type": ["integer", "null"]}
+                        }
+                    }
+                ]
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1572,7 +1682,17 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Subscribe to an RSS or Atom feed with automatic feed discovery and SSRF validation.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object", "required": ["url"]}),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {"type": "string", "minLength": 1},
+                    "title": {"type": ["string", "null"]},
+                    "category": {"type": ["string", "null"]},
+                    "collection": {"type": ["string", "null"]},
+                    "refresh_interval_secs": {"type": ["integer", "null"], "minimum": 60}
+                }
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1584,7 +1704,13 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             description: "Immediately refresh one or all RSS/Atom feed subscriptions.".into(),
             required_scope: PermissionScope::Control,
             required_capability: None,
-            input_schema: json!({"type": "object"}),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "feed_id": {"type": ["string", "null"]}
+                },
+                "additionalProperties": false
+            }),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,
@@ -1597,6 +1723,54 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             required_scope: PermissionScope::Control,
             required_capability: None,
             input_schema: json!({"type": "object"}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 5000,
+        },
+        CommandDescriptor {
+            name: "network.set_client_vlan_override".into(),
+            title: "Assign Client VLAN Override".into(),
+            description: "Assign or clear a Virtual Network / VLAN override for a LAN client on the network controller.".into(),
+            required_scope: PermissionScope::Admin,
+            required_capability: Some(CapabilityKind::NetworkConnectivity),
+            input_schema: json!({
+                "type": "object",
+                "required": ["mac"],
+                "properties": {
+                    "mac": {"type": "string", "minLength": 1},
+                    "network_id": {"type": ["string", "null"]},
+                    "network_name": {"type": ["string", "null"]},
+                    "clear": {"type": "boolean"},
+                    "reconnect": {"type": "boolean"},
+                    "name": {"type": ["string", "null"]}
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 15000,
+        },
+        CommandDescriptor {
+            name: "weather.refresh".into(),
+            title: "Refresh Weather Forecast".into(),
+            description: "Invalidate cached regional forecast and sync weather telemetry immediately.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::HealthReporting),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 10000,
+        },
+        CommandDescriptor {
+            name: "weather.clear_station".into(),
+            title: "Clear Local Weather Station".into(),
+            description: "Clear persisted local Personal Weather Station reading from the Weather provider.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: Some(CapabilityKind::HealthReporting),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
             output_schema: json!({"type": "object"}),
             requires_confirmation: false,
             idempotent: true,

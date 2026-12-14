@@ -195,8 +195,8 @@ export function ClimateTelemetryChartCard({ orderedThermostatIds }: { orderedThe
                     <div className="h-52 w-full animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
                 ) : chartData.length < 2 ? (
                     <p className="py-10 text-center text-[13px] text-[var(--text-muted)]">
-                        Gathering climate samples — live curves populate automatically as Ecobee reports
-                        changes.
+                        Gathering climate samples — live curves populate automatically as your thermostat
+                        reports changes.
                     </p>
                 ) : (
                     <>

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use sentinel_core::{
     AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
     IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    ResourceKind, SetupFlowDescriptor,
 };
 use sentinel_homekit::{HapPairingCredentials, HapVerifiedSession, normalize_hap_uuid};
 
@@ -463,6 +463,10 @@ pub fn parse_hap_accessories_to_resources(accessories_json: &Value) -> Vec<Disco
                     .with_events(["climate.updated"]),
             );
             capabilities.push(Capability::new(CapabilityKind::TemperatureSensing));
+            capabilities.push(
+                Capability::new(CapabilityKind::ClimateSchedule)
+                    .with_commands(["climate.set_comfort_mode", "climate.resume_schedule"]),
+            );
             if state_map.contains_key("humidity_pct") {
                 capabilities.push(Capability::new(CapabilityKind::HumiditySensing));
             }
@@ -476,6 +480,10 @@ pub fn parse_hap_accessories_to_resources(accessories_json: &Value) -> Vec<Disco
         } else {
             if state_map.contains_key("current_temp_f") {
                 capabilities.push(Capability::new(CapabilityKind::TemperatureSensing));
+                capabilities.push(
+                    Capability::new(CapabilityKind::ClimateSchedule)
+                        .with_commands(["climate.set_comfort_mode", "climate.resume_schedule"]),
+                );
             }
             if state_map.contains_key("occupied") {
                 capabilities.push(Capability::new(CapabilityKind::OccupancySensing));
@@ -535,6 +543,7 @@ impl IntegrationProvider for EcobeeProvider {
             }),
             supported_capabilities: vec![
                 CapabilityKind::ClimateControl,
+                CapabilityKind::ClimateSchedule,
                 CapabilityKind::TemperatureSensing,
                 CapabilityKind::HumiditySensing,
                 CapabilityKind::AirQualitySensing,
@@ -546,6 +555,34 @@ impl IntegrationProvider for EcobeeProvider {
                 "climate.set_comfort_mode".into(),
                 "climate.resume_schedule".into(),
             ],
+            ui_schema: json!({
+                "category": "climate",
+                "submit_label": "Save Ecobee Config",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "host", "label": "Thermostat IP / Hostname", "type": "text" },
+                    { "key": "port", "label": "HAP Port", "type": "number", "default": 3689 },
+                    { "key": "poll_interval_secs", "label": "Poll Interval (seconds)", "type": "number", "default": 15 }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "ecobee_hap_pair".into(),
+                title: "Pair Locally via 8-Digit HomeKit Code".into(),
+                description: "Reveal the 8-digit HomeKit setup code on your Ecobee thermostat screen and pair directly over local HAP-IP.".into(),
+                flow_type: "hap_pin".into(),
+                endpoint: Some("/api/v1/integrations/hap/pair".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["host", "port", "pin"],
+                    "properties": {
+                        "host": { "type": "string" },
+                        "port": { "type": "integer", "default": 3689 },
+                        "pin": { "type": "string" }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Pair Ecobee" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::Full,
             capabilities_exposed_by_sentinel: vec![
                 "Current & target temperature (°F/°C)".into(),
@@ -698,6 +735,7 @@ impl IntegrationProvider for EcobeeProvider {
                                 "climate.set_target_temperature",
                             ]),
                             Capability::new(CapabilityKind::TemperatureSensing),
+                            Capability::new(CapabilityKind::ClimateSchedule),
                             Capability::new(CapabilityKind::HumiditySensing),
                         ],
                         state: json!({

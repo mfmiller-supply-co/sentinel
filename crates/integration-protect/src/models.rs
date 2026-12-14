@@ -60,6 +60,15 @@ pub struct ProtectNvr {
     pub doorbells: Option<Value>,
     #[serde(default)]
     pub ports: Option<ProtectNvrPorts>,
+    #[serde(
+        default,
+        alias = "power_w",
+        alias = "powerWatts",
+        alias = "poePower",
+        alias = "poeWatts",
+        alias = "powerDraw"
+    )]
+    pub power_w: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -118,6 +127,24 @@ pub struct ProtectCamera {
     pub active_patrol_slot: Option<i32>,
     #[serde(default)]
     pub channels: Vec<ProtectCameraChannel>,
+    #[serde(
+        default,
+        alias = "power_w",
+        alias = "powerWatts",
+        alias = "poePower",
+        alias = "poeWatts",
+        alias = "powerDraw"
+    )]
+    pub power_w: Option<f64>,
+    #[serde(default)]
+    pub wired_connection_state: Option<ProtectWiredConnectionState>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectWiredConnectionState {
+    #[serde(default, alias = "poe_power")]
+    pub poe_power: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +167,15 @@ pub struct ProtectSpeakerSettings {
     pub are_system_sounds_enabled: bool,
     #[serde(default)]
     pub volume: u8,
+    #[serde(
+        default,
+        alias = "power_w",
+        alias = "powerWatts",
+        alias = "poePower",
+        alias = "poeWatts",
+        alias = "powerDraw"
+    )]
+    pub power_w: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -245,6 +281,15 @@ pub struct ProtectLight {
     pub is_pir_motion_detected: bool,
     #[serde(default)]
     pub light_device_settings: Option<ProtectLightSettings>,
+    #[serde(
+        default,
+        alias = "power_w",
+        alias = "powerWatts",
+        alias = "poePower",
+        alias = "poeWatts",
+        alias = "powerDraw"
+    )]
+    pub power_w: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -313,6 +358,15 @@ pub struct ProtectChime {
     pub firmware_version: Option<String>,
     #[serde(default)]
     pub volume: u8,
+    #[serde(
+        default,
+        alias = "power_w",
+        alias = "powerWatts",
+        alias = "poePower",
+        alias = "poeWatts",
+        alias = "powerDraw"
+    )]
+    pub power_w: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

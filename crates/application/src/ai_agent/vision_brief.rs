@@ -126,7 +126,9 @@ impl AppService {
         let mut used_model = "sentinel-local-heuristic".to_string();
 
         if rt.provider != "local"
-            && let Ok(jpeg) = self.fetch_resource_snapshot(actor, resource_id).await
+            && let Ok(jpeg) = self
+                .fetch_resource_snapshot(actor, resource_id, Some("main"))
+                .await
             && !jpeg.is_empty()
         {
             let prompt = build_vision_prompt(

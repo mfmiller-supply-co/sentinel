@@ -8,10 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use sentinel_application::{AppService, AuthSessionInfo};
+use sentinel_application::{
+    AppService, ArchitectureBusLane, ArchitectureConsumerNode, ArchitectureEdge,
+    ArchitectureMetricSummary, ArchitectureProviderNode, ArchitectureTopology, AuthSessionInfo,
+};
 use sentinel_core::{
-    CorrelationId, DomainError, PermissionScope, RelationshipKind, ResourceId, SpaceId, SpaceKind,
-    TransportKind, TrustState,
+    CorrelationId, DomainError, MetricValue, PermissionScope, RelationshipKind, ResourceId,
+    SpaceId, SpaceKind, TransportKind, TrustState,
 };
 
 #[derive(Clone)]
@@ -333,4 +336,159 @@ pub struct SetTrustStateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SetPreferenceRequest {
     pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureMetricSummaryDto {
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub sample_count: u64,
+    pub rate_per_min: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_value: Option<MetricValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_ts: Option<DateTime<Utc>>,
+}
+
+impl From<ArchitectureMetricSummary> for ArchitectureMetricSummaryDto {
+    fn from(m: ArchitectureMetricSummary) -> Self {
+        Self {
+            metric: m.metric,
+            unit: m.unit,
+            sample_count: m.sample_count,
+            rate_per_min: m.rate_per_min,
+            latest_value: m.latest_value,
+            latest_ts: m.latest_ts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureProviderNodeDto {
+    pub provider_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub locality: String,
+    pub instance_count: usize,
+    pub enabled_instances: usize,
+    pub health_status: String,
+    pub resource_count: usize,
+    pub capabilities: Vec<String>,
+    pub active_lanes: Vec<String>,
+    pub telemetry_samples_last_min: u64,
+}
+
+impl From<ArchitectureProviderNode> for ArchitectureProviderNodeDto {
+    fn from(p: ArchitectureProviderNode) -> Self {
+        Self {
+            provider_key: p.provider_key,
+            display_name: p.display_name,
+            category: p.category,
+            locality: p.locality,
+            instance_count: p.instance_count,
+            enabled_instances: p.enabled_instances,
+            health_status: p.health_status,
+            resource_count: p.resource_count,
+            capabilities: p.capabilities,
+            active_lanes: p.active_lanes,
+            telemetry_samples_last_min: p.telemetry_samples_last_min,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureBusLaneDto {
+    pub lane_id: String,
+    pub label: String,
+    pub description: String,
+    pub status: String,
+    pub throughput_per_min: u64,
+    pub total_count: u64,
+    #[serde(default)]
+    pub active_metrics: Vec<ArchitectureMetricSummaryDto>,
+    #[serde(default)]
+    pub media_providers: Vec<String>,
+    pub schema_validated_commands: usize,
+    pub tracked_resources: usize,
+    pub tracked_lan_clients: usize,
+}
+
+impl From<ArchitectureBusLane> for ArchitectureBusLaneDto {
+    fn from(l: ArchitectureBusLane) -> Self {
+        Self {
+            lane_id: l.lane_id,
+            label: l.label,
+            description: l.description,
+            status: l.status,
+            throughput_per_min: l.throughput_per_min,
+            total_count: l.total_count,
+            active_metrics: l.active_metrics.into_iter().map(Into::into).collect(),
+            media_providers: l.media_providers,
+            schema_validated_commands: l.schema_validated_commands,
+            tracked_resources: l.tracked_resources,
+            tracked_lan_clients: l.tracked_lan_clients,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureConsumerNodeDto {
+    pub consumer_id: String,
+    pub label: String,
+    pub status: String,
+    pub subscribed_lanes: Vec<String>,
+    pub active_count: u64,
+}
+
+impl From<ArchitectureConsumerNode> for ArchitectureConsumerNodeDto {
+    fn from(c: ArchitectureConsumerNode) -> Self {
+        Self {
+            consumer_id: c.consumer_id,
+            label: c.label,
+            status: c.status,
+            subscribed_lanes: c.subscribed_lanes,
+            active_count: c.active_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureEdgeDto {
+    pub from: String,
+    pub to: String,
+    pub lane_id: String,
+    pub rate_per_min: u64,
+}
+
+impl From<ArchitectureEdge> for ArchitectureEdgeDto {
+    fn from(e: ArchitectureEdge) -> Self {
+        Self {
+            from: e.from,
+            to: e.to,
+            lane_id: e.lane_id,
+            rate_per_min: e.rate_per_min,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArchitectureTopologyDto {
+    pub generated_at: DateTime<Utc>,
+    pub providers: Vec<ArchitectureProviderNodeDto>,
+    pub lanes: Vec<ArchitectureBusLaneDto>,
+    pub consumers: Vec<ArchitectureConsumerNodeDto>,
+    pub flows: Vec<ArchitectureEdgeDto>,
+}
+
+impl From<ArchitectureTopology> for ArchitectureTopologyDto {
+    fn from(t: ArchitectureTopology) -> Self {
+        Self {
+            generated_at: t.generated_at,
+            providers: t.providers.into_iter().map(Into::into).collect(),
+            lanes: t.lanes.into_iter().map(Into::into).collect(),
+            consumers: t.consumers.into_iter().map(Into::into).collect(),
+            flows: t.flows.into_iter().map(Into::into).collect(),
+        }
+    }
 }

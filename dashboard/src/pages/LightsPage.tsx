@@ -24,7 +24,13 @@ import {
     Wifi,
     WifiOff,
 } from "lucide-react";
-import { api, sentinelQueries, type HouseholdMemberSummary, type Resource } from "../api/client";
+import {
+    api,
+    sentinelQueries,
+    type HouseholdMemberSummary,
+    type IntegrationDescriptor,
+    type Resource,
+} from "../api/client";
 import { AdaptiveAndScenesPanel, UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import {
     AssignedMembersPills,
@@ -46,31 +52,40 @@ import {
     hasCap,
     isLightReachable,
     resolveLightRgb,
+    resolveLightRoomName,
+    supportsCommand,
     type HueScene,
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
 import { Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import {
-    extractUniFiClientWifiMap,
+    buildLanClientWifiMap,
     resolveBulbWifiInfo,
     type BulbWifiInfo,
     type UniFiClientWifiMap,
 } from "../lib/lightNetwork";
 
-function isLifxLight(light: Resource): boolean {
+function hasWifiCapableLight(light: Resource, descriptor?: IntegrationDescriptor | null): boolean {
+    if (descriptor?.setup_flows?.some((fl) => fl.flow_type === "wifi_migrate")) {
+        return true;
+    }
+    const st = asState(light);
     const meta = (light.metadata ?? {}) as Record<string, unknown>;
-    return light.manufacturer?.toLowerCase() === "lifx" || typeof meta.lifx_serial === "string";
+    return (
+        typeof st.ip === "string" ||
+        typeof meta.serial === "string" ||
+        typeof meta.mac === "string" ||
+        typeof meta.wifi_ssid === "string"
+    );
 }
 
-function isHueLight(light: Resource): boolean {
-    const meta = (light.metadata ?? {}) as Record<string, unknown>;
-    const m = (light.manufacturer ?? "").toLowerCase();
-    return meta.hue_rtype === "light" || m.includes("hue") || m.includes("signify") || m.includes("philips");
-}
-
-function canConfigureLight(light: Resource): boolean {
-    return isLifxLight(light) || isHueLight(light);
+function canConfigureLight(light: Resource, descriptor?: IntegrationDescriptor | null): boolean {
+    return (
+        supportsCommand(light, "light.set_label", descriptor) ||
+        supportsCommand(light, "light.set_room", descriptor) ||
+        supportsCommand(light, "light.identify", descriptor)
+    );
 }
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -126,12 +141,6 @@ interface UnifiedLightRoom {
 }
 
 function providerBrandLabel(r: Resource): string {
-    const m = (r.manufacturer ?? "").trim().toLowerCase();
-    const model = (r.model ?? "").trim().toLowerCase();
-    if (m.includes("lifx") || model.includes("lifx")) return "LIFX";
-    if (m.includes("hue") || m.includes("signify") || m.includes("philips") || model.includes("hue")) {
-        return "Hue";
-    }
     return r.manufacturer?.trim() || "Smart";
 }
 
@@ -436,6 +445,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
     defaultExpanded = false,
     householdMembers,
     wifiMap,
+    descriptorByInstance,
     onCommand,
     onConfigureLight,
     onAssignLight,
@@ -446,6 +456,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
     defaultExpanded?: boolean;
     householdMembers: HouseholdMemberSummary[];
     wifiMap: UniFiClientWifiMap;
+    descriptorByInstance: Map<string, IntegrationDescriptor>;
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
     onConfigureLight: (light: Resource) => void;
     onAssignLight: (light: Resource) => void;
@@ -909,32 +920,37 @@ const RoomContainerCard = memo(function RoomContainerCard({
                     {/* Nested Member Lamps */}
                     {showLamps && memberLights.length > 0 && (
                         <div className="grid min-w-0 gap-2.5 pt-0.5 sm:grid-cols-2">
-                            {memberLights.map((light) => (
-                                <LampTile
-                                    key={light.id}
-                                    light={light}
-                                    members={householdMembers}
-                                    wifiInfo={
-                                        isLifxLight(light)
-                                            ? resolveBulbWifiInfo(
-                                                  {
-                                                      metadata: (light.metadata ?? {}) as Record<
-                                                          string,
-                                                          unknown
-                                                      >,
-                                                      state: asState(light),
-                                                  },
-                                                  wifiMap,
-                                              )
-                                            : null
-                                    }
-                                    onAssign={() => onAssignLight(light)}
-                                    onConfigure={
-                                        canConfigureLight(light) ? () => onConfigureLight(light) : undefined
-                                    }
-                                    onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
-                                />
-                            ))}
+                            {memberLights.map((light) => {
+                                const lightDesc = descriptorByInstance.get(light.integration_instance_id);
+                                return (
+                                    <LampTile
+                                        key={light.id}
+                                        light={light}
+                                        members={householdMembers}
+                                        wifiInfo={
+                                            hasWifiCapableLight(light, lightDesc)
+                                                ? resolveBulbWifiInfo(
+                                                      {
+                                                          metadata: (light.metadata ?? {}) as Record<
+                                                              string,
+                                                              unknown
+                                                          >,
+                                                          state: asState(light),
+                                                      },
+                                                      wifiMap,
+                                                  )
+                                                : null
+                                        }
+                                        onAssign={() => onAssignLight(light)}
+                                        onConfigure={
+                                            canConfigureLight(light, lightDesc)
+                                                ? () => onConfigureLight(light)
+                                                : undefined
+                                        }
+                                        onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
+                                    />
+                                );
+                            })}
                         </div>
                     )}
                 </>
@@ -952,6 +968,30 @@ export function LightsPage() {
         queryFn: api.listHouseholdMembers,
         staleTime: 30_000,
     });
+    const { data: lanClientsResp } = useQuery({
+        queryKey: ["network-clients"],
+        queryFn: api.listLanClients,
+        staleTime: 30_000,
+    });
+    const { data: integrations = [] } = useQuery({
+        queryKey: ["integrations"],
+        queryFn: api.listIntegrations,
+        staleTime: 60_000,
+    });
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+        staleTime: 60_000,
+    });
+    const descriptorByInstance = useMemo(() => {
+        const descByKey = new Map(descriptors.map((d) => [d.provider_key, d]));
+        const map = new Map<string, IntegrationDescriptor>();
+        for (const inst of integrations) {
+            const desc = descByKey.get(inst.provider_key);
+            if (desc) map.set(inst.id, desc);
+        }
+        return map;
+    }, [descriptors, integrations]);
     const [assigningLight, setAssigningLight] = useState<Resource | null>(null);
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
     const [selectedRoomKey, setSelectedRoomKey] = useState<string>("__all__");
@@ -959,25 +999,29 @@ export function LightsPage() {
     const [expandEpoch, setExpandEpoch] = useState(0);
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
-    const [lifxModalOpen, setLifxModalOpen] = useState(
+    const [setupModalOpen, setSetupModalOpen] = useState(
         () => new URLSearchParams(window.location.search).get("setup") === "lifx",
     );
-    const [lifxModalTab, setLifxModalTab] = useState<"qr" | "discover" | "wifi">("qr");
-    const [editingLifxBulb, setEditingLifxBulb] = useState<Resource | null>(null);
-    const [editingHueBulb, setEditingHueBulb] = useState<Resource | null>(null);
+    const [setupModalTab, setSetupModalTab] = useState<"qr" | "discover" | "wifi">("qr");
+    const [editingWifiBulb, setEditingWifiBulb] = useState<Resource | null>(null);
+    const [editingGenericBulb, setEditingGenericBulb] = useState<Resource | null>(null);
 
-    const openAddLifx = (tab: "qr" | "discover" | "wifi" = "qr") => {
-        setEditingLifxBulb(null);
-        setLifxModalTab(tab);
-        setLifxModalOpen(true);
+    const openAddWifiBulb = (tab: "qr" | "discover" | "wifi" = "qr") => {
+        setEditingWifiBulb(null);
+        setSetupModalTab(tab);
+        setSetupModalOpen(true);
     };
 
     const openEditLight = (light: Resource) => {
-        if (isLifxLight(light)) {
-            setEditingLifxBulb(light);
-            setLifxModalOpen(true);
-        } else if (isHueLight(light)) {
-            setEditingHueBulb(light);
+        const desc = descriptorByInstance.get(light.integration_instance_id);
+        if (
+            hasWifiCapableLight(light, desc) &&
+            desc?.setup_flows?.some((fl) => fl.flow_type === "wifi_migrate" || fl.flow_type === "qr_code")
+        ) {
+            setEditingWifiBulb(light);
+            setSetupModalOpen(true);
+        } else if (canConfigureLight(light, desc)) {
+            setEditingGenericBulb(light);
         }
     };
 
@@ -1009,10 +1053,13 @@ export function LightsPage() {
             ),
     ).length;
 
-    const wifiMap = useMemo(() => extractUniFiClientWifiMap(resources), [resources]);
+    const wifiMap = useMemo(
+        () => buildLanClientWifiMap(lanClientsResp?.clients ?? [], resources),
+        [lanClientsResp, resources],
+    );
 
-    // Merge same-name LightGroups across brands (e.g. Philips Hue "Master" + LIFX "Master")
-    // into a single unified Room card with combined member lamps and cross-brand control fan-out.
+    // Merge same-name LightGroups across integrations into a single unified Room card
+    // with combined member lamps and cross-provider control fan-out.
     // Also prevents ghost duplicate room placements when a bulb moves rooms or is cleared to No Room.
     const { unifiedRooms, unassignedLights } = useMemo(() => {
         const assignedLightIds = new Set<string>();
@@ -1051,12 +1098,7 @@ export function LightsPage() {
                     const lMeta = (l.metadata ?? {}) as Record<string, unknown>;
                     if (lMeta.sentinel_room_cleared === true) return false;
                     // If the light carries an authoritative room name, ensure it matches this room
-                    const authRoom =
-                        typeof lMeta.lifx_room === "string"
-                            ? lMeta.lifx_room.trim().toLowerCase()
-                            : typeof lMeta.hue_room === "string"
-                              ? lMeta.hue_room.trim().toLowerCase()
-                              : "";
+                    const authRoom = resolveLightRoomName(l).trim().toLowerCase();
                     if (authRoom && authRoom !== rmNameKey) return false;
                     // A bulb belongs to at most one Room (Zones may still overlay)
                     return !roomAssignedLightIds.has(l.id);
@@ -1073,11 +1115,12 @@ export function LightsPage() {
                 }
             }
 
-            // Hide empty Hue / LIFX rooms (e.g. after moving or removing the last bulb)
-            const allHueOrLifx = groupRooms.every(
-                (rm) => providerBrandLabel(rm) === "Hue" || providerBrandLabel(rm) === "LIFX",
-            );
-            if (allHueOrLifx && memberList.length === 0) {
+            // Hide empty dynamically synced rooms (e.g. after moving or removing the last bulb)
+            const tracksMembers = groupRooms.every((rm) => {
+                const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+                return Array.isArray(rmMeta.member_light_external_ids);
+            });
+            if (tracksMembers && memberList.length === 0) {
                 continue;
             }
 
@@ -1205,7 +1248,7 @@ export function LightsPage() {
         const reachableUnassigned = unassignedLights.filter((l) => isLightReachable(l));
         const reachableLights = lights.filter((l) => isLightReachable(l));
         // Dispatch to room groups + unassigned bulbs rather than blasting every individual bulb
-        // concurrently so Hue Bridge Zigbee queues never saturate on whole-home presets.
+        // concurrently so bridge queues never saturate on whole-home presets.
         const targets =
             reachableRoomResources.length > 0
                 ? [...reachableRoomResources, ...reachableUnassigned]
@@ -1339,7 +1382,7 @@ export function LightsPage() {
                             </div>
                             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                                 {lights.length === 0
-                                    ? "Connect Philips Hue or LIFX bulbs"
+                                    ? "Connect smart lights in Integrations"
                                     : lightsOnCount === 0
                                       ? "All rooms off"
                                       : `${unifiedRooms.length} ${unifiedRooms.length === 1 ? "room" : "rooms"}`}
@@ -1385,7 +1428,7 @@ export function LightsPage() {
                         )}
                         <button
                             type="button"
-                            onClick={() => openAddLifx("qr")}
+                            onClick={() => openAddWifiBulb("qr")}
                             className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-3 text-xs font-semibold whitespace-nowrap text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/50"
                         >
                             <QrCode className="h-3.5 w-3.5" /> Scan Matter QR
@@ -1559,10 +1602,10 @@ export function LightsPage() {
             {rooms.length === 0 && lights.length === 0 ? (
                 <EmptyState
                     title="No lights connected yet"
-                    description="Scan a LIFX Matter QR code to add local Wi-Fi bulbs, or pair a Philips Hue Bridge in Integrations."
+                    description="Scan a Matter QR code to add local Wi-Fi bulbs, or pair a lighting bridge in Integrations."
                     action={
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                            <Button variant="primary" onClick={() => openAddLifx("qr")}>
+                            <Button variant="primary" onClick={() => openAddWifiBulb("qr")}>
                                 <QrCode className="h-4 w-4" /> Scan Matter QR
                             </Button>
                             <Link to="/integrations">
@@ -1608,6 +1651,7 @@ export function LightsPage() {
                                     defaultExpanded={activeRoomFilter !== "__all__" || expandAllRooms}
                                     householdMembers={householdMembers}
                                     wifiMap={wifiMap}
+                                    descriptorByInstance={descriptorByInstance}
                                     onCommand={dispatch}
                                     onConfigureLight={openEditLight}
                                     onAssignLight={setAssigningLight}
@@ -1637,32 +1681,37 @@ export function LightsPage() {
                                 Other Lights ({unassignedLights.length})
                             </h2>
                             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                                {unassignedLights.map((light) => (
-                                    <LampTile
-                                        key={light.id}
-                                        light={light}
-                                        members={householdMembers}
-                                        wifiInfo={
-                                            isLifxLight(light)
-                                                ? resolveBulbWifiInfo(
-                                                      {
-                                                          metadata: (light.metadata ?? {}) as Record<
-                                                              string,
-                                                              unknown
-                                                          >,
-                                                          state: asState(light),
-                                                      },
-                                                      wifiMap,
-                                                  )
-                                                : null
-                                        }
-                                        onAssign={() => setAssigningLight(light)}
-                                        onConfigure={
-                                            canConfigureLight(light) ? () => openEditLight(light) : undefined
-                                        }
-                                        onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
-                                    />
-                                ))}
+                                {unassignedLights.map((light) => {
+                                    const lightDesc = descriptorByInstance.get(light.integration_instance_id);
+                                    return (
+                                        <LampTile
+                                            key={light.id}
+                                            light={light}
+                                            members={householdMembers}
+                                            wifiInfo={
+                                                hasWifiCapableLight(light, lightDesc)
+                                                    ? resolveBulbWifiInfo(
+                                                          {
+                                                              metadata: (light.metadata ?? {}) as Record<
+                                                                  string,
+                                                                  unknown
+                                                              >,
+                                                              state: asState(light),
+                                                          },
+                                                          wifiMap,
+                                                      )
+                                                    : null
+                                            }
+                                            onAssign={() => setAssigningLight(light)}
+                                            onConfigure={
+                                                canConfigureLight(light, lightDesc)
+                                                    ? () => openEditLight(light)
+                                                    : undefined
+                                            }
+                                            onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
+                                        />
+                                    );
+                                })}
                             </div>
                         </div>
                     )}
@@ -1675,13 +1724,50 @@ export function LightsPage() {
                     />
                 ) : (
                     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                        {litLights.map((light) => (
+                        {litLights.map((light) => {
+                            const lightDesc = descriptorByInstance.get(light.integration_instance_id);
+                            return (
+                                <LampTile
+                                    key={light.id}
+                                    light={light}
+                                    members={householdMembers}
+                                    wifiInfo={
+                                        hasWifiCapableLight(light, lightDesc)
+                                            ? resolveBulbWifiInfo(
+                                                  {
+                                                      metadata: (light.metadata ?? {}) as Record<
+                                                          string,
+                                                          unknown
+                                                      >,
+                                                      state: asState(light),
+                                                  },
+                                                  wifiMap,
+                                              )
+                                            : null
+                                    }
+                                    onAssign={() => setAssigningLight(light)}
+                                    onConfigure={
+                                        canConfigureLight(light, lightDesc)
+                                            ? () => openEditLight(light)
+                                            : undefined
+                                    }
+                                    onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
+                                />
+                            );
+                        })}
+                    </div>
+                )
+            ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {lights.map((light) => {
+                        const lightDesc = descriptorByInstance.get(light.integration_instance_id);
+                        return (
                             <LampTile
                                 key={light.id}
                                 light={light}
                                 members={householdMembers}
                                 wifiInfo={
-                                    isLifxLight(light)
+                                    hasWifiCapableLight(light, lightDesc)
                                         ? resolveBulbWifiInfo(
                                               {
                                                   metadata: (light.metadata ?? {}) as Record<string, unknown>,
@@ -1693,70 +1779,48 @@ export function LightsPage() {
                                 }
                                 onAssign={() => setAssigningLight(light)}
                                 onConfigure={
-                                    canConfigureLight(light) ? () => openEditLight(light) : undefined
+                                    canConfigureLight(light, lightDesc)
+                                        ? () => openEditLight(light)
+                                        : undefined
                                 }
                                 onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
                             />
-                        ))}
-                    </div>
-                )
-            ) : (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {lights.map((light) => (
-                        <LampTile
-                            key={light.id}
-                            light={light}
-                            members={householdMembers}
-                            wifiInfo={
-                                isLifxLight(light)
-                                    ? resolveBulbWifiInfo(
-                                          {
-                                              metadata: (light.metadata ?? {}) as Record<string, unknown>,
-                                              state: asState(light),
-                                          },
-                                          wifiMap,
-                                      )
-                                    : null
-                            }
-                            onAssign={() => setAssigningLight(light)}
-                            onConfigure={canConfigureLight(light) ? () => openEditLight(light) : undefined}
-                            onCommand={(cmd, input) => dispatch(light.id, cmd, input)}
-                        />
-                    ))}
+                        );
+                    })}
                 </div>
             )}
 
-            {lifxModalOpen && (
+            {setupModalOpen && (
                 <LifxSetupModal
-                    key={editingLifxBulb?.id ?? lifxModalTab}
-                    open={lifxModalOpen}
+                    key={editingWifiBulb?.id ?? setupModalTab}
+                    open={setupModalOpen}
                     onOpenChange={(next) => {
-                        setLifxModalOpen(next);
-                        if (!next) setEditingLifxBulb(null);
+                        setSetupModalOpen(next);
+                        if (!next) setEditingWifiBulb(null);
                     }}
                     existingRooms={unifiedRooms.map((r) => r.name)}
-                    initialBulb={editingLifxBulb}
+                    initialBulb={editingWifiBulb}
                     currentRoom={
-                        editingLifxBulb
+                        editingWifiBulb
                             ? (unifiedRooms.find((u) =>
-                                  u.memberLights.some((m) => m.id === editingLifxBulb.id),
+                                  u.memberLights.some((m) => m.id === editingWifiBulb.id),
                               )?.name ?? "")
                             : ""
                     }
-                    initialTab={lifxModalTab}
+                    initialTab={setupModalTab}
                 />
             )}
 
-            {editingHueBulb && (
+            {editingGenericBulb && (
                 <HueLightEditModal
-                    key={editingHueBulb.id}
-                    light={editingHueBulb}
+                    key={editingGenericBulb.id}
+                    light={editingGenericBulb}
                     currentRoom={
-                        unifiedRooms.find((u) => u.memberLights.some((m) => m.id === editingHueBulb.id))
+                        unifiedRooms.find((u) => u.memberLights.some((m) => m.id === editingGenericBulb.id))
                             ?.name ?? ""
                     }
                     existingRooms={unifiedRooms.map((r) => r.name)}
-                    onClose={() => setEditingHueBulb(null)}
+                    onClose={() => setEditingGenericBulb(null)}
                 />
             )}
 

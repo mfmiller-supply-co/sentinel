@@ -110,7 +110,6 @@ impl AppService {
                 let resources = self.store().list_resources().await.unwrap_or_default();
                 let mut infra_devices = Vec::new();
                 let mut offline_infra = Vec::new();
-                let mut all_clients: Vec<Value> = Vec::new();
                 let mut total_poe_w = 0.0_f64;
 
                 for r in resources {
@@ -127,16 +126,13 @@ impl AppService {
                         .unwrap_or(r.health == ResourceHealth::Healthy);
                     let poe = r
                         .state
-                        .get("poe_watts")
+                        .get("poe_power_w")
+                        .or_else(|| r.state.get("power_w"))
+                        .or_else(|| r.state.get("poe_watts"))
                         .or_else(|| r.state.get("total_poe_watts"))
                         .and_then(Value::as_f64)
                         .unwrap_or(0.0);
                     total_poe_w += poe;
-                    if let Some(arr) = r.state.get("active_clients").and_then(Value::as_array) {
-                        for c in arr {
-                            all_clients.push(c.clone());
-                        }
-                    }
                     let role = r
                         .state
                         .get("device_role")
@@ -158,35 +154,46 @@ impl AppService {
                     }));
                 }
 
-                let total_clients = all_clients.len();
-                let guest_clients = all_clients
+                let lan_clients = self.runtime.list_lan_clients();
+                let total_clients = lan_clients.len();
+                let guest_clients = lan_clients
                     .iter()
-                    .filter(|c| c.get("is_guest").and_then(Value::as_bool) == Some(true))
+                    .filter(|c| {
+                        c.vlan_name
+                            .as_deref()
+                            .is_some_and(|v| v.to_ascii_lowercase().contains("guest"))
+                            || c.ssid
+                                .as_deref()
+                                .is_some_and(|s| s.to_ascii_lowercase().contains("guest"))
+                    })
                     .count();
-                let wired_clients = all_clients
-                    .iter()
-                    .filter(|c| c.get("is_wired").and_then(Value::as_bool) == Some(true))
-                    .count();
+                let wired_clients = lan_clients.iter().filter(|c| c.wired).count();
 
                 let matched_clients: Vec<Value> = if let Some(ref q) = client_query {
-                    all_clients
+                    lan_clients
                         .into_iter()
                         .filter(|c| {
                             let hay = format!(
-                                "{} {} {} {}",
-                                c.get("name").and_then(Value::as_str).unwrap_or(""),
-                                c.get("hostname").and_then(Value::as_str).unwrap_or(""),
-                                c.get("ip").and_then(Value::as_str).unwrap_or(""),
-                                c.get("essid").and_then(Value::as_str).unwrap_or(""),
+                                "{} {} {} {} {}",
+                                c.hostname.as_deref().unwrap_or(""),
+                                c.vendor.as_deref().unwrap_or(""),
+                                c.ip.as_deref().unwrap_or(""),
+                                c.ssid.as_deref().unwrap_or(""),
+                                c.vlan_name.as_deref().unwrap_or(""),
                             )
                             .to_ascii_lowercase();
                             q.split_whitespace()
                                 .any(|tok| tok.len() >= 2 && hay.contains(tok))
                         })
                         .take(15)
+                        .filter_map(|c| serde_json::to_value(c).ok())
                         .collect()
                 } else {
-                    all_clients.into_iter().take(12).collect()
+                    lan_clients
+                        .into_iter()
+                        .take(12)
+                        .filter_map(|c| serde_json::to_value(c).ok())
+                        .collect()
                 };
 
                 json!({
@@ -434,15 +441,21 @@ impl AppService {
                     }
                     if let Some(w) = r
                         .state
-                        .get("poe_watts")
+                        .get("poe_power_w")
+                        .or_else(|| r.state.get("power_w"))
+                        .or_else(|| r.state.get("poe_watts"))
                         .or_else(|| r.state.get("total_poe_watts"))
                         .and_then(Value::as_f64)
                     {
                         total_poe += w;
                     }
-                    if let Some(arr) = r.state.get("active_clients").and_then(Value::as_array) {
-                        total_clients = total_clients.max(arr.len());
+                    if let Some(cnt) = r.state.get("connected_clients").and_then(Value::as_u64) {
+                        total_clients = total_clients.max(cnt as usize);
                     }
+                }
+                let lan_count = self.runtime.list_lan_clients().len();
+                if lan_count > 0 {
+                    total_clients = lan_count;
                 }
 
                 let unread_articles = self

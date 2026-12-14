@@ -314,7 +314,7 @@ export function HomeKitPage() {
                                     ? "Try a different search term."
                                     : tab === "published"
                                       ? "Flip any switch in the Devices tab to publish it to Apple Home."
-                                      : "Connect UniFi Protect or another integration to share devices with Apple Home."
+                                      : "Connect an integration to share devices with Apple Home."
                             }
                             action={
                                 !query.trim() && tab === "bridgeable" ? (

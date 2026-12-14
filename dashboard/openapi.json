@@ -795,6 +795,23 @@
         }
       }
     },
+    "/api/v1/network/clients": {
+      "get": {
+        "tags": [],
+        "operationId": "get_network_clients",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkClientsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preferences": {
       "get": {
         "tags": [],
@@ -1245,6 +1262,23 @@
         }
       }
     },
+    "/api/v1/system/architecture": {
+      "get": {
+        "tags": [],
+        "operationId": "get_system_architecture",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchitectureTopologyDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/backup": {
       "post": {
         "tags": [],
@@ -1272,6 +1306,147 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SystemDiagnostics"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/telemetry/ingest": {
+      "post": {
+        "tags": [],
+        "operationId": "post_telemetry_ingest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryIngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryIngestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/telemetry/series": {
+      "get": {
+        "tags": [],
+        "operationId": "get_telemetry_series",
+        "parameters": [
+          {
+            "name": "metric",
+            "in": "query",
+            "description": "Canonical or legacy metric key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "metrics",
+            "in": "query",
+            "description": "Comma-separated list of metric keys",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource_id",
+            "in": "query",
+            "description": "Filter by resource UUID",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "asset_id",
+            "in": "query",
+            "description": "Filter by House asset ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider_key",
+            "in": "query",
+            "description": "Filter by integration provider key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Range start (RFC3339, default now-24h)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Range end (RFC3339, default now)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "resolution",
+            "in": "query",
+            "description": "auto | raw | 5m | 1h",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bucket_minutes",
+            "in": "query",
+            "description": "Optional aggregation bucket size in minutes",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max points returned (default 1000, max 5000)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetrySeriesResponse"
                 }
               }
             }
@@ -1611,6 +1786,273 @@
           "bridged_by_sentinel",
           "eligible_not_published"
         ]
+      },
+      "ArchitectureBusLaneDto": {
+        "type": "object",
+        "required": [
+          "lane_id",
+          "label",
+          "description",
+          "status",
+          "throughput_per_min",
+          "total_count",
+          "schema_validated_commands",
+          "tracked_resources",
+          "tracked_lan_clients"
+        ],
+        "properties": {
+          "active_metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchitectureMetricSummaryDto"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lane_id": {
+            "type": "string"
+          },
+          "media_providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "schema_validated_commands": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          },
+          "throughput_per_min": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tracked_lan_clients": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tracked_resources": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ArchitectureConsumerNodeDto": {
+        "type": "object",
+        "required": [
+          "consumer_id",
+          "label",
+          "status",
+          "subscribed_lanes",
+          "active_count"
+        ],
+        "properties": {
+          "active_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "consumer_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subscribed_lanes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ArchitectureEdgeDto": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "lane_id",
+          "rate_per_min"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "lane_id": {
+            "type": "string"
+          },
+          "rate_per_min": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "ArchitectureMetricSummaryDto": {
+        "type": "object",
+        "required": [
+          "metric",
+          "sample_count",
+          "rate_per_min"
+        ],
+        "properties": {
+          "latest_ts": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "latest_value": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MetricValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metric": {
+            "type": "string"
+          },
+          "rate_per_min": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sample_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ArchitectureProviderNodeDto": {
+        "type": "object",
+        "required": [
+          "provider_key",
+          "display_name",
+          "category",
+          "locality",
+          "instance_count",
+          "enabled_instances",
+          "health_status",
+          "resource_count",
+          "capabilities",
+          "active_lanes",
+          "telemetry_samples_last_min"
+        ],
+        "properties": {
+          "active_lanes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "enabled_instances": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "health_status": {
+            "type": "string"
+          },
+          "instance_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "locality": {
+            "type": "string"
+          },
+          "provider_key": {
+            "type": "string"
+          },
+          "resource_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "telemetry_samples_last_min": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ArchitectureTopologyDto": {
+        "type": "object",
+        "required": [
+          "generated_at",
+          "providers",
+          "lanes",
+          "consumers",
+          "flows"
+        ],
+        "properties": {
+          "consumers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchitectureConsumerNodeDto"
+            }
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchitectureEdgeDto"
+            }
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lanes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchitectureBusLaneDto"
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchitectureProviderNodeDto"
+            }
+          }
+        }
       },
       "AuditRecordDto": {
         "type": "object",
@@ -2258,7 +2700,13 @@
           "battery_monitoring",
           "storage_monitoring",
           "floodlight",
-          "chime"
+          "chime",
+          "multi_lens",
+          "sound_machine",
+          "network_gateway",
+          "guest_wifi",
+          "climate_schedule",
+          "barometric_pressure"
         ]
       },
       "CommandDescriptor": {
@@ -2624,6 +3072,75 @@
             "type": "string"
           }
         }
+      },
+      "DetectionKind": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "person"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "vehicle"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "package"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "animal"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "ring"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "motion"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "audio"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "smoke"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "co"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "other"
+            ],
+            "properties": {
+              "other": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       },
       "DiscoveredNetworkDevice": {
         "type": "object",
@@ -3185,12 +3702,19 @@
           "provider_key": {
             "type": "string"
           },
+          "setup_flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SetupFlowDescriptor"
+            }
+          },
           "supported_capabilities": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CapabilityKind"
             }
           },
+          "ui_schema": {},
           "vendor_app_dependencies": {
             "type": "array",
             "items": {
@@ -3354,6 +3878,65 @@
           }
         }
       },
+      "MetricValue": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bool"
+                ]
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
       "NativeAppleHomeSupport": {
         "type": "string",
         "enum": [
@@ -3362,6 +3945,25 @@
           "full",
           "matter_native"
         ]
+      },
+      "NetworkClientsResponse": {
+        "type": "object",
+        "required": [
+          "clients",
+          "updated_at"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NormalizedLanClient"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "NetworkRequirement": {
         "type": "object",
@@ -3391,6 +3993,81 @@
           },
           "target": {
             "type": "string"
+          }
+        }
+      },
+      "NormalizedLanClient": {
+        "type": "object",
+        "description": "Canonical LAN client presence record published on the State Bus without raw vendor blobs.",
+        "required": [
+          "mac",
+          "last_seen",
+          "source_provider"
+        ],
+        "properties": {
+          "ap_or_switch_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "mac": {
+            "type": "string"
+          },
+          "rssi_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "source_provider": {
+            "type": "string"
+          },
+          "ssid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vlan_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "vlan_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wired": {
+            "type": "boolean"
           }
         }
       },
@@ -3974,6 +4651,45 @@
           }
         }
       },
+      "SetupFlowDescriptor": {
+        "type": "object",
+        "description": "Declarative setup flow descriptor rendered by dynamic schema-driven UI forms.",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "flow_type"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flow_type": {
+            "type": "string",
+            "description": "One of: `\"form\"`, `\"lan_discover\"`, `\"qr_code\"`, `\"pair_button\"`, `\"hap_pin\"`, `\"wifi_migrate\"`"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_schema": {},
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "ui_schema": {}
+        }
+      },
       "Space": {
         "type": "object",
         "required": [
@@ -4049,6 +4765,122 @@
           "unknown",
           "offline"
         ]
+      },
+      "StreamEndpoint": {
+        "type": "object",
+        "description": "Canonical provisioned stream descriptor for a camera lens.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "codec_audio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "codec_video": {
+            "type": "string"
+          },
+          "fps": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "lens_id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/StreamSource"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "StreamSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "url",
+              "transport"
+            ],
+            "properties": {
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "rtsp"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "url",
+              "transport"
+            ],
+            "properties": {
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "hls"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "signaling_url",
+              "transport"
+            ],
+            "properties": {
+              "signaling_url": {
+                "type": "string"
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "web_rtc"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "url",
+              "transport"
+            ],
+            "properties": {
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "mjpeg"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "Transport-tagged media stream endpoint returned by `CameraMediaProvider`."
       },
       "SubscriptionFilter": {
         "type": "object",
@@ -4204,6 +5036,283 @@
           "stopped",
           "failed"
         ]
+      },
+      "TelemetryIngestItem": {
+        "type": "object",
+        "required": [
+          "metric",
+          "value"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": "string"
+          },
+          "provider_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ts": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "$ref": "#/components/schemas/TelemetryIngestValue"
+          }
+        }
+      },
+      "TelemetryIngestRequest": {
+        "type": "object",
+        "required": [
+          "samples"
+        ],
+        "properties": {
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TelemetryIngestItem"
+            }
+          }
+        }
+      },
+      "TelemetryIngestResponse": {
+        "type": "object",
+        "required": [
+          "accepted",
+          "sample_ids"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sample_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TelemetryIngestValue": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MetricValue"
+          },
+          {
+            "type": "number",
+            "format": "double"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "TelemetrySample": {
+        "type": "object",
+        "required": [
+          "id",
+          "ts",
+          "provider_key",
+          "metric",
+          "value"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "String asset ID matching `HouseAsset.id` (`house_assets.id TEXT`)"
+          },
+          "id": {
+            "type": "string",
+            "description": "String ID (defaults to UUIDv7 string; preserves legacy `house_observations` IDs such as `\"obs-...\"`)"
+          },
+          "integration_instance_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "metric": {
+            "type": "string",
+            "description": "Canonical dot/snake metric key (see `metrics` constants)"
+          },
+          "provider_key": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string",
+            "description": "Aggregation resolution: `\"raw\"`, `\"5m\"`, `\"1h\"`"
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tags": {
+            "type": "object",
+            "description": "Low-cardinality tags (e.g., `{\"lens\": \"main\", \"room\": \"Kitchen\", \"quality\": \"measured\"}`)",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "$ref": "#/components/schemas/MetricValue"
+          }
+        }
+      },
+      "TelemetrySeriesPoint": {
+        "type": "object",
+        "required": [
+          "ts",
+          "sample_count"
+        ],
+        "properties": {
+          "max_num": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "min_num": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sample_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value_bool": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "value_num": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "value_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TelemetrySeriesResponse": {
+        "type": "object",
+        "required": [
+          "metric",
+          "resolution",
+          "points"
+        ],
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TelemetrySeriesPoint"
+            }
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "ToggleIntegrationRequest": {
         "type": "object",
@@ -4948,6 +6057,24 @@
                 "type": "string",
                 "enum": [
                   "device_command"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sample",
+              "type"
+            ],
+            "properties": {
+              "sample": {
+                "$ref": "#/components/schemas/TelemetrySample"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "telemetry_sample"
                 ]
               }
             }

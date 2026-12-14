@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
     AlertTriangle,
     Battery,
@@ -8,14 +8,12 @@ import {
     DoorOpen,
     Droplets,
     Flame,
-    KeyRound,
     Lock,
     Minus,
     Music2,
     Pause,
     Play,
     Plus,
-    Radio,
     ShieldAlert,
     ShieldCheck,
     SkipBack,
@@ -28,10 +26,21 @@ import {
     Warehouse,
     Zap,
 } from "lucide-react";
-import { api, SentinelApiError, type IntegrationInstance, type Resource } from "../api/client";
+import {
+    api,
+    SentinelApiError,
+    type IntegrationDescriptor,
+    type IntegrationInstance,
+    type Resource,
+} from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
-import { Badge, Button, HapticTapButton, IosSwitch } from "./ui";
+import { SchemaConfigForm } from "./SchemaConfigForm";
+import { Badge, Button, HapticTapButton } from "./ui";
+
+function hasCap(r: Resource, cap: string): boolean {
+    return r.capabilities.some((c) => (c.kind as string) === cap);
+}
 
 function asState(r: Resource): Record<string, unknown> {
     return typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
@@ -49,7 +58,9 @@ function asStr(v: unknown): string | null {
     return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
 }
 
-interface SetupCardProps {
+export interface SetupCardProps {
+    descriptor?: IntegrationDescriptor | null;
+    providerKey?: string;
     instance: IntegrationInstance | null;
     resourceCount: number;
     onConnected: () => void;
@@ -122,9 +133,9 @@ function ConnectedMiniBanner({
     );
 }
 
-// ── 1. Setup Card: Native MQTT 3.1.1 Bridge ──────────────────────────────────
-
-export function MqttBridgeSetupCard({
+export function SchemaHardwareSetupCard({
+    descriptor: providedDescriptor,
+    providerKey,
     instance,
     resourceCount,
     onConnected,
@@ -133,35 +144,10 @@ export function MqttBridgeSetupCard({
     restarting,
     deleting,
 }: SetupCardProps) {
-    const [name, setName] = useState("Local MQTT Broker");
-    const [host, setHost] = useState("192.168.1.50");
-    const [port, setPort] = useState("1883");
-    const [username, setUsername] = useState("");
-    const [password, setPassword] = useState("");
-    const [discoveryPrefix, setDiscoveryPrefix] = useState("homeassistant");
-    const [enableHa, setEnableHa] = useState(true);
-    const [enableZ2m, setEnableZ2m] = useState(true);
-    const [devices, setDevices] = useState<
-        Array<{
-            id: string;
-            name: string;
-            kind: string;
-            state_topic: string;
-            command_topic: string;
-            payload_on: string;
-            payload_off: string;
-        }>
-    >([]);
-    const [error, setError] = useState<string | null>(null);
-
-    const createMut = useMutation({
-        mutationFn: api.createIntegration,
-        onSuccess: () => {
-            setError(null);
-            toast.ok("Connected MQTT 3.1.1 Bridge");
-            onConnected();
-        },
-        onError: (err) => setError(err instanceof Error ? err.message : "Failed to connect MQTT broker"),
+    const { data: descriptors = [] } = useQuery({
+        queryKey: ["integration-descriptors"],
+        queryFn: api.listIntegrationDescriptors,
+        enabled: !providedDescriptor && Boolean(providerKey) && !instance,
     });
 
     if (instance) {
@@ -177,819 +163,31 @@ export function MqttBridgeSetupCard({
         );
     }
 
-    const handleSubmit = (e: FormEvent) => {
-        e.preventDefault();
-        if (!host.trim()) {
-            setError("Enter your MQTT broker host or IP address.");
-            return;
-        }
-        setError(null);
-        createMut.mutate({
-            provider_key: "mqtt_bridge",
-            name: name.trim() || "Local MQTT Broker",
-            enabled: true,
-            config: {
-                host: host.trim(),
-                port: Number(port) || 1883,
-                username: username.trim() || undefined,
-                password: password || undefined,
-                discovery_prefix: discoveryPrefix.trim() || "homeassistant",
-                enable_ha_discovery: enableHa,
-                enable_zigbee2mqtt: enableZ2m,
-                devices: devices
-                    .filter((d) => d.name.trim() && d.state_topic.trim())
-                    .map((d) => ({
-                        id: d.id,
-                        name: d.name.trim(),
-                        kind: d.kind,
-                        state_topic: d.state_topic.trim(),
-                        command_topic: d.command_topic.trim() || undefined,
-                        payload_on: d.payload_on.trim() || "ON",
-                        payload_off: d.payload_off.trim() || "OFF",
-                    })),
-            },
-        });
-    };
+    const descriptor =
+        providedDescriptor ??
+        (providerKey ? descriptors.find((d) => d.provider_key === providerKey) : undefined);
+
+    if (!descriptor) {
+        return (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 text-xs text-[var(--text-muted)]">
+                Loading integration schema…
+            </div>
+        );
+    }
 
     return (
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <div className="space-y-3">
             <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3 text-xs text-[var(--text-secondary)]">
-                Pure-Rust local <strong>MQTT 3.1.1</strong> client. Auto-imports <strong>Zigbee2MQTT</strong>,{" "}
-                <strong>Home Assistant Discovery</strong>, ESPHome, Ratgdo, Shelly, water leak sensors, and
-                contact sensors over one TCP connection.
+                {descriptor.description}
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Broker Host / IP
-                    </label>
-                    <input
-                        value={host}
-                        onChange={(e) => setHost(e.target.value)}
-                        placeholder="192.168.1.50 or mosquitto.local"
-                        required
-                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Port
-                    </label>
-                    <input
-                        value={port}
-                        onChange={(e) => setPort(e.target.value)}
-                        placeholder="1883"
-                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Username (optional)
-                    </label>
-                    <input
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder="mqtt"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Password (optional)
-                    </label>
-                    <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2">
-                    <span className="text-xs font-medium text-[var(--text-primary)]">HA Discovery</span>
-                    <IosSwitch
-                        size="sm"
-                        checked={enableHa}
-                        onChange={setEnableHa}
-                        ariaLabel="Enable HA Discovery"
-                    />
-                </div>
-                <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2">
-                    <span className="text-xs font-medium text-[var(--text-primary)]">Zigbee2MQTT</span>
-                    <IosSwitch
-                        size="sm"
-                        checked={enableZ2m}
-                        onChange={setEnableZ2m}
-                        ariaLabel="Enable Zigbee2MQTT"
-                    />
-                </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Bridge Name
-                    </label>
-                    <input
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Discovery Prefix
-                    </label>
-                    <input
-                        value={discoveryPrefix}
-                        onChange={(e) => setDiscoveryPrefix(e.target.value)}
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-            </div>
-
-            <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                        Custom MQTT Topics (optional)
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() =>
-                            setDevices((prev) => [
-                                ...prev,
-                                {
-                                    id: `dev-${prev.length + 1}`,
-                                    name: "",
-                                    kind: "leak_sensor",
-                                    state_topic: "",
-                                    command_topic: "",
-                                    payload_on: "ON",
-                                    payload_off: "OFF",
-                                },
-                            ])
-                        }
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)]"
-                    >
-                        <Plus className="h-3 w-3" /> Add Custom Topic
-                    </button>
-                </div>
-                {devices.map((d, idx) => (
-                    <div
-                        key={d.id}
-                        className="grid grid-cols-1 gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-2.5 sm:grid-cols-12"
-                    >
-                        <input
-                            value={d.name}
-                            onChange={(e) =>
-                                setDevices((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
-                                )
-                            }
-                            placeholder="Water Heater Leak"
-                            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs sm:col-span-4"
-                        />
-                        <select
-                            value={d.kind}
-                            onChange={(e) =>
-                                setDevices((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, kind: e.target.value } : x)),
-                                )
-                            }
-                            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs sm:col-span-3"
-                        >
-                            <option value="leak_sensor">Leak Sensor</option>
-                            <option value="contact_sensor">Door / Window</option>
-                            <option value="switch">Switch / Plug</option>
-                            <option value="light">Light</option>
-                            <option value="lock">Smart Lock</option>
-                            <option value="garage_door">Garage Door</option>
-                        </select>
-                        <input
-                            value={d.state_topic}
-                            onChange={(e) =>
-                                setDevices((prev) =>
-                                    prev.map((x, i) =>
-                                        i === idx ? { ...x, state_topic: e.target.value } : x,
-                                    ),
-                                )
-                            }
-                            placeholder="zigbee2mqtt/leak_basement"
-                            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[11px] sm:col-span-4"
-                        />
-                        <button
-                            type="button"
-                            aria-label="Remove topic"
-                            onClick={() => setDevices((prev) => prev.filter((_, i) => i !== idx))}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--status-err)] sm:col-span-1"
-                        >
-                            <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                    </div>
-                ))}
-            </div>
-
-            {error && <div className="text-xs text-[var(--status-err)]">{error}</div>}
-            <Button type="submit" variant="primary" disabled={createMut.isPending} className="w-full">
-                <Radio className="h-4 w-4" />
-                {createMut.isPending ? "Connecting Broker…" : "Connect MQTT Bridge"}
-            </Button>
-        </form>
-    );
-}
-
-// ── 2. Setup Card: Whole-Home Media (Sonos, Plex, Apple TV) ──────────────────
-
-export function MediaHubSetupCard({
-    instance,
-    resourceCount,
-    onConnected,
-    onRestart,
-    onDelete,
-    restarting,
-    deleting,
-}: SetupCardProps) {
-    const [sonos, setSonos] = useState<Array<{ id: string; name: string; ip: string }>>([
-        { id: "living-room", name: "Living Room Sonos", ip: "" },
-    ]);
-    const [plexUrl, setPlexUrl] = useState("");
-    const [plexToken, setPlexToken] = useState("");
-    const [pauseOnDoorbell, setPauseOnDoorbell] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-
-    const createMut = useMutation({
-        mutationFn: api.createIntegration,
-        onSuccess: () => {
-            setError(null);
-            toast.ok("Connected Whole-Home Media Hub");
-            onConnected();
-        },
-        onError: (err) => setError(err instanceof Error ? err.message : "Failed to connect Media Hub"),
-    });
-
-    if (instance) {
-        return (
-            <ConnectedMiniBanner
-                instance={instance}
-                resourceCount={resourceCount}
-                onRestart={onRestart}
-                onDelete={onDelete}
-                restarting={restarting}
-                deleting={deleting}
+            <SchemaConfigForm
+                descriptor={descriptor}
+                onConnected={(inst) => {
+                    toast.ok(`Connected ${inst?.name ?? descriptor.display_name}`);
+                    onConnected();
+                }}
             />
-        );
-    }
-
-    const handleSubmit = (e: FormEvent) => {
-        e.preventDefault();
-        const validSonos = sonos
-            .filter((s) => s.name.trim() && s.ip.trim())
-            .map((s) => ({
-                id: s.id || s.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-                name: s.name.trim(),
-                ip: s.ip.trim(),
-                port: 1400,
-            }));
-        if (validSonos.length === 0 && !plexUrl.trim()) {
-            setError("Add at least one Sonos speaker IP or your local Plex Media Server URL.");
-            return;
-        }
-        setError(null);
-        createMut.mutate({
-            provider_key: "media_hub",
-            name: "Whole-Home Media",
-            enabled: true,
-            config: {
-                sonos_speakers: validSonos,
-                plex_url: plexUrl.trim() || undefined,
-                plex_token: plexToken.trim() || undefined,
-                pause_on_doorbell: pauseOnDoorbell,
-            },
-        });
-    };
-
-    return (
-        <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3 text-xs text-[var(--text-secondary)]">
-                Direct local <strong>Sonos UPnP/SOAP</strong> playback &amp; volume control plus live{" "}
-                <strong>Plex Media Server</strong> Now Playing sessions. Zero cloud accounts required.
-            </div>
-            <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                        Sonos Speakers (Local IP · Port 1400)
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() =>
-                            setSonos((prev) => [
-                                ...prev,
-                                { id: `sonos-${prev.length + 1}`, name: "", ip: "" },
-                            ])
-                        }
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)]"
-                    >
-                        <Plus className="h-3 w-3" /> Add Speaker
-                    </button>
-                </div>
-                {sonos.map((sp, idx) => (
-                    <div key={sp.id} className="grid grid-cols-12 gap-1.5">
-                        <input
-                            value={sp.name}
-                            onChange={(e) =>
-                                setSonos((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
-                                )
-                            }
-                            placeholder="Living Room Beam"
-                            className="col-span-6 h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)]"
-                        />
-                        <input
-                            value={sp.ip}
-                            onChange={(e) =>
-                                setSonos((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, ip: e.target.value } : x)),
-                                )
-                            }
-                            placeholder="192.168.1.85"
-                            className="col-span-5 h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 font-mono text-xs text-[var(--text-primary)]"
-                        />
-                        <button
-                            type="button"
-                            aria-label="Remove speaker"
-                            onClick={() => setSonos((prev) => prev.filter((_, i) => i !== idx))}
-                            className="col-span-1 flex h-9 items-center justify-center text-[var(--text-muted)] hover:text-[var(--status-err)]"
-                        >
-                            <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                    </div>
-                ))}
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Plex Server URL (optional)
-                    </label>
-                    <input
-                        value={plexUrl}
-                        onChange={(e) => setPlexUrl(e.target.value)}
-                        placeholder="http://192.168.1.20:32400"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        X-Plex-Token (optional)
-                    </label>
-                    <input
-                        type="password"
-                        value={plexToken}
-                        onChange={(e) => setPlexToken(e.target.value)}
-                        placeholder="••••••••"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs text-[var(--text-primary)]"
-                    />
-                </div>
-            </div>
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-2.5">
-                <div>
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                        Pause on Doorbell Ring
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                        Automatically pause speakers when your doorbell rings.
-                    </div>
-                </div>
-                <IosSwitch
-                    size="sm"
-                    checked={pauseOnDoorbell}
-                    onChange={setPauseOnDoorbell}
-                    ariaLabel="Pause media on doorbell"
-                />
-            </div>
-            {error && <div className="text-xs text-[var(--status-err)]">{error}</div>}
-            <Button type="submit" variant="primary" disabled={createMut.isPending} className="w-full">
-                <Music2 className="h-4 w-4" />
-                {createMut.isPending ? "Connecting Media…" : "Connect Whole-Home Media"}
-            </Button>
-        </form>
-    );
-}
-
-// ── 3. Setup Card: Smart Locks & Garage Doors ────────────────────────────────
-
-export function LocksGarageSetupCard({
-    instance,
-    resourceCount,
-    onConnected,
-    onRestart,
-    onDelete,
-    restarting,
-    deleting,
-}: SetupCardProps) {
-    const [entries, setEntries] = useState<
-        Array<{
-            id: string;
-            name: string;
-            kind: "lock" | "garage_door";
-            backend: "ratgdo" | "opengarage" | "http_rest" | "webhook";
-            base_url: string;
-            api_token: string;
-            auto_lock_seconds: string;
-        }>
-    >([
-        {
-            id: "garage-1",
-            name: "Main Garage Door",
-            kind: "garage_door",
-            backend: "ratgdo",
-            base_url: "",
-            api_token: "",
-            auto_lock_seconds: "300",
-        },
-    ]);
-    const [error, setError] = useState<string | null>(null);
-
-    const createMut = useMutation({
-        mutationFn: api.createIntegration,
-        onSuccess: () => {
-            setError(null);
-            toast.ok("Connected Smart Locks & Garage Doors");
-            onConnected();
-        },
-        onError: (err) => setError(err instanceof Error ? err.message : "Failed to connect Locks & Garage"),
-    });
-
-    if (instance) {
-        return (
-            <ConnectedMiniBanner
-                instance={instance}
-                resourceCount={resourceCount}
-                onRestart={onRestart}
-                onDelete={onDelete}
-                restarting={restarting}
-                deleting={deleting}
-            />
-        );
-    }
-
-    const handleSubmit = (e: FormEvent) => {
-        e.preventDefault();
-        const valid = entries
-            .filter((x) => x.name.trim() && x.base_url.trim())
-            .map((x) => ({
-                id: x.id,
-                name: x.name.trim(),
-                kind: x.kind,
-                backend: x.backend,
-                base_url: x.base_url.trim(),
-                api_token: x.api_token.trim() || undefined,
-                auto_lock_seconds: Math.max(0, Number(x.auto_lock_seconds) || 0),
-            }));
-        if (valid.length === 0) {
-            setError("Add at least one Smart Lock or Garage Door with a name and local URL.");
-            return;
-        }
-        setError(null);
-        createMut.mutate({
-            provider_key: "locks_garage",
-            name: "Locks & Garage Doors",
-            enabled: true,
-            config: { entries: valid },
-        });
-    };
-
-    return (
-        <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-[var(--text-secondary)]">
-                Connect local <strong>Ratgdo</strong>, <strong>OpenGarage</strong>, or REST smart locks.
-                Unlock and Open actions always enforce server-side confirmation tokens and Policy Firewall
-                checks.
-            </div>
-            <div className="space-y-2.5">
-                {entries.map((entry, idx) => (
-                    <div
-                        key={entry.id}
-                        className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3"
-                    >
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <input
-                                value={entry.name}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
-                                    )
-                                }
-                                placeholder="Front Door Lock / Garage"
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs"
-                            />
-                            <select
-                                value={entry.kind}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) =>
-                                            i === idx
-                                                ? { ...x, kind: e.target.value as "lock" | "garage_door" }
-                                                : x,
-                                        ),
-                                    )
-                                }
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs"
-                            >
-                                <option value="garage_door">Garage Door</option>
-                                <option value="lock">Smart Lock</option>
-                            </select>
-                            <select
-                                value={entry.backend}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) =>
-                                            i === idx
-                                                ? {
-                                                      ...x,
-                                                      backend: e.target.value as
-                                                          | "ratgdo"
-                                                          | "opengarage"
-                                                          | "http_rest"
-                                                          | "webhook",
-                                                  }
-                                                : x,
-                                        ),
-                                    )
-                                }
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs"
-                            >
-                                <option value="ratgdo">Ratgdo (Local ESPHome)</option>
-                                <option value="opengarage">OpenGarage</option>
-                                <option value="http_rest">Local REST Bridge</option>
-                                <option value="webhook">Webhook</option>
-                            </select>
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                            <input
-                                value={entry.base_url}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) =>
-                                            i === idx ? { ...x, base_url: e.target.value } : x,
-                                        ),
-                                    )
-                                }
-                                placeholder="http://192.168.1.92"
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs sm:col-span-6"
-                            />
-                            <input
-                                type="password"
-                                value={entry.api_token}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) =>
-                                            i === idx ? { ...x, api_token: e.target.value } : x,
-                                        ),
-                                    )
-                                }
-                                placeholder="Device key / token (optional)"
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs sm:col-span-4"
-                            />
-                            <input
-                                type="number"
-                                min={0}
-                                value={entry.auto_lock_seconds}
-                                onChange={(e) =>
-                                    setEntries((prev) =>
-                                        prev.map((x, i) =>
-                                            i === idx ? { ...x, auto_lock_seconds: e.target.value } : x,
-                                        ),
-                                    )
-                                }
-                                title="Auto-lock seconds (0 = off)"
-                                placeholder="300s"
-                                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-xs sm:col-span-2"
-                            />
-                        </div>
-                    </div>
-                ))}
-                <button
-                    type="button"
-                    onClick={() =>
-                        setEntries((prev) => [
-                            ...prev,
-                            {
-                                id: `access-${prev.length + 1}`,
-                                name: "",
-                                kind: "lock",
-                                backend: "http_rest",
-                                base_url: "",
-                                api_token: "",
-                                auto_lock_seconds: "180",
-                            },
-                        ])
-                    }
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
-                >
-                    <Plus className="h-3.5 w-3.5" /> Add Another Lock / Garage
-                </button>
-            </div>
-            {error && <div className="text-xs text-[var(--status-err)]">{error}</div>}
-            <Button type="submit" variant="primary" disabled={createMut.isPending} className="w-full">
-                <KeyRound className="h-4 w-4" />
-                {createMut.isPending ? "Connecting…" : "Connect Locks & Garage"}
-            </Button>
-        </form>
-    );
-}
-
-// ── 4. Setup Card: EV / Connected Vehicle ────────────────────────────────────
-
-export function EvVehicleSetupCard({
-    instance,
-    resourceCount,
-    onConnected,
-    onRestart,
-    onDelete,
-    restarting,
-    deleting,
-}: SetupCardProps) {
-    const [backend, setBackend] = useState<"tessie" | "tesla_fleet" | "custom_rest">("tessie");
-    const [name, setName] = useState("Family EV");
-    const [vin, setVin] = useState("");
-    const [apiToken, setApiToken] = useState("");
-    const [baseUrl, setBaseUrl] = useState("");
-    const [offPeakStart, setOffPeakStart] = useState("23:00");
-    const [offPeakEnd, setOffPeakEnd] = useState("06:00");
-    const [chargeLimit, setChargeLimit] = useState("80");
-    const [error, setError] = useState<string | null>(null);
-
-    const createMut = useMutation({
-        mutationFn: api.createIntegration,
-        onSuccess: () => {
-            setError(null);
-            toast.ok(`Connected EV "${name.trim() || "Family EV"}"`);
-            onConnected();
-        },
-        onError: (err) => setError(err instanceof Error ? err.message : "Failed to connect EV"),
-    });
-
-    if (instance) {
-        return (
-            <ConnectedMiniBanner
-                instance={instance}
-                resourceCount={resourceCount}
-                onRestart={onRestart}
-                onDelete={onDelete}
-                restarting={restarting}
-                deleting={deleting}
-            />
-        );
-    }
-
-    const handleSubmit = (e: FormEvent) => {
-        e.preventDefault();
-        if (!vin.trim()) {
-            setError("Enter your vehicle VIN.");
-            return;
-        }
-        setError(null);
-        createMut.mutate({
-            provider_key: "ev_vehicle",
-            name: name.trim() || "Family EV",
-            enabled: true,
-            config: {
-                backend,
-                name: name.trim() || "Family EV",
-                vin: vin.trim().toUpperCase(),
-                api_token: apiToken.trim(),
-                base_url: baseUrl.trim(),
-                off_peak_start_hhmm: offPeakStart,
-                off_peak_end_hhmm: offPeakEnd,
-                default_charge_limit_pct: Math.min(100, Math.max(50, Number(chargeLimit) || 80)),
-            },
-        });
-    };
-
-    return (
-        <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/25 p-3 text-xs text-[var(--text-secondary)]">
-                Track battery SoC %, range, charging kW, and trigger 1-tap{" "}
-                <strong>Cabin Pre-Conditioning</strong> or <strong>Off-Peak Charging</strong> from your phone.
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-                {(
-                    [
-                        { id: "tessie", label: "Tessie" },
-                        { id: "tesla_fleet", label: "Tesla Fleet" },
-                        { id: "custom_rest", label: "Custom REST" },
-                    ] as const
-                ).map((b) => (
-                    <button
-                        key={b.id}
-                        type="button"
-                        onClick={() => setBackend(b.id)}
-                        className={`cursor-pointer rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
-                            backend === b.id
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                        }`}
-                    >
-                        {b.label}
-                    </button>
-                ))}
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Vehicle Name
-                    </label>
-                    <input
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Model Y"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        VIN
-                    </label>
-                    <input
-                        value={vin}
-                        onChange={(e) => setVin(e.target.value)}
-                        placeholder="5YJYGDEE..."
-                        required
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs uppercase"
-                    />
-                </div>
-            </div>
-            <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                    API Access Token
-                </label>
-                <input
-                    type="password"
-                    value={apiToken}
-                    onChange={(e) => setApiToken(e.target.value)}
-                    placeholder="Bearer token from Tessie / Tesla Fleet"
-                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs"
-                />
-            </div>
-            {backend === "custom_rest" && (
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Custom Telemetry Base URL
-                    </label>
-                    <input
-                        value={baseUrl}
-                        onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder="http://192.168.1.50:4000"
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-xs"
-                    />
-                </div>
-            )}
-            <div className="grid grid-cols-3 gap-2">
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Off-Peak Start
-                    </label>
-                    <input
-                        type="time"
-                        value={offPeakStart}
-                        onChange={(e) => setOffPeakStart(e.target.value)}
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-xs"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Off-Peak End
-                    </label>
-                    <input
-                        type="time"
-                        value={offPeakEnd}
-                        onChange={(e) => setOffPeakEnd(e.target.value)}
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-xs"
-                    />
-                </div>
-                <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                        Target Limit %
-                    </label>
-                    <input
-                        type="number"
-                        min={50}
-                        max={100}
-                        value={chargeLimit}
-                        onChange={(e) => setChargeLimit(e.target.value)}
-                        className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-xs"
-                    />
-                </div>
-            </div>
-            {error && <div className="text-xs text-[var(--status-err)]">{error}</div>}
-            <Button type="submit" variant="primary" disabled={createMut.isPending} className="w-full">
-                <Car className="h-4 w-4" />
-                {createMut.isPending ? "Connecting Vehicle…" : "Connect EV"}
-            </Button>
-        </form>
+        </div>
     );
 }
 
@@ -1372,13 +570,16 @@ export function EvVehicleControlCard({
     const rangeMiles = asNum(st.range_miles);
     const isCharging = asBool(st.is_charging) ?? false;
     const chargingState = asStr(st.charging_state) ?? (isCharging ? "Charging" : "Idle");
-    const chargerKw = asNum(st.charger_kw);
+    const chargerKw =
+        asNum(st.charger_kw) ?? (asNum(st.power_w) !== null ? (asNum(st.power_w) ?? 0) / 1000 : null);
     const chargeLimit = Math.round(asNum(st.charge_limit_pct) ?? 80);
     const climateOn = asBool(st.climate_on) ?? false;
     const insideTemp = asNum(st.inside_temp_f);
     const locked = asBool(st.locked) ?? true;
     const offPeakStart = asStr(st.off_peak_start_hhmm);
     const offPeakEnd = asStr(st.off_peak_end_hhmm);
+    const hasClimateCap = hasCap(resource, "climate_control") || climateOn || insideTemp !== null;
+    const hasLockCap = hasCap(resource, "lock_control") || asBool(st.locked) !== null;
 
     return (
         <div className="sentinel-surface-card space-y-3.5 rounded-[22px] border border-[var(--border-subtle)] p-4">
@@ -1410,15 +611,15 @@ export function EvVehicleControlCard({
             {/* Battery SoC Progress */}
             <div className="space-y-1.5">
                 <div className="flex items-baseline justify-between text-xs">
-                    <span className="font-mono text-lg font-bold text-[var(--text-primary)]">
+                    <span className="font-mono text-lg font-bold tabular-nums text-[var(--text-primary)]">
                         {soc}%
                         {rangeMiles !== null && (
-                            <span className="ml-1.5 text-xs font-normal text-[var(--text-muted)]">
+                            <span className="ml-1.5 text-xs font-normal tabular-nums text-[var(--text-muted)]">
                                 ({Math.round(rangeMiles)} mi)
                             </span>
                         )}
                     </span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                         Limit {chargeLimit}%
                         {offPeakStart && offPeakEnd ? ` · Off-Peak ${offPeakStart}–${offPeakEnd}` : ""}
                     </span>
@@ -1426,7 +627,11 @@ export function EvVehicleControlCard({
                 <div className="h-2.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                     <div
                         className={`h-full rounded-full transition-all ${
-                            isCharging ? "bg-emerald-400" : soc <= 20 ? "bg-amber-400" : "bg-[var(--accent)]"
+                            isCharging
+                                ? "bg-[var(--status-ok)]"
+                                : soc <= 20
+                                  ? "bg-[var(--status-warn)]"
+                                  : "bg-[var(--accent)]"
                         }`}
                         style={{ width: `${Math.min(100, Math.max(4, soc))}%` }}
                     />
@@ -1434,39 +639,43 @@ export function EvVehicleControlCard({
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-                <HapticTapButton
-                    disabled={busy}
-                    onClick={() =>
-                        onCommand(climateOn ? "vehicle.climate_stop" : "vehicle.climate_start", {})
-                    }
-                    className={`flex h-10 items-center justify-center gap-1 rounded-xl text-xs font-bold transition ${
-                        climateOn
-                            ? "bg-orange-500 text-white"
-                            : "border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                    }`}
-                >
-                    <Flame className="h-3.5 w-3.5" />
-                    {climateOn ? "Stop AC" : "Pre-Heat"}
-                </HapticTapButton>
+                {hasClimateCap && (
+                    <HapticTapButton
+                        disabled={busy}
+                        onClick={() =>
+                            onCommand(climateOn ? "vehicle.climate_stop" : "vehicle.climate_start", {})
+                        }
+                        className={`flex h-10 items-center justify-center gap-1 rounded-xl text-xs font-bold transition ${
+                            climateOn
+                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                : "border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Flame className="h-3.5 w-3.5" />
+                        {climateOn ? "Stop AC" : "Pre-Heat"}
+                    </HapticTapButton>
+                )}
                 <HapticTapButton
                     disabled={busy}
                     onClick={() => onCommand(isCharging ? "vehicle.charge_stop" : "vehicle.charge_start", {})}
                     className={`flex h-10 items-center justify-center gap-1 rounded-xl text-xs font-bold transition ${
                         isCharging
-                            ? "bg-emerald-500 text-white"
+                            ? "bg-[var(--status-ok)] text-[var(--accent-fg)]"
                             : "border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
                     }`}
                 >
                     <Zap className="h-3.5 w-3.5" />
                     {isCharging ? "Stop Chg" : "Charge"}
                 </HapticTapButton>
-                <HapticTapButton
-                    disabled={busy}
-                    onClick={() => onCommand("vehicle.lock", {})}
-                    className="flex h-10 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)]"
-                >
-                    <Lock className="h-3.5 w-3.5" /> Lock
-                </HapticTapButton>
+                {hasLockCap && (
+                    <HapticTapButton
+                        disabled={busy}
+                        onClick={() => onCommand("vehicle.lock", {})}
+                        className="flex h-10 items-center justify-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)]"
+                    >
+                        <Lock className="h-3.5 w-3.5" /> Lock
+                    </HapticTapButton>
+                )}
             </div>
 
             <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-[var(--bg-subtle)]/70 p-1">
@@ -1493,12 +702,14 @@ export function EvVehicleControlCard({
 export function SafetySensorCard({ resource }: { resource: Resource }) {
     const st = asState(resource);
     const isLeak =
-        resource.capabilities.some((c) => (c.kind as string) === "leak_sensing") ||
+        hasCap(resource, "leak_sensing") ||
         typeof st.water_detected === "boolean" ||
         typeof st.leak === "boolean";
     const leakDetected = asBool(st.water_detected) ?? asBool(st.leak) ?? false;
     const contactOpen = asBool(st.contact_open) ?? asBool(st.contact) === false;
     const battery = asNum(st.battery_pct) ?? asNum(st.battery);
+    const watts = asNum(st.power_w) ?? asNum(st.power_watts);
+    const energyKwh = asNum(st.energy_kwh);
 
     const alertActive = isLeak ? leakDetected : contactOpen;
 
@@ -1556,7 +767,15 @@ export function SafetySensorCard({ resource }: { resource: Resource }) {
                                 {contactOpen ? "Open" : "Closed"}
                             </span>
                         )}
-                        {battery !== null && <span className="font-mono">· {Math.round(battery)}%</span>}
+                        {battery !== null && (
+                            <span className="font-mono tabular-nums">· {Math.round(battery)}%</span>
+                        )}
+                        {watts !== null && (
+                            <span className="font-mono tabular-nums">· {watts.toFixed(1)} W</span>
+                        )}
+                        {energyKwh !== null && (
+                            <span className="font-mono tabular-nums">· {energyKwh.toFixed(2)} kWh</span>
+                        )}
                     </div>
                 </div>
             </div>

@@ -114,9 +114,7 @@ function describeAuditRecord(
                     : undefined;
             const scName = sceneId ? scenes?.find((s) => s.id === sceneId)?.name : undefined;
             return {
-                headline: scName
-                    ? `Activated "${scName}" on ${resName}`
-                    : `Activated Hue scene on ${resName}`,
+                headline: scName ? `Activated "${scName}" on ${resName}` : `Activated scene on ${resName}`,
                 subtext: rec.action,
                 icon: "scene",
             };

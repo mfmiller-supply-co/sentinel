@@ -864,7 +864,7 @@ function NetworkStatusCard({ data }: { data: Record<string, unknown> }) {
             <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
                     <Wifi className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    UniFi Network
+                    Local Network
                 </span>
                 <Link
                     to="/network"
@@ -1148,8 +1148,8 @@ function DeviceInventoryCard({ data }: { data: Record<string, unknown> }) {
           ? "Lights"
           : kindFilter.includes("camera")
             ? "Cameras"
-            : kindFilter.includes("hatch")
-              ? "Hatch Sound Machines"
+            : kindFilter.includes("sound_machine") || kindFilter.includes("hatch")
+              ? "Sound Machines"
               : kindFilter.includes("outlet") || kindFilter.includes("plug")
                 ? "Plugs & Switches"
                 : kindFilter.includes("appliance")
@@ -1385,8 +1385,8 @@ function HouseholdMembersCard({ data }: { data: Record<string, unknown> }) {
 function HatchActionCard({ data }: { data: Record<string, unknown> }) {
     const qc = useQueryClient();
     const id = typeof data.resource_id === "string" ? data.resource_id : null;
-    const name = typeof data.name === "string" ? data.name : "Hatch Rest";
-    const summary = typeof data.summary === "string" ? data.summary : "Updated Hatch";
+    const name = typeof data.name === "string" ? data.name : "Sound Machine";
+    const summary = typeof data.summary === "string" ? data.summary : "Updated sound machine";
     const action = typeof data.action === "string" ? data.action : "";
     const initialOn = !action.includes("off") && action !== "stop_sound";
     const [isOn, setIsOn] = useState(initialOn);
@@ -1406,7 +1406,7 @@ function HatchActionCard({ data }: { data: Record<string, unknown> }) {
             void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.ok(`Turned ${nextOn ? "on" : "off"} ${name}`);
         },
-        onError: () => toast.err("Could not toggle Hatch"),
+        onError: () => toast.err("Could not toggle sound machine"),
     });
 
     return (

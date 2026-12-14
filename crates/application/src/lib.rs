@@ -14,6 +14,7 @@ pub mod nas_backup;
 pub mod policy_engine;
 pub mod pwa_service;
 pub mod runtime_state;
+pub mod schema_validate;
 pub mod service;
 pub mod watchdog;
 
@@ -72,16 +73,24 @@ pub use pwa_service::{
     VapidPublicKeyResponse,
 };
 pub use runtime_state::{
-    AggregatedLiveDevice, LiveDeviceSession, RuntimeHub, RuntimeSignal, TargetedDeviceCommand,
+    AggregatedLiveDevice, ArchitectureBusLane, ArchitectureConsumerNode, ArchitectureEdge,
+    ArchitectureMetricSummary, ArchitectureProviderNode, ArchitectureTopology, LiveDeviceSession,
+    RuntimeHub, RuntimeSignal, TargetedDeviceCommand,
 };
+pub use schema_validate::validate_json_schema;
 pub use sentinel_integrations::{
-    CameraTimelineEvent, DiscoveredLifxBulb, ParsedMatterQr, parse_matter_qr_payload,
+    CameraClipExport, CameraTimelineEvent, DiscoveredLifxBulb, LocalWeatherStationReading,
+    ParsedMatterQr, PersistedLocalStation, RadarFieldPoint, RadarFieldResponse, RadarFrame,
+    StreamEndpoint, StreamSource, WeatherAirQuality, WeatherAlertItem, WeatherCurrentConditions,
+    WeatherDailyPoint, WeatherForecastResponse, WeatherHourlyPoint, WeatherMinutelyPoint,
+    WeatherProvider, WeatherRadarMetaResponse, parse_matter_qr_payload,
 };
+pub use sentinel_storage::{TelemetryPointRow, TelemetrySeriesQuery};
 pub use service::{
     AppService, AuthSessionInfo, CreatedToken, DatabaseHealthSummary, EventBus,
     HouseholdMemberSummary, RoleSummary, SaveHouseholdMemberRequest, SaveRoleRequest,
     SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
-    UserAccountSummary,
+    UserAccountSummary, extract_resource_telemetry_samples,
 };
 pub use watchdog::{
     WatchdogCheck, WatchdogHealActionResult, WatchdogHealRequest, WatchdogHealResponse,

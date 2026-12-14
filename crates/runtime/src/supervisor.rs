@@ -15,7 +15,8 @@ use sentinel_automation::{
 };
 use sentinel_core::{
     ActorContext, AutomationTrigger, CapabilityKind, CommandRequest, CorrelationId, DomainEvent,
-    IntegrationHealthStatus, IntegrationInstanceId, ResourceId, TaskLifecycleState,
+    IntegrationHealthStatus, IntegrationInstanceId, NormalizedLanClient, ResourceId,
+    TaskLifecycleState,
 };
 
 #[derive(Debug, Clone)]
@@ -52,7 +53,158 @@ impl RuntimeSupervisor {
     }
 
     pub async fn start(&mut self) -> anyhow::Result<()> {
+        if let Err(err) = self.app.ensure_default_weather_integration().await {
+            tracing::warn!(error = %err, "Failed bootstrapping default weather integration");
+        }
         self.app.hydrate_live_state().await?;
+
+        // Attach the runtime Telemetry Bus sink to all registered providers and start
+        // the bounded telemetry ingest forwarder + SQLite batch flusher.
+        let ingest_tx = self.app.runtime().telemetry_ingest_sender();
+        for provider in self.app.registry().providers() {
+            provider.attach_telemetry_sink(ingest_tx.clone());
+        }
+
+        if let Some(mut ingest_rx) = self.app.runtime().take_telemetry_ingest_receiver() {
+            let app_ing = self.app.clone();
+            let cancel_ing = self.cancel.clone();
+            self.tasks.spawn(async move {
+                app_ing
+                    .runtime()
+                    .upsert_task(
+                        "telemetry-ingest",
+                        "telemetry-bus",
+                        TaskLifecycleState::Running,
+                        vec!["runtime-hub".into()],
+                        None,
+                        false,
+                    )
+                    .await;
+                let mut batch = Vec::with_capacity(64);
+                loop {
+                    tokio::select! {
+                        _ = cancel_ing.cancelled() => {
+                            while let Ok(sample) = ingest_rx.try_recv() {
+                                batch.push(sample);
+                                if batch.len() >= 128 {
+                                    app_ing.runtime().emit_telemetry_batch(std::mem::take(&mut batch));
+                                }
+                            }
+                            if !batch.is_empty() {
+                                app_ing.runtime().emit_telemetry_batch(std::mem::take(&mut batch));
+                            }
+                            break;
+                        }
+                        maybe_sample = ingest_rx.recv() => {
+                            let Some(sample) = maybe_sample else { break };
+                            batch.push(sample);
+                            while batch.len() < 128 {
+                                match ingest_rx.try_recv() {
+                                    Ok(next) => batch.push(next),
+                                    Err(_) => break,
+                                }
+                            }
+                            app_ing.runtime().emit_telemetry_batch(std::mem::take(&mut batch));
+                        }
+                    }
+                }
+                app_ing
+                    .runtime()
+                    .upsert_task(
+                        "telemetry-ingest",
+                        "telemetry-bus",
+                        TaskLifecycleState::Stopped,
+                        vec![],
+                        None,
+                        false,
+                    )
+                    .await;
+            });
+        }
+
+        if let Some(mut persist_rx) = self.app.runtime().take_telemetry_persist_receiver() {
+            let app_tel = self.app.clone();
+            let cancel_tel = self.cancel.clone();
+            self.tasks.spawn(async move {
+                app_tel
+                    .runtime()
+                    .upsert_task(
+                        "telemetry-flusher",
+                        "telemetry-bus",
+                        TaskLifecycleState::Running,
+                        vec!["storage".into()],
+                        None,
+                        false,
+                    )
+                    .await;
+                let mut batch = Vec::with_capacity(128);
+                let mut interval = tokio::time::interval(Duration::from_millis(500));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = cancel_tel.cancelled() => {
+                            while let Ok(sample) = persist_rx.try_recv() {
+                                batch.push(sample);
+                                if batch.len() >= 128 {
+                                    let to_write = std::mem::take(&mut batch);
+                                    if let Ok(inserted) = app_tel.store().insert_telemetry_batch(to_write).await {
+                                        app_tel.runtime().record_persisted_telemetry(inserted);
+                                    }
+                                }
+                            }
+                            if !batch.is_empty() {
+                                let to_write = std::mem::take(&mut batch);
+                                if let Ok(inserted) = app_tel.store().insert_telemetry_batch(to_write).await {
+                                    app_tel.runtime().record_persisted_telemetry(inserted);
+                                }
+                            }
+                            break;
+                        }
+                        maybe_sample = persist_rx.recv() => {
+                            match maybe_sample {
+                                Some(sample) => {
+                                    batch.push(sample);
+                                    while batch.len() < 128 {
+                                        match persist_rx.try_recv() {
+                                            Ok(next) => batch.push(next),
+                                            Err(_) => break,
+                                        }
+                                    }
+                                    if batch.len() >= 128 {
+                                        let to_write = std::mem::take(&mut batch);
+                                        match app_tel.store().insert_telemetry_batch(to_write).await {
+                                            Ok(inserted) => app_tel.runtime().record_persisted_telemetry(inserted),
+                                            Err(err) => tracing::warn!(error = %err, "Failed persisting telemetry batch"),
+                                        }
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                        _ = interval.tick() => {
+                            if !batch.is_empty() {
+                                let to_write = std::mem::take(&mut batch);
+                                match app_tel.store().insert_telemetry_batch(to_write).await {
+                                    Ok(inserted) => app_tel.runtime().record_persisted_telemetry(inserted),
+                                    Err(err) => tracing::warn!(error = %err, "Failed flushing telemetry batch"),
+                                }
+                            }
+                        }
+                    }
+                }
+                app_tel
+                    .runtime()
+                    .upsert_task(
+                        "telemetry-flusher",
+                        "telemetry-bus",
+                        TaskLifecycleState::Stopped,
+                        vec![],
+                        None,
+                        false,
+                    )
+                    .await;
+            });
+        }
 
         // 1. Spawn supervised integration workers for all enabled integrations
         let integrations = self.app.store().list_integrations().await?;
@@ -208,14 +360,11 @@ impl RuntimeSupervisor {
                                 .into_iter()
                                 .filter(|r| r.has_capability(CapabilityKind::Streamable))
                             {
-                                let has_pkg = r
-                                    .metadata
-                                    .get("has_package_camera")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false)
-                                    || r.model
-                                        .as_deref()
-                                        .is_some_and(|m| m.to_ascii_lowercase().contains("doorbell pro"));
+                                let has_pkg = r.has_capability(CapabilityKind::MultiLens)
+                                    || r.metadata
+                                        .get("has_package_camera")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
                                 let app_c = app_warm.clone();
                                 let actor_c = sys_actor.clone();
                                 let sem_c = sem.clone();
@@ -224,10 +373,12 @@ impl RuntimeSupervisor {
                                         Ok(p) => p,
                                         Err(_) => return,
                                     };
-                                    let _ = app_c.fetch_resource_snapshot(&actor_c, r.id).await;
+                                    let _ = app_c
+                                        .fetch_resource_snapshot(&actor_c, r.id, Some("main"))
+                                        .await;
                                     if has_pkg {
                                         let _ = app_c
-                                            .fetch_resource_snapshot_lens(&actor_c, r.id, true)
+                                            .fetch_resource_snapshot(&actor_c, r.id, Some("package"))
                                             .await;
                                     }
                                 });
@@ -353,7 +504,13 @@ impl RuntimeSupervisor {
                                 if let Some(c) = r.state.get("connected_clients").and_then(|v| v.as_i64()) {
                                     clients_total += c;
                                 }
-                                if let Some(w) = r.state.get("poe_watts").and_then(|v| v.as_f64()) {
+                                if let Some(w) = r
+                                    .state
+                                    .get("poe_power_w")
+                                    .or_else(|| r.state.get("power_w"))
+                                    .or_else(|| r.state.get("poe_watts"))
+                                    .and_then(|v| v.as_f64())
+                                {
                                     poe_total += w;
                                 }
                             }
@@ -434,6 +591,19 @@ impl RuntimeSupervisor {
                                     .runtime()
                                     .record_error("retention-pruner".into(), err.to_string())
                                     .await;
+                            }
+                            _ => {}
+                        }
+                        match app_prune.store().downsample_and_prune_telemetry(7, 90).await {
+                            Ok((downsampled, pruned)) if downsampled > 0 || pruned > 0 => {
+                                tracing::info!(
+                                    downsampled_telemetry = downsampled,
+                                    pruned_telemetry = pruned,
+                                    "Downsampled and pruned telemetry samples"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Telemetry downsampling/pruning failed");
                             }
                             _ => {}
                         }
@@ -630,6 +800,13 @@ async fn supervise_integration(
             };
             let is_ephemeral_telemetry = ev.event_type == "network.telemetry_updated";
             let mut payload = ev.payload;
+            if is_ephemeral_telemetry {
+                let lan_clients = provider.extract_lan_clients(&[]);
+                if !lan_clients.is_empty() {
+                    app.runtime()
+                        .update_lan_clients(instance_id.as_uuid(), lan_clients);
+                }
+            }
             if let Some(ref res) = matched_resource
                 && let Some(patch) = ev.state_patch
             {
@@ -643,24 +820,48 @@ async fn supervise_integration(
                     .update_resource_state(res.id, patch.clone(), ev.health)
                     .await
                 {
-                    let ip_changed = res.metadata.get("lifx_ip") != updated.metadata.get("lifx_ip");
+                    let ip_changed = res.state.get("ip") != updated.state.get("ip");
                     app.runtime()
                         .record_observed_resource(&updated, None, true)
                         .await;
+                    let samples = sentinel_application::extract_resource_telemetry_samples(
+                        &inst.provider_key,
+                        &updated,
+                    );
+                    if !samples.is_empty() {
+                        app.runtime().emit_telemetry_batch(samples);
+                    }
                     app.sync_light_group_coherence(&updated, &patch, None, false)
                         .await;
                     app.bridge_resource_to_house_telemetry(&updated).await;
                     app.homekit()
                         .notify_resource_event(res.id, &ev.event_type, &updated.state)
                         .await;
-                    // If a LIFX bulb appeared on a new DHCP/VLAN IP, refresh UniFi in the
-                    // background so VLAN/Wi-Fi badges update automatically with zero refresh!
+                    // If a managed device appeared on a new DHCP/VLAN IP, refresh any
+                    // network gateway integration in the background so VLAN/Wi-Fi metadata updates.
                     if ip_changed {
                         let app_bg = app.clone();
                         tokio::spawn(async move {
+                            let gateway_instances: HashSet<IntegrationInstanceId> = app_bg
+                                .store()
+                                .list_resources()
+                                .await
+                                .map(|resources| {
+                                    resources
+                                        .into_iter()
+                                        .filter(|r| {
+                                            r.has_capability(CapabilityKind::NetworkGateway)
+                                        })
+                                        .map(|r| r.integration_instance_id)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
                             if let Ok(instances) = app_bg.store().list_integrations().await {
                                 for other in instances {
-                                    if other.enabled && other.provider_key == "unifi" {
+                                    if other.enabled
+                                        && (other.provider_key == "unifi_network"
+                                            || gateway_instances.contains(&other.id))
+                                    {
                                         let _ = app_bg.sync_integration_instance(other.id).await;
                                     }
                                 }
@@ -771,10 +972,13 @@ async fn run_automation_loop(app: AppService, cancel: CancellationToken) {
             received = rx.recv() => {
                 match received {
                     Ok(event) => {
-                        if event.event_type == "network.telemetry_updated"
-                            && let Some(clients) = event.payload.get("active_clients").and_then(serde_json::Value::as_array)
-                        {
-                            presence_tracker.update_from_clients(&app, clients).await;
+                        if event.event_type == "network.telemetry_updated" {
+                            let lan_clients = app.runtime().list_lan_clients();
+                            if !lan_clients.is_empty() {
+                                presence_tracker
+                                    .update_from_lan_clients(&app, &lan_clients)
+                                    .await;
+                            }
                         }
                         let Ok(defs) = app.store().list_automations().await else { continue };
                         for def in defs {
@@ -1018,7 +1222,7 @@ struct PresenceTracker {
 }
 
 impl PresenceTracker {
-    async fn update_from_clients(&mut self, app: &AppService, clients: &[serde_json::Value]) {
+    async fn update_from_lan_clients(&mut self, app: &AppService, clients: &[NormalizedLanClient]) {
         let Ok(Some(pref)) = app.store().get_preference("household_presence").await else {
             return;
         };
@@ -1037,8 +1241,8 @@ impl PresenceTracker {
 
         let connected_macs: HashSet<String> = clients
             .iter()
-            .filter_map(|c| c.get("mac").and_then(serde_json::Value::as_str))
-            .map(|m| m.trim().to_ascii_lowercase())
+            .map(|c| c.mac.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
             .collect();
 
         let now = Instant::now();

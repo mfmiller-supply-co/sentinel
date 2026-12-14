@@ -409,7 +409,7 @@ sentinel-cli login --url ${origin} --token "${tokenPlaceholder}" --install-skill
                                     : [
                                           "switch.set_state",
                                           "light.set_brightness",
-                                          "climate.set_target",
+                                          "climate.set_target_temperature",
                                           "camera.set_privacy",
                                           "integration.sync",
                                       ]

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock, mpsc};
@@ -12,13 +13,15 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::CancellationToken;
 
 use sentinel_core::{
-    AppleHomeMode, Capability, CapabilityKind, ExecutionLocality, IntegrationDescriptor,
-    IntegrationInstanceId, NativeAppleHomeSupport, NetworkRequirement, ResourceHealth,
-    ResourceKind,
+    AppleHomeMode, Capability, CapabilityKind, DetectionKind, ExecutionLocality,
+    IntegrationDescriptor, IntegrationInstanceId, MetricValue, NativeAppleHomeSupport,
+    NetworkRequirement, ResourceHealth, ResourceKind, SetupFlowDescriptor, StreamSource,
+    TelemetrySample, metrics,
 };
 use sentinel_integrations::{
-    CameraTimelineEvent, DiscoveredResource, IntegrationError, IntegrationProvider,
-    IntegrationResult, ProviderCommandResult, ProviderEvent, StreamEndpoint,
+    CameraClipExport, CameraMediaProvider, CameraTimelineEvent, DiscoveredResource,
+    IntegrationError, IntegrationProvider, IntegrationResult, ProviderCommandResult, ProviderEvent,
+    StreamEndpoint,
 };
 
 use crate::client::{ProtectAuthMode, ProtectClient};
@@ -250,6 +253,7 @@ impl ProtectSessionPool {
 #[derive(Clone, Default)]
 pub struct UniFiProtectProvider {
     pool: Arc<ProtectSessionPool>,
+    telemetry_sink: Arc<std::sync::RwLock<Option<mpsc::Sender<TelemetrySample>>>>,
 }
 
 impl UniFiProtectProvider {
@@ -257,7 +261,251 @@ impl UniFiProtectProvider {
     pub fn new() -> Self {
         Self {
             pool: Arc::new(ProtectSessionPool::default()),
+            telemetry_sink: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    fn emit_telemetry(&self, sample: TelemetrySample) {
+        if let Ok(guard) = self.telemetry_sink.read()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(sample);
+        }
+    }
+
+    fn parse_camera_id(external_resource_id: &str) -> IntegrationResult<&str> {
+        let (_, raw_id) = external_resource_id
+            .split_once(':')
+            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
+        if raw_id.trim().is_empty() {
+            return Err(IntegrationError::InvalidConfig(
+                "camera external_id cannot be empty".into(),
+            ));
+        }
+        Ok(raw_id)
+    }
+
+    fn normalize_lens_id(lens_id: &str) -> IntegrationResult<&'static str> {
+        let trimmed = lens_id.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("main") {
+            Ok("main")
+        } else if trimmed.eq_ignore_ascii_case("package") {
+            Ok("package")
+        } else {
+            Err(IntegrationError::UnsupportedCommand(format!(
+                "unsupported camera lens '{trimmed}' for unifi_protect"
+            )))
+        }
+    }
+
+    async fn fetch_snapshot_cached(
+        &self,
+        instance_id: IntegrationInstanceId,
+        config: &Value,
+        raw_id: &str,
+        package_lens: bool,
+    ) -> IntegrationResult<Vec<u8>> {
+        let cache_key = if package_lens {
+            (instance_id, format!("pkg:{raw_id}"))
+        } else {
+            (instance_id, raw_id.to_string())
+        };
+
+        let mut stale_fallback: Option<Vec<u8>> = None;
+        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
+            let age = cached.fetched_at.elapsed();
+            if age < Duration::from_secs(4) {
+                return Ok(cached.bytes.clone());
+            }
+            if age < Duration::from_secs(300) {
+                let bytes = cached.bytes.clone();
+                let should_spawn = {
+                    let mut inflight = self.pool.snapshot_inflight.lock().await;
+                    inflight.insert(cache_key.clone())
+                };
+                if should_spawn {
+                    let pool = self.pool.clone();
+                    let cfg_clone = config.clone();
+                    let raw_owned = raw_id.to_string();
+                    let key_owned = cache_key.clone();
+                    tokio::spawn(async move {
+                        if let Ok(cfg) = Self::parse_config(&cfg_clone)
+                            && let Ok(client) = pool.get_client(instance_id, &cfg).await
+                        {
+                            let first = if package_lens {
+                                client.fetch_camera_package_snapshot(&raw_owned).await
+                            } else {
+                                client.fetch_camera_snapshot(&raw_owned).await
+                            };
+                            let res = match first {
+                                Ok(b) => Ok(b),
+                                Err(IntegrationError::AuthFailed(_)) => {
+                                    pool.invalidate(instance_id).await;
+                                    match pool.get_client(instance_id, &cfg).await {
+                                        Ok(fresh) => {
+                                            if package_lens {
+                                                fresh
+                                                    .fetch_camera_package_snapshot(&raw_owned)
+                                                    .await
+                                            } else {
+                                                fresh.fetch_camera_snapshot(&raw_owned).await
+                                            }
+                                        }
+                                        Err(e) => Err(e),
+                                    }
+                                }
+                                Err(e) => Err(e),
+                            };
+                            if let Ok(fresh_bytes) = res {
+                                pool.snapshots.write().await.insert(
+                                    key_owned.clone(),
+                                    CachedSnapshot {
+                                        bytes: fresh_bytes,
+                                        fetched_at: Instant::now(),
+                                    },
+                                );
+                            }
+                        }
+                        pool.snapshot_inflight.lock().await.remove(&key_owned);
+                    });
+                }
+                return Ok(bytes);
+            }
+            if age < Duration::from_secs(900) {
+                stale_fallback = Some(cached.bytes.clone());
+            }
+        }
+
+        let key_lock = {
+            let mut locks = self.pool.snapshot_locks.lock().await;
+            locks
+                .entry(cache_key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = key_lock.lock().await;
+
+        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key)
+            && cached.fetched_at.elapsed() < Duration::from_secs(15)
+        {
+            return Ok(cached.bytes.clone());
+        }
+
+        let cfg = Self::parse_config(config)?;
+        let fetch_res = async {
+            let client = self.pool.get_client(instance_id, &cfg).await?;
+            let first = if package_lens {
+                client.fetch_camera_package_snapshot(raw_id).await
+            } else {
+                client.fetch_camera_snapshot(raw_id).await
+            };
+            match first {
+                Ok(b) => Ok(b),
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    if package_lens {
+                        fresh.fetch_camera_package_snapshot(raw_id).await
+                    } else {
+                        fresh.fetch_camera_snapshot(raw_id).await
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+        .await;
+
+        match fetch_res {
+            Ok(bytes) => {
+                self.pool.snapshots.write().await.insert(
+                    cache_key,
+                    CachedSnapshot {
+                        bytes: bytes.clone(),
+                        fetched_at: Instant::now(),
+                    },
+                );
+                Ok(bytes)
+            }
+            Err(err) => {
+                if let Some(fallback) = stale_fallback {
+                    tracing::warn!(
+                        camera_id = raw_id,
+                        package_lens,
+                        error = %err,
+                        "Protect snapshot refresh failed; serving stale cached frame"
+                    );
+                    return Ok(fallback);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn find_covering_cached_clip(
+        &self,
+        instance_id: IntegrationInstanceId,
+        raw_id: &str,
+        ts_ms: i64,
+    ) -> Option<(i64, Vec<u8>)> {
+        let map = self.pool.clips.read().await;
+        for ((inst, cam_id, start, end), clip) in map.iter() {
+            if *inst == instance_id
+                && cam_id == raw_id
+                && ts_ms >= *start
+                && ts_ms <= *end
+                && clip.fetched_at.elapsed() < Duration::from_secs(90)
+                && !clip.bytes.is_empty()
+            {
+                return Some((*start, clip.bytes.clone()));
+            }
+        }
+        None
+    }
+
+    async fn export_camera_clip_bytes(
+        &self,
+        instance_id: IntegrationInstanceId,
+        config: &Value,
+        raw_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> IntegrationResult<Vec<u8>> {
+        let key = (instance_id, raw_id.to_string(), start_ms, end_ms);
+        if let Some(hit) = self.pool.clips.read().await.get(&key)
+            && hit.fetched_at.elapsed() < Duration::from_secs(90)
+        {
+            return Ok(hit.bytes.clone());
+        }
+        let cfg = Self::parse_config(config)?;
+        let client = self.pool.get_client(instance_id, &cfg).await?;
+        let bytes = match client.export_camera_clip(raw_id, start_ms, end_ms).await {
+            Ok(b) => b,
+            Err(IntegrationError::AuthFailed(_)) => {
+                self.pool.invalidate(instance_id).await;
+                let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                fresh.export_camera_clip(raw_id, start_ms, end_ms).await?
+            }
+            Err(e) => return Err(e),
+        };
+        let mut map = self.pool.clips.write().await;
+        // Evict stale or excess cached clips (keep at most 6 recent clips in RAM for instant Range scrubbing)
+        map.retain(|_, v| v.fetched_at.elapsed() < Duration::from_secs(90));
+        if map.len() >= 6
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.fetched_at)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+        map.insert(
+            key,
+            CachedClip {
+                bytes: bytes.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+        Ok(bytes)
     }
 
     fn parse_config(config: &Value) -> IntegrationResult<ProtectConfig> {
@@ -339,6 +587,7 @@ impl IntegrationProvider for UniFiProtectProvider {
                 CapabilityKind::Recordable,
                 CapabilityKind::MotionSensing,
                 CapabilityKind::Doorbell,
+                CapabilityKind::MultiLens,
                 CapabilityKind::TwoWayAudio,
                 CapabilityKind::Switchable,
                 CapabilityKind::Dimmable,
@@ -348,6 +597,7 @@ impl IntegrationProvider for UniFiProtectProvider {
                 CapabilityKind::HumiditySensing,
                 CapabilityKind::LightSensing,
                 CapabilityKind::BatteryMonitoring,
+                CapabilityKind::EnergyMonitoring,
                 CapabilityKind::Chime,
                 CapabilityKind::HealthReporting,
                 CapabilityKind::StorageMonitoring,
@@ -363,6 +613,38 @@ impl IntegrationProvider for UniFiProtectProvider {
                 "camera.set_speaker_volume".into(),
                 "chime.set_volume".into(),
             ],
+            ui_schema: json!({
+                "category": "network_security",
+                "submit_label": "Connect UniFi Protect",
+                "supports_test_connection": true,
+                "fields": [
+                    { "key": "host", "label": "Controller URL", "type": "text", "required": true, "placeholder": "https://192.168.1.1" },
+                    { "key": "username", "label": "Local Admin Username", "type": "text" },
+                    { "key": "password", "label": "Local Admin Password", "type": "password" },
+                    { "key": "api_key", "label": "Local API Key", "type": "password" },
+                    { "key": "accept_invalid_certs", "label": "Accept self-signed local TLS certificate", "type": "boolean", "default": true }
+                ]
+            }),
+            setup_flows: vec![SetupFlowDescriptor {
+                id: "unifi_protect_form".into(),
+                title: "Connect UniFi Protect".into(),
+                description: "Authenticate locally with your UniFi OS Console using a dedicated local non-SSO admin account or Protect Integration API v1 key.".into(),
+                flow_type: "form".into(),
+                endpoint: Some("/api/v1/integrations".into()),
+                method: Some("POST".into()),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["host"],
+                    "properties": {
+                        "host": { "type": "string" },
+                        "username": { "type": "string" },
+                        "password": { "type": "string", "format": "password" },
+                        "api_key": { "type": "string", "format": "password" },
+                        "accept_invalid_certs": { "type": "boolean", "default": true }
+                    }
+                }),
+                ui_schema: json!({ "submit_label": "Connect UniFi Protect" }),
+            }],
             native_apple_home_compatibility: NativeAppleHomeSupport::None,
             capabilities_exposed_by_sentinel: vec![
                 "NVR health, cameras, doorbells, floodlights, smart sensors, chimes".into(),
@@ -441,8 +723,26 @@ impl IntegrationProvider for UniFiProtectProvider {
             .unwrap_or_default();
 
         if let Some(nvr) = bootstrap.nvr {
+            let nvr_ext_id = format!("nvr:{}", nvr.id);
+            let mut nvr_caps = vec![
+                Capability::new(CapabilityKind::HealthReporting),
+                Capability::new(CapabilityKind::StorageMonitoring),
+            ];
+            let mut nvr_state = serde_json::Map::new();
+            nvr_state.insert("online".into(), json!(true));
+            nvr_state.insert("saved_lcd_messages".into(), json!(saved_lcd_messages));
+            if let Some(w) = nvr.power_w.filter(|w| w.is_finite() && *w >= 0.0) {
+                nvr_caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
+                nvr_state.insert("power_w".into(), json!(w));
+                self.emit_telemetry(
+                    TelemetrySample::new("unifi_protect", metrics::POWER_W, MetricValue::Number(w))
+                        .with_unit("W")
+                        .with_integration_instance_id(instance_id.as_uuid())
+                        .with_tag("external_id", nvr_ext_id.clone()),
+                );
+            }
             discovered.push(DiscoveredResource {
-                external_id: format!("nvr:{}", nvr.id),
+                external_id: nvr_ext_id,
                 name: nvr.name,
                 kind: ResourceKind::HouseholdService,
                 manufacturer: Some("Ubiquiti".into()),
@@ -450,14 +750,8 @@ impl IntegrationProvider for UniFiProtectProvider {
                 firmware_version: nvr.version.or(nvr.firmware_version),
                 health: ResourceHealth::Healthy,
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
-                capabilities: vec![
-                    Capability::new(CapabilityKind::HealthReporting),
-                    Capability::new(CapabilityKind::StorageMonitoring),
-                ],
-                state: json!({
-                    "online": true,
-                    "saved_lcd_messages": saved_lcd_messages,
-                }),
+                capabilities: nvr_caps,
+                state: Value::Object(nvr_state),
                 metadata: BTreeMap::from([("protect_type".into(), json!("nvr"))]),
             });
         }
@@ -473,14 +767,11 @@ impl IntegrationProvider for UniFiProtectProvider {
             let has_lcd_screen = features.has_lcd_screen || is_doorbell;
             let has_speaker = features.has_speaker || is_doorbell;
             let has_package_camera = features.has_package_camera
+                || cam.channels.len() > 3
                 || cam
                     .channels
                     .iter()
-                    .any(|c| c.id == 3 || c.name.to_ascii_lowercase().contains("package"))
-                || cam
-                    .device_type
-                    .as_deref()
-                    .is_some_and(|t| t.to_ascii_lowercase().contains("doorbell pro"));
+                    .any(|c| c.id == 3 || c.name.to_ascii_lowercase().contains("package"));
 
             let mut caps = vec![
                 Capability::new(CapabilityKind::Streamable).with_commands([
@@ -507,9 +798,110 @@ impl IntegrationProvider for UniFiProtectProvider {
                         .with_commands(["camera.speak", "camera.set_speaker_volume"]),
                 );
             }
+            if has_package_camera {
+                caps.push(Capability::new(CapabilityKind::MultiLens));
+            }
+
+            let cam_ext_id = format!("camera:{}", cam.id);
+            let cam_power_w = cam
+                .power_w
+                .or_else(|| {
+                    cam.wired_connection_state
+                        .as_ref()
+                        .and_then(|w| w.poe_power)
+                })
+                .filter(|w| w.is_finite() && *w >= 0.0);
+
+            let mut cam_state = serde_json::Map::new();
+            cam_state.insert(
+                "online".into(),
+                json!(cam.state.eq_ignore_ascii_case("CONNECTED")),
+            );
+            cam_state.insert("motion_detected".into(), json!(cam.is_motion_detected));
+            cam_state.insert("mic_enabled".into(), json!(cam.is_mic_enabled));
+            cam_state.insert("hdr".into(), json!(cam.hdr_type));
+            cam_state.insert(
+                "ir_led_mode".into(),
+                json!(
+                    cam.isp_settings
+                        .as_ref()
+                        .and_then(|s| s.ir_led_mode.as_deref())
+                        .unwrap_or("auto")
+                ),
+            );
+            cam_state.insert(
+                "privacy_mode".into(),
+                json!(cam.privacy_mode.unwrap_or(false)),
+            );
+            cam_state.insert(
+                "status_led".into(),
+                json!(cam.led_settings.as_ref().is_some_and(|l| l.is_enabled)),
+            );
+            cam_state.insert(
+                "smart_detect_types".into(),
+                json!(features.smart_detect_types),
+            );
+            cam_state.insert("has_package_camera".into(), json!(has_package_camera));
+            cam_state.insert("has_lcd_screen".into(), json!(has_lcd_screen));
+            cam_state.insert("has_speaker".into(), json!(has_speaker));
+            cam_state.insert(
+                "speaker_volume".into(),
+                json!(cam.speaker_settings.as_ref().map_or(80, |s| s.volume)),
+            );
+            cam_state.insert(
+                "lcd_message".into(),
+                lcd_message_to_json(cam.lcd_message.as_ref()),
+            );
+            cam_state.insert(
+                "saved_lcd_messages".into(),
+                if has_lcd_screen {
+                    json!(saved_lcd_messages)
+                } else {
+                    json!([])
+                },
+            );
+            if let Some(w) = cam_power_w {
+                caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
+                cam_state.insert("power_w".into(), json!(w));
+                cam_state.insert("poe_power_w".into(), json!(w));
+                self.emit_telemetry(
+                    TelemetrySample::new("unifi_protect", metrics::POWER_W, MetricValue::Number(w))
+                        .with_unit("W")
+                        .with_integration_instance_id(instance_id.as_uuid())
+                        .with_tag("external_id", cam_ext_id.clone()),
+                );
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::POE_POWER_W,
+                        MetricValue::Number(w),
+                    )
+                    .with_unit("W")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", cam_ext_id.clone()),
+                );
+            }
+
+            let mut metadata = BTreeMap::from([
+                ("protect_id".into(), json!(cam.id)),
+                ("protect_type".into(), json!("camera")),
+                ("hksv_supported".into(), json!(true)),
+                ("has_package_camera".into(), json!(has_package_camera)),
+                ("has_lcd_screen".into(), json!(has_lcd_screen)),
+                ("has_speaker".into(), json!(has_speaker)),
+            ]);
+            if has_package_camera {
+                metadata.insert(
+                    "lenses".into(),
+                    json!([
+                        { "id": "main", "label": "Main Camera", "default": true },
+                        { "id": "package", "label": "Package Camera", "default": false }
+                    ]),
+                );
+            }
 
             discovered.push(DiscoveredResource {
-                external_id: format!("camera:{}", cam.id),
+                external_id: cam_ext_id,
                 name: cam.name,
                 kind: if is_doorbell {
                     ResourceKind::Doorbell
@@ -522,34 +914,8 @@ impl IntegrationProvider for UniFiProtectProvider {
                 health: Self::map_health(&cam.state),
                 default_apple_home_mode: AppleHomeMode::EligibleNotPublished,
                 capabilities: caps,
-                state: json!({
-                    "online": cam.state.eq_ignore_ascii_case("CONNECTED"),
-                    "motion_detected": cam.is_motion_detected,
-                    "mic_enabled": cam.is_mic_enabled,
-                    "hdr": cam.hdr_type,
-                    "ir_led_mode": cam
-                        .isp_settings
-                        .as_ref()
-                        .and_then(|s| s.ir_led_mode.as_deref())
-                        .unwrap_or("auto"),
-                    "privacy_mode": cam.privacy_mode.unwrap_or(false),
-                    "status_led": cam.led_settings.as_ref().map(|l| l.is_enabled).unwrap_or(false),
-                    "smart_detect_types": features.smart_detect_types,
-                    "has_package_camera": has_package_camera,
-                    "has_lcd_screen": has_lcd_screen,
-                    "has_speaker": has_speaker,
-                    "speaker_volume": cam.speaker_settings.as_ref().map(|s| s.volume).unwrap_or(80),
-                    "lcd_message": lcd_message_to_json(cam.lcd_message.as_ref()),
-                    "saved_lcd_messages": if has_lcd_screen { json!(saved_lcd_messages) } else { json!([]) },
-                }),
-                metadata: BTreeMap::from([
-                    ("protect_id".into(), json!(cam.id)),
-                    ("protect_type".into(), json!("camera")),
-                    ("hksv_supported".into(), json!(true)),
-                    ("has_package_camera".into(), json!(has_package_camera)),
-                    ("has_lcd_screen".into(), json!(has_lcd_screen)),
-                    ("has_speaker".into(), json!(has_speaker)),
-                ]),
+                state: Value::Object(cam_state),
+                metadata,
             });
         }
 
@@ -559,8 +925,47 @@ impl IntegrationProvider for UniFiProtectProvider {
                 .as_ref()
                 .map(|s| (u32::from(s.led_level) * 100) / 6)
                 .unwrap_or(100);
+            let light_ext_id = format!("light:{}", light.id);
+            let mut light_caps = vec![
+                Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                Capability::new(CapabilityKind::Dimmable).with_commands(["light.set_brightness"]),
+                Capability::new(CapabilityKind::Floodlight),
+                Capability::new(CapabilityKind::MotionSensing).with_events(["motion.detected"]),
+            ];
+            let mut light_state = serde_json::Map::new();
+            light_state.insert(
+                "online".into(),
+                json!(light.state.eq_ignore_ascii_case("CONNECTED")),
+            );
+            light_state.insert("on".into(), json!(light.is_light_on));
+            light_state.insert("brightness".into(), json!(brightness));
+            light_state.insert(
+                "motion_detected".into(),
+                json!(light.is_pir_motion_detected),
+            );
+            if let Some(w) = light.power_w.filter(|w| w.is_finite() && *w >= 0.0) {
+                light_caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
+                light_state.insert("power_w".into(), json!(w));
+                light_state.insert("poe_power_w".into(), json!(w));
+                self.emit_telemetry(
+                    TelemetrySample::new("unifi_protect", metrics::POWER_W, MetricValue::Number(w))
+                        .with_unit("W")
+                        .with_integration_instance_id(instance_id.as_uuid())
+                        .with_tag("external_id", light_ext_id.clone()),
+                );
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::POE_POWER_W,
+                        MetricValue::Number(w),
+                    )
+                    .with_unit("W")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", light_ext_id.clone()),
+                );
+            }
             discovered.push(DiscoveredResource {
-                external_id: format!("light:{}", light.id),
+                external_id: light_ext_id,
                 name: light.name,
                 kind: ResourceKind::Floodlight,
                 manufacturer: Some("Ubiquiti".into()),
@@ -568,19 +973,8 @@ impl IntegrationProvider for UniFiProtectProvider {
                 firmware_version: light.firmware_version,
                 health: Self::map_health(&light.state),
                 default_apple_home_mode: AppleHomeMode::EligibleNotPublished,
-                capabilities: vec![
-                    Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
-                    Capability::new(CapabilityKind::Dimmable)
-                        .with_commands(["light.set_brightness"]),
-                    Capability::new(CapabilityKind::Floodlight),
-                    Capability::new(CapabilityKind::MotionSensing).with_events(["motion.detected"]),
-                ],
-                state: json!({
-                    "online": light.state.eq_ignore_ascii_case("CONNECTED"),
-                    "on": light.is_light_on,
-                    "brightness": brightness,
-                    "motion_detected": light.is_pir_motion_detected,
-                }),
+                capabilities: light_caps,
+                state: Value::Object(light_state),
                 metadata: BTreeMap::from([
                     ("protect_id".into(), json!(light.id)),
                     ("protect_type".into(), json!("light")),
@@ -599,19 +993,74 @@ impl IntegrationProvider for UniFiProtectProvider {
                         .with_events(["contact.changed"]),
                 );
             }
-            if let Some(stats) = &sensor.stats {
-                if stats.temperature.as_ref().and_then(|v| v.value).is_some() {
-                    caps.push(Capability::new(CapabilityKind::TemperatureSensing));
-                }
-                if stats.humidity.as_ref().and_then(|v| v.value).is_some() {
-                    caps.push(Capability::new(CapabilityKind::HumiditySensing));
-                }
-                if stats.light.as_ref().and_then(|v| v.value).is_some() {
-                    caps.push(Capability::new(CapabilityKind::LightSensing));
-                }
+            let sensor_ext_id = format!("sensor:{}", sensor.id);
+            let temp_c = sensor
+                .stats
+                .as_ref()
+                .and_then(|s| s.temperature.as_ref())
+                .and_then(|v| v.value);
+            let humidity_pct = sensor
+                .stats
+                .as_ref()
+                .and_then(|s| s.humidity.as_ref())
+                .and_then(|v| v.value);
+            let light_lux = sensor
+                .stats
+                .as_ref()
+                .and_then(|s| s.light.as_ref())
+                .and_then(|v| v.value);
+            let battery_pct = sensor.battery_status.as_ref().and_then(|b| b.percentage);
+
+            if temp_c.is_some() {
+                caps.push(Capability::new(CapabilityKind::TemperatureSensing));
             }
+            if humidity_pct.is_some() {
+                caps.push(Capability::new(CapabilityKind::HumiditySensing));
+            }
+            if light_lux.is_some() {
+                caps.push(Capability::new(CapabilityKind::LightSensing));
+            }
+
+            if let Some(c) = temp_c.filter(|v| v.is_finite()) {
+                let temp_f = ((c * 9.0 / 5.0 + 32.0) * 10.0).round() / 10.0;
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::TEMP_F,
+                        MetricValue::Number(temp_f),
+                    )
+                    .with_unit("degF")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", sensor_ext_id.clone()),
+                );
+            }
+            if let Some(h) = humidity_pct.filter(|v| v.is_finite()) {
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::HUMIDITY_PCT,
+                        MetricValue::Number(h),
+                    )
+                    .with_unit("%")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", sensor_ext_id.clone()),
+                );
+            }
+            if let Some(b) = battery_pct {
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::BATTERY_PCT,
+                        MetricValue::Number(f64::from(b)),
+                    )
+                    .with_unit("%")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", sensor_ext_id.clone()),
+                );
+            }
+
             discovered.push(DiscoveredResource {
-                external_id: format!("sensor:{}", sensor.id),
+                external_id: sensor_ext_id,
                 name: sensor.name,
                 kind: ResourceKind::Sensor,
                 manufacturer: Some("Ubiquiti".into()),
@@ -624,10 +1073,10 @@ impl IntegrationProvider for UniFiProtectProvider {
                     "online": sensor.state.eq_ignore_ascii_case("CONNECTED"),
                     "open": sensor.is_opened,
                     "motion_detected": sensor.is_motion_detected,
-                    "battery_pct": sensor.battery_status.as_ref().and_then(|b| b.percentage),
-                    "temperature_c": sensor.stats.as_ref().and_then(|s| s.temperature.as_ref()).and_then(|v| v.value),
-                    "humidity_pct": sensor.stats.as_ref().and_then(|s| s.humidity.as_ref()).and_then(|v| v.value),
-                    "light_lux": sensor.stats.as_ref().and_then(|s| s.light.as_ref()).and_then(|v| v.value),
+                    "battery_pct": battery_pct,
+                    "temperature_c": temp_c,
+                    "humidity_pct": humidity_pct,
+                    "light_lux": light_lux,
                 }),
                 metadata: BTreeMap::from([
                     ("protect_id".into(), json!(sensor.id)),
@@ -637,8 +1086,38 @@ impl IntegrationProvider for UniFiProtectProvider {
         }
 
         for chime in bootstrap.chimes {
+            let chime_ext_id = format!("chime:{}", chime.id);
+            let mut chime_caps =
+                vec![Capability::new(CapabilityKind::Chime).with_commands(["chime.set_volume"])];
+            let mut chime_state = serde_json::Map::new();
+            chime_state.insert(
+                "online".into(),
+                json!(chime.state.eq_ignore_ascii_case("CONNECTED")),
+            );
+            chime_state.insert("volume".into(), json!(chime.volume));
+            if let Some(w) = chime.power_w.filter(|w| w.is_finite() && *w >= 0.0) {
+                chime_caps.push(Capability::new(CapabilityKind::EnergyMonitoring));
+                chime_state.insert("power_w".into(), json!(w));
+                chime_state.insert("poe_power_w".into(), json!(w));
+                self.emit_telemetry(
+                    TelemetrySample::new("unifi_protect", metrics::POWER_W, MetricValue::Number(w))
+                        .with_unit("W")
+                        .with_integration_instance_id(instance_id.as_uuid())
+                        .with_tag("external_id", chime_ext_id.clone()),
+                );
+                self.emit_telemetry(
+                    TelemetrySample::new(
+                        "unifi_protect",
+                        metrics::POE_POWER_W,
+                        MetricValue::Number(w),
+                    )
+                    .with_unit("W")
+                    .with_integration_instance_id(instance_id.as_uuid())
+                    .with_tag("external_id", chime_ext_id.clone()),
+                );
+            }
             discovered.push(DiscoveredResource {
-                external_id: format!("chime:{}", chime.id),
+                external_id: chime_ext_id,
                 name: chime.name,
                 kind: ResourceKind::Chime,
                 manufacturer: Some("Ubiquiti".into()),
@@ -646,13 +1125,8 @@ impl IntegrationProvider for UniFiProtectProvider {
                 firmware_version: chime.firmware_version,
                 health: Self::map_health(&chime.state),
                 default_apple_home_mode: AppleHomeMode::NotApplicable,
-                capabilities: vec![
-                    Capability::new(CapabilityKind::Chime).with_commands(["chime.set_volume"]),
-                ],
-                state: json!({
-                    "online": chime.state.eq_ignore_ascii_case("CONNECTED"),
-                    "volume": chime.volume,
-                }),
+                capabilities: chime_caps,
+                state: Value::Object(chime_state),
                 metadata: BTreeMap::from([
                     ("protect_id".into(), json!(chime.id)),
                     ("protect_type".into(), json!("chime")),
@@ -706,35 +1180,80 @@ impl IntegrationProvider for UniFiProtectProvider {
                                 && cam.last_ring.is_some()
                                 && cam.last_ring != prev_ts
                             {
+                                let ext_id = format!("camera:{}", cam.id);
+                                let kind_str = DetectionKind::Ring.as_str();
                                 let ev = ProviderEvent {
-                                    external_resource_id: Some(format!("camera:{}", cam.id)),
+                                    external_resource_id: Some(ext_id.clone()),
                                     event_type: "doorbell.ring".into(),
-                                    state_patch: Some(json!({"last_ring_at": chrono::Utc::now().to_rfc3339()})),
+                                    state_patch: Some(json!({
+                                        "last_ring_at": chrono::Utc::now().to_rfc3339(),
+                                        "detection_kind": kind_str,
+                                    })),
                                     health: Some(Self::map_health(&cam.state)),
                                     payload: json!({
                                         "camera": cam.name,
                                         "resource_name": cam.name,
                                         "last_ring": cam.last_ring,
+                                        "detection_kind": kind_str,
+                                        "detection_kinds": [kind_str],
                                     }),
                                 };
+                                self.emit_telemetry(
+                                    TelemetrySample::new(
+                                        "unifi_protect",
+                                        metrics::CAMERA_DETECTION_COUNT,
+                                        MetricValue::Number(1.0),
+                                    )
+                                    .with_integration_instance_id(instance_id.as_uuid())
+                                    .with_tag("external_id", ext_id)
+                                    .with_tag("detection_kind", kind_str),
+                                );
                                 if tx.send(ev).await.is_err() {
                                     return Ok(());
                                 }
                             }
                             let was = prev_motion.insert(cam.id.clone(), cam.is_motion_detected);
                             if was.is_some_and(|w| w != cam.is_motion_detected) {
+                                let ext_id = format!("camera:{}", cam.id);
+                                let detection_label = if cam.is_motion_detected {
+                                    DetectionKind::Motion.as_str()
+                                } else {
+                                    "none"
+                                };
+                                let detection_kinds: Vec<&str> = if cam.is_motion_detected {
+                                    vec![DetectionKind::Motion.as_str()]
+                                } else {
+                                    Vec::new()
+                                };
                                 let ev = ProviderEvent {
-                                    external_resource_id: Some(format!("camera:{}", cam.id)),
+                                    external_resource_id: Some(ext_id.clone()),
                                     event_type: "motion.detected".into(),
-                                    state_patch: Some(json!({"motion_detected": cam.is_motion_detected})),
+                                    state_patch: Some(json!({
+                                        "motion_detected": cam.is_motion_detected,
+                                        "detection_kind": detection_label,
+                                    })),
                                     health: Some(Self::map_health(&cam.state)),
                                     payload: json!({
                                         "motion": cam.is_motion_detected,
                                         "camera": cam.name,
                                         "resource_name": cam.name,
                                         "start_ms": cam.last_motion,
+                                        "detection_kind": detection_label,
+                                        "detection_kinds": detection_kinds,
                                     }),
                                 };
+                                if cam.is_motion_detected {
+                                    self.emit_telemetry(
+                                        TelemetrySample::new(
+                                            "unifi_protect",
+                                            metrics::CAMERA_DETECTION_COUNT,
+                                            MetricValue::Number(1.0),
+                                        )
+                                        .with_integration_instance_id(instance_id.as_uuid())
+                                        .with_tag("external_id", ext_id)
+                                        .with_tag("detection_kind", DetectionKind::Motion.as_str()),
+                                    );
+                                }
                                 if tx.send(ev).await.is_err() {
                                     return Ok(());
                                 }
@@ -789,16 +1308,20 @@ impl IntegrationProvider for UniFiProtectProvider {
                                         continue;
                                     }
                                     let primary = pick_primary_smart_type(&sm.smart_detect_types);
+                                    let primary_kind = map_protect_smart_type_to_detection_kind(&primary);
+                                    let detection_kinds = map_protect_detection_kinds(&sm.smart_detect_types, &primary_kind);
+                                    let ext_id = format!("camera:{cam_id}");
                                     let cname = cam_names
                                         .get(&cam_id)
                                         .cloned()
                                         .unwrap_or_else(|| "Camera".to_string());
                                     let ev = ProviderEvent {
-                                        external_resource_id: Some(format!("camera:{cam_id}")),
+                                        external_resource_id: Some(ext_id.clone()),
                                         event_type: "smart.detected".into(),
                                         state_patch: Some(json!({
                                             "motion_detected": true,
                                             "last_smart_detect": sm.smart_detect_types,
+                                            "detection_kind": primary_kind.as_str(),
                                         })),
                                         health: None,
                                         payload: json!({
@@ -806,6 +1329,8 @@ impl IntegrationProvider for UniFiProtectProvider {
                                             "protect_event_type": sm.event_type,
                                             "smart_type": primary,
                                             "smart_detect_types": sm.smart_detect_types,
+                                            "detection_kind": primary_kind.as_str(),
+                                            "detection_kinds": detection_kinds,
                                             "detected_boxes": sm.detected_boxes,
                                             "camera": cname,
                                             "resource_name": cname,
@@ -813,6 +1338,16 @@ impl IntegrationProvider for UniFiProtectProvider {
                                             "has_thumbnail": sm.has_thumbnail,
                                         }),
                                     };
+                                    self.emit_telemetry(
+                                        TelemetrySample::new(
+                                            "unifi_protect",
+                                            metrics::CAMERA_DETECTION_COUNT,
+                                            MetricValue::Number(1.0),
+                                        )
+                                        .with_integration_instance_id(instance_id.as_uuid())
+                                        .with_tag("external_id", ext_id)
+                                        .with_tag("detection_kind", primary_kind.as_str()),
+                                    );
                                     if tx.send(ev).await.is_err() {
                                         return Ok(());
                                     }
@@ -876,7 +1411,20 @@ impl IntegrationProvider for UniFiProtectProvider {
                     match msg {
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) => {
                             if let Ok(parsed) = serde_json::from_str::<ProtectWsMessage>(&txt) {
-                                let event = normalize_ws_event(&parsed);
+                                let (event, detected_kind) = normalize_ws_event(&parsed);
+                                if let Some(kind) = detected_kind {
+                                    let mut sample = TelemetrySample::new(
+                                        "unifi_protect",
+                                        metrics::CAMERA_DETECTION_COUNT,
+                                        MetricValue::Number(1.0),
+                                    )
+                                    .with_integration_instance_id(instance_id.as_uuid())
+                                    .with_tag("detection_kind", kind.as_str());
+                                    if let Some(ref ext_id) = event.external_resource_id {
+                                        sample = sample.with_tag("external_id", ext_id.clone());
+                                    }
+                                    self.emit_telemetry(sample);
+                                }
                                 if tx.send(event).await.is_err() {
                                     break;
                                 }
@@ -1161,241 +1709,30 @@ impl IntegrationProvider for UniFiProtectProvider {
         }
     }
 
+    fn as_media_provider(&self) -> Option<&dyn CameraMediaProvider> {
+        Some(self)
+    }
+
+    fn attach_telemetry_sink(&self, tx: mpsc::Sender<TelemetrySample>) {
+        if let Ok(mut guard) = self.telemetry_sink.write() {
+            *guard = Some(tx);
+        }
+    }
+}
+
+#[async_trait]
+impl CameraMediaProvider for UniFiProtectProvider {
     async fn fetch_snapshot(
         &self,
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
+        lens_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
-        let cache_key = (instance_id, raw_id.to_string());
-
-        // Stale-while-revalidate RAM cache:
-        // - < 4s old: serve immediately from RAM (< 1ms)
-        // - 4s..60s old: serve immediately from RAM (< 1ms) AND refresh in background (single-flight)
-        // - > 60s old: single-flight synchronous refresh with stale-if-error fallback (up to 15 min)
-        //   so transient Protect hiccups never cause 502 broken image errors on camera tiles.
-        let mut stale_fallback: Option<Vec<u8>> = None;
-        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
-            let age = cached.fetched_at.elapsed();
-            if age < Duration::from_secs(4) {
-                return Ok(cached.bytes.clone());
-            }
-            if age < Duration::from_secs(300) {
-                let bytes = cached.bytes.clone();
-                let should_spawn = {
-                    let mut inflight = self.pool.snapshot_inflight.lock().await;
-                    inflight.insert(cache_key.clone())
-                };
-                if should_spawn {
-                    let pool = self.pool.clone();
-                    let cfg_clone = config.clone();
-                    let raw_owned = raw_id.to_string();
-                    let key_owned = cache_key.clone();
-                    tokio::spawn(async move {
-                        if let Ok(cfg) = Self::parse_config(&cfg_clone)
-                            && let Ok(client) = pool.get_client(instance_id, &cfg).await
-                        {
-                            let res = match client.fetch_camera_snapshot(&raw_owned).await {
-                                Ok(b) => Ok(b),
-                                Err(IntegrationError::AuthFailed(_)) => {
-                                    pool.invalidate(instance_id).await;
-                                    match pool.get_client(instance_id, &cfg).await {
-                                        Ok(fresh) => fresh.fetch_camera_snapshot(&raw_owned).await,
-                                        Err(e) => Err(e),
-                                    }
-                                }
-                                Err(e) => Err(e),
-                            };
-                            if let Ok(fresh_bytes) = res {
-                                pool.snapshots.write().await.insert(
-                                    key_owned.clone(),
-                                    CachedSnapshot {
-                                        bytes: fresh_bytes,
-                                        fetched_at: Instant::now(),
-                                    },
-                                );
-                            }
-                        }
-                        pool.snapshot_inflight.lock().await.remove(&key_owned);
-                    });
-                }
-                return Ok(bytes);
-            }
-            if age < Duration::from_secs(900) {
-                stale_fallback = Some(cached.bytes.clone());
-            }
-        }
-
-        // Single-flight lock so concurrent cold/expired requests never stampede UniFi Protect
-        let key_lock = {
-            let mut locks = self.pool.snapshot_locks.lock().await;
-            locks
-                .entry(cache_key.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        let _guard = key_lock.lock().await;
-
-        // Re-check cache after acquiring single-flight lock (another caller may have just refreshed it!)
-        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key)
-            && cached.fetched_at.elapsed() < Duration::from_secs(15)
-        {
-            return Ok(cached.bytes.clone());
-        }
-
-        let cfg = Self::parse_config(config)?;
-        let fetch_res = async {
-            let client = self.pool.get_client(instance_id, &cfg).await?;
-            match client.fetch_camera_snapshot(raw_id).await {
-                Ok(b) => Ok(b),
-                Err(IntegrationError::AuthFailed(_)) => {
-                    self.pool.invalidate(instance_id).await;
-                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                    fresh.fetch_camera_snapshot(raw_id).await
-                }
-                Err(e) => Err(e),
-            }
-        }
-        .await;
-
-        match fetch_res {
-            Ok(bytes) => {
-                self.pool.snapshots.write().await.insert(
-                    cache_key,
-                    CachedSnapshot {
-                        bytes: bytes.clone(),
-                        fetched_at: Instant::now(),
-                    },
-                );
-                Ok(bytes)
-            }
-            Err(err) => {
-                if let Some(fallback) = stale_fallback {
-                    tracing::warn!(camera_id = raw_id, error = %err, "Protect snapshot refresh failed; serving stale cached frame");
-                    return Ok(fallback);
-                }
-                Err(err)
-            }
-        }
-    }
-
-    async fn fetch_package_snapshot(
-        &self,
-        instance_id: IntegrationInstanceId,
-        config: &Value,
-        external_resource_id: &str,
-    ) -> IntegrationResult<Vec<u8>> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
-        let cache_key = (instance_id, format!("pkg:{raw_id}"));
-
-        let mut stale_fallback: Option<Vec<u8>> = None;
-        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key) {
-            let age = cached.fetched_at.elapsed();
-            if age < Duration::from_secs(4) {
-                return Ok(cached.bytes.clone());
-            }
-            if age < Duration::from_secs(300) {
-                let bytes = cached.bytes.clone();
-                let should_spawn = {
-                    let mut inflight = self.pool.snapshot_inflight.lock().await;
-                    inflight.insert(cache_key.clone())
-                };
-                if should_spawn {
-                    let pool = self.pool.clone();
-                    let cfg_clone = config.clone();
-                    let raw_owned = raw_id.to_string();
-                    let key_owned = cache_key.clone();
-                    tokio::spawn(async move {
-                        if let Ok(cfg) = Self::parse_config(&cfg_clone)
-                            && let Ok(client) = pool.get_client(instance_id, &cfg).await
-                        {
-                            let res = match client.fetch_camera_package_snapshot(&raw_owned).await {
-                                Ok(b) => Ok(b),
-                                Err(IntegrationError::AuthFailed(_)) => {
-                                    pool.invalidate(instance_id).await;
-                                    match pool.get_client(instance_id, &cfg).await {
-                                        Ok(fresh) => {
-                                            fresh.fetch_camera_package_snapshot(&raw_owned).await
-                                        }
-                                        Err(e) => Err(e),
-                                    }
-                                }
-                                Err(e) => Err(e),
-                            };
-                            if let Ok(fresh_bytes) = res {
-                                pool.snapshots.write().await.insert(
-                                    key_owned.clone(),
-                                    CachedSnapshot {
-                                        bytes: fresh_bytes,
-                                        fetched_at: Instant::now(),
-                                    },
-                                );
-                            }
-                        }
-                        pool.snapshot_inflight.lock().await.remove(&key_owned);
-                    });
-                }
-                return Ok(bytes);
-            }
-            if age < Duration::from_secs(900) {
-                stale_fallback = Some(cached.bytes.clone());
-            }
-        }
-
-        let key_lock = {
-            let mut locks = self.pool.snapshot_locks.lock().await;
-            locks
-                .entry(cache_key.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        let _guard = key_lock.lock().await;
-
-        if let Some(cached) = self.pool.snapshots.read().await.get(&cache_key)
-            && cached.fetched_at.elapsed() < Duration::from_secs(15)
-        {
-            return Ok(cached.bytes.clone());
-        }
-
-        let cfg = Self::parse_config(config)?;
-        let fetch_res = async {
-            let client = self.pool.get_client(instance_id, &cfg).await?;
-            match client.fetch_camera_package_snapshot(raw_id).await {
-                Ok(b) => Ok(b),
-                Err(IntegrationError::AuthFailed(_)) => {
-                    self.pool.invalidate(instance_id).await;
-                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                    fresh.fetch_camera_package_snapshot(raw_id).await
-                }
-                Err(e) => Err(e),
-            }
-        }
-        .await;
-
-        match fetch_res {
-            Ok(bytes) => {
-                self.pool.snapshots.write().await.insert(
-                    cache_key,
-                    CachedSnapshot {
-                        bytes: bytes.clone(),
-                        fetched_at: Instant::now(),
-                    },
-                );
-                Ok(bytes)
-            }
-            Err(err) => {
-                if let Some(fallback) = stale_fallback {
-                    tracing::warn!(camera_id = raw_id, error = %err, "Protect package snapshot refresh failed; serving stale cached frame");
-                    return Ok(fallback);
-                }
-                Err(err)
-            }
-        }
+        let normalized_lens = Self::normalize_lens_id(lens_id)?;
+        let raw_id = Self::parse_camera_id(external_resource_id)?;
+        self.fetch_snapshot_cached(instance_id, config, raw_id, normalized_lens == "package")
+            .await
     }
 
     async fn provision_stream(
@@ -1403,90 +1740,85 @@ impl IntegrationProvider for UniFiProtectProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
+        lens_id: &str,
+        quality: &str,
     ) -> IntegrationResult<StreamEndpoint> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
-        let cache_key = (instance_id, raw_id.to_string());
-        if let Some(url) = self.pool.rtsp_urls.read().await.get(&cache_key).cloned() {
-            return Ok(StreamEndpoint {
-                rtsp_url: url,
-                codec_video: "H264".into(),
-                codec_audio: "AAC".into(),
-                width: 1920,
-                height: 1080,
-                fps: 24,
-            });
-        }
-        let cfg = Self::parse_config(config)?;
-        let client = self.pool.get_client(instance_id, &cfg).await?;
-        let url = match client.resolve_camera_rtsp_url(raw_id).await {
-            Ok(u) => u,
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.resolve_camera_rtsp_url(raw_id).await?
-            }
-            Err(e) => return Err(e),
+        let normalized_lens = Self::normalize_lens_id(lens_id)?;
+        let raw_id = Self::parse_camera_id(external_resource_id)?;
+        let q = quality.trim().to_ascii_lowercase();
+        let cache_key = if normalized_lens == "package" {
+            (instance_id, format!("pkg:{raw_id}"))
+        } else if q.is_empty() || q == "high" {
+            (instance_id, raw_id.to_string())
+        } else {
+            (instance_id, format!("{raw_id}:{q}"))
         };
-        self.pool
-            .rtsp_urls
-            .write()
-            .await
-            .insert(cache_key, url.clone());
-        Ok(StreamEndpoint {
-            rtsp_url: url,
-            codec_video: "H264".into(),
-            codec_audio: "AAC".into(),
-            width: 1920,
-            height: 1080,
-            fps: 24,
-        })
-    }
 
-    async fn provision_package_stream(
-        &self,
-        instance_id: IntegrationInstanceId,
-        config: &Value,
-        external_resource_id: &str,
-    ) -> IntegrationResult<StreamEndpoint> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
-        let cache_key = (instance_id, format!("pkg:{raw_id}"));
+        let (width, height, fps) = if normalized_lens == "package" {
+            (1600, 1200, 20)
+        } else {
+            match q.as_str() {
+                "low" => (640, 360, 15),
+                "medium" => (1280, 720, 24),
+                _ => (1920, 1080, 24),
+            }
+        };
+
         if let Some(url) = self.pool.rtsp_urls.read().await.get(&cache_key).cloned() {
             return Ok(StreamEndpoint {
-                rtsp_url: url,
+                source: StreamSource::Rtsp { url },
+                lens_id: normalized_lens.to_string(),
                 codec_video: "H264".into(),
-                codec_audio: "AAC".into(),
-                width: 1600,
-                height: 1200,
-                fps: 20,
+                codec_audio: Some("AAC".into()),
+                width,
+                height,
+                fps,
             });
         }
+
         let cfg = Self::parse_config(config)?;
         let client = self.pool.get_client(instance_id, &cfg).await?;
-        let url = match client.resolve_camera_package_rtsp_url(raw_id).await {
-            Ok(u) => u,
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.resolve_camera_package_rtsp_url(raw_id).await?
+        let url = if normalized_lens == "package" {
+            match client.resolve_camera_package_rtsp_url(raw_id).await {
+                Ok(u) => u,
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh.resolve_camera_package_rtsp_url(raw_id).await?
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+        } else {
+            let eff_q = if q.is_empty() { "high" } else { q.as_str() };
+            match client
+                .resolve_camera_rtsp_url_with_quality(raw_id, eff_q)
+                .await
+            {
+                Ok(u) => u,
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh
+                        .resolve_camera_rtsp_url_with_quality(raw_id, eff_q)
+                        .await?
+                }
+                Err(e) => return Err(e),
+            }
         };
+
         self.pool
             .rtsp_urls
             .write()
             .await
             .insert(cache_key, url.clone());
         Ok(StreamEndpoint {
-            rtsp_url: url,
+            source: StreamSource::Rtsp { url },
+            lens_id: normalized_lens.to_string(),
             codec_video: "H264".into(),
-            codec_audio: "AAC".into(),
-            width: 1600,
-            height: 1200,
-            fps: 20,
+            codec_audio: Some("AAC".into()),
+            width,
+            height,
+            fps,
         })
     }
 
@@ -1495,12 +1827,12 @@ impl IntegrationProvider for UniFiProtectProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
-        start_ms: i64,
-        end_ms: i64,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
     ) -> IntegrationResult<Vec<CameraTimelineEvent>> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
+        let raw_id = Self::parse_camera_id(external_resource_id)?;
+        let start_ms = start.timestamp_millis();
+        let end_ms = end.timestamp_millis();
         let cfg = Self::parse_config(config)?;
         let client = self.pool.get_client(instance_id, &cfg).await?;
         match client.list_camera_events(raw_id, start_ms, end_ms).await {
@@ -1519,38 +1851,108 @@ impl IntegrationProvider for UniFiProtectProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
-        ts_ms: i64,
+        lens_id: &str,
+        ts: DateTime<Utc>,
     ) -> IntegrationResult<Vec<u8>> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
+        let normalized_lens = Self::normalize_lens_id(lens_id)?;
+        let raw_id = Self::parse_camera_id(external_resource_id)?;
+
+        let now = Utc::now();
+        if ts >= now - chrono::Duration::seconds(8) {
+            return self
+                .fetch_snapshot(instance_id, config, external_resource_id, normalized_lens)
+                .await;
+        }
+
+        let ts_ms = ts.timestamp_millis();
+        if normalized_lens == "main"
+            && let Some((clip_start_ms, mp4)) = self
+                .find_covering_cached_clip(instance_id, raw_id, ts_ms)
+                .await
+        {
+            let offset_secs = ((ts_ms - clip_start_ms).max(0) as f64) / 1000.0;
+            if let Ok(frame) = crate::media::extract_jpeg_frame_from_mp4(&mp4, offset_secs).await {
+                return Ok(frame);
+            }
+        }
+
         let cfg = Self::parse_config(config)?;
         let client = self.pool.get_client(instance_id, &cfg).await?;
-        match client.fetch_camera_snapshot_at(raw_id, ts_ms).await {
-            Ok(b) => Ok(b),
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.fetch_camera_snapshot_at(raw_id, ts_ms).await
+        let native_res = if normalized_lens == "package" {
+            match client.fetch_camera_package_snapshot(raw_id).await {
+                Ok(b) => Ok(b),
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh.fetch_camera_package_snapshot(raw_id).await
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
+        } else {
+            match client.fetch_camera_snapshot_at(raw_id, ts_ms).await {
+                Ok(b) => Ok(b),
+                Err(IntegrationError::AuthFailed(_)) => {
+                    self.pool.invalidate(instance_id).await;
+                    let fresh = self.pool.get_client(instance_id, &cfg).await?;
+                    fresh.fetch_camera_snapshot_at(raw_id, ts_ms).await
+                }
+                Err(e) => Err(e),
+            }
+        };
+
+        if let Ok(bytes) = &native_res
+            && crate::media::is_valid_image(bytes)
+        {
+            return Ok(bytes.clone());
         }
+
+        if normalized_lens == "package" {
+            return native_res.and_then(|_| {
+                Err(IntegrationError::Upstream(
+                    "historical package lens snapshot returned non-image response".into(),
+                ))
+            });
+        }
+
+        // Native historical snapshot failed or returned non-image payload:
+        // export a short MP4 clip around `ts` ([ts - 10s, ts + 4s]) and extract a single JPEG frame.
+        let now_ms = now.timestamp_millis();
+        let slice_start_ms = ts_ms - 10_000;
+        let slice_end_ms = (ts_ms + 4_000).min(now_ms - 500);
+        if slice_end_ms <= slice_start_ms {
+            return native_res.and_then(|_| {
+                Err(IntegrationError::Upstream(
+                    "historical snapshot returned non-image response".into(),
+                ))
+            });
+        }
+        let mp4 = self
+            .export_camera_clip_bytes(instance_id, config, raw_id, slice_start_ms, slice_end_ms)
+            .await?;
+        let offset_secs = ((ts_ms - slice_start_ms).max(0) as f64) / 1000.0;
+        crate::media::extract_jpeg_frame_from_mp4(&mp4, offset_secs).await
     }
 
     async fn fetch_event_thumbnail(
         &self,
         instance_id: IntegrationInstanceId,
         config: &Value,
-        event_id: &str,
+        _external_resource_id: &str,
+        thumbnail_id: &str,
     ) -> IntegrationResult<Vec<u8>> {
+        if thumbnail_id.trim().is_empty() {
+            return Err(IntegrationError::InvalidConfig(
+                "thumbnail_id cannot be empty".into(),
+            ));
+        }
         let cfg = Self::parse_config(config)?;
         let client = self.pool.get_client(instance_id, &cfg).await?;
-        match client.fetch_event_thumbnail(event_id).await {
+        match client.fetch_event_thumbnail(thumbnail_id).await {
             Ok(b) => Ok(b),
             Err(IntegrationError::AuthFailed(_)) => {
                 self.pool.invalidate(instance_id).await;
                 let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.fetch_event_thumbnail(event_id).await
+                fresh.fetch_event_thumbnail(thumbnail_id).await
             }
             Err(e) => Err(e),
         }
@@ -1561,49 +1963,46 @@ impl IntegrationProvider for UniFiProtectProvider {
         instance_id: IntegrationInstanceId,
         config: &Value,
         external_resource_id: &str,
-        start_ms: i64,
-        end_ms: i64,
-    ) -> IntegrationResult<Vec<u8>> {
-        let (_, raw_id) = external_resource_id
-            .split_once(':')
-            .ok_or_else(|| IntegrationError::InvalidConfig("expected camera:<id>".into()))?;
-        let key = (instance_id, raw_id.to_string(), start_ms, end_ms);
-        if let Some(hit) = self.pool.clips.read().await.get(&key)
-            && hit.fetched_at.elapsed() < Duration::from_secs(90)
-        {
-            return Ok(hit.bytes.clone());
-        }
-        let cfg = Self::parse_config(config)?;
-        let client = self.pool.get_client(instance_id, &cfg).await?;
-        let bytes = match client.export_camera_clip(raw_id, start_ms, end_ms).await {
-            Ok(b) => b,
-            Err(IntegrationError::AuthFailed(_)) => {
-                self.pool.invalidate(instance_id).await;
-                let fresh = self.pool.get_client(instance_id, &cfg).await?;
-                fresh.export_camera_clip(raw_id, start_ms, end_ms).await?
-            }
-            Err(e) => return Err(e),
-        };
-        let mut map = self.pool.clips.write().await;
-        // Evict stale or excess cached clips (keep at most 6 recent clips in RAM for instant Range scrubbing)
-        map.retain(|_, v| v.fetched_at.elapsed() < Duration::from_secs(90));
-        if map.len() >= 6
-            && let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, v)| v.fetched_at)
-                .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_key);
-        }
-        map.insert(
-            key,
-            CachedClip {
-                bytes: bytes.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-        Ok(bytes)
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> IntegrationResult<CameraClipExport> {
+        let raw_id = Self::parse_camera_id(external_resource_id)?;
+        let start_ms = start.timestamp_millis();
+        let end_ms = end.timestamp_millis();
+        let data = self
+            .export_camera_clip_bytes(instance_id, config, raw_id, start_ms, end_ms)
+            .await?;
+        Ok(CameraClipExport {
+            data,
+            content_type: "video/mp4".to_string(),
+            start,
+            end,
+        })
     }
+}
+
+fn map_protect_smart_type_to_detection_kind(raw: &str) -> DetectionKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "alrmcmonx" | "cmonx" => DetectionKind::Co,
+        "alrmsmoke" => DetectionKind::Smoke,
+        other => DetectionKind::from_tag(other),
+    }
+}
+
+fn map_protect_detection_kinds(types: &[String], fallback: &DetectionKind) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in types {
+        let mapped = map_protect_smart_type_to_detection_kind(raw)
+            .as_str()
+            .to_string();
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    if out.is_empty() {
+        out.push(fallback.as_str().to_string());
+    }
+    out
 }
 
 fn pick_primary_smart_type(types: &[String]) -> String {
@@ -1632,7 +2031,7 @@ fn pick_primary_smart_type(types: &[String]) -> String {
         .unwrap_or_else(|| "motion".to_string())
 }
 
-fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
+fn normalize_ws_event(msg: &ProtectWsMessage) -> (ProviderEvent, Option<DetectionKind>) {
     let item = &msg.item;
     let ev_type = item
         .get("type")
@@ -1642,34 +2041,52 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
 
     match ev_type {
         "ring" => {
+            let kind = DetectionKind::Ring;
             let mut payload = item.clone();
-            if let Some(obj) = payload.as_object_mut()
-                && let Some(start) = item.get("start").and_then(Value::as_i64)
-            {
-                obj.entry("start_ms").or_insert_with(|| json!(start));
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(start) = item.get("start").and_then(Value::as_i64) {
+                    obj.entry("start_ms").or_insert_with(|| json!(start));
+                }
+                obj.insert("detection_kind".into(), json!(kind.as_str()));
+                obj.insert("detection_kinds".into(), json!([kind.as_str()]));
             }
-            ProviderEvent {
-                external_resource_id: device_id.map(|d| format!("camera:{d}")),
-                event_type: "doorbell.ring".to_string(),
-                state_patch: Some(json!({"last_ring_at": chrono::Utc::now().to_rfc3339()})),
-                health: None,
-                payload,
-            }
+            (
+                ProviderEvent {
+                    external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                    event_type: "doorbell.ring".to_string(),
+                    state_patch: Some(json!({
+                        "last_ring_at": chrono::Utc::now().to_rfc3339(),
+                        "detection_kind": kind.as_str(),
+                    })),
+                    health: None,
+                    payload,
+                },
+                Some(kind),
+            )
         }
         "motion" => {
+            let kind = DetectionKind::Motion;
             let mut payload = item.clone();
-            if let Some(obj) = payload.as_object_mut()
-                && let Some(start) = item.get("start").and_then(Value::as_i64)
-            {
-                obj.entry("start_ms").or_insert_with(|| json!(start));
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(start) = item.get("start").and_then(Value::as_i64) {
+                    obj.entry("start_ms").or_insert_with(|| json!(start));
+                }
+                obj.insert("detection_kind".into(), json!(kind.as_str()));
+                obj.insert("detection_kinds".into(), json!([kind.as_str()]));
             }
-            ProviderEvent {
-                external_resource_id: device_id.map(|d| format!("camera:{d}")),
-                event_type: "motion.detected".to_string(),
-                state_patch: Some(json!({"motion_detected": true})),
-                health: None,
-                payload,
-            }
+            (
+                ProviderEvent {
+                    external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                    event_type: "motion.detected".to_string(),
+                    state_patch: Some(json!({
+                        "motion_detected": true,
+                        "detection_kind": kind.as_str(),
+                    })),
+                    health: None,
+                    payload,
+                },
+                Some(kind),
+            )
         }
         "smartDetectZone" | "smartAudioDetect" => {
             let smart_types: Vec<String> = item
@@ -1683,10 +2100,14 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
                 })
                 .unwrap_or_default();
             let primary = pick_primary_smart_type(&smart_types);
+            let primary_kind = map_protect_smart_type_to_detection_kind(&primary);
+            let detection_kinds = map_protect_detection_kinds(&smart_types, &primary_kind);
             let mut payload = item.clone();
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("smart_type".into(), json!(primary));
                 obj.insert("smart_detect_types".into(), json!(smart_types));
+                obj.insert("detection_kind".into(), json!(primary_kind.as_str()));
+                obj.insert("detection_kinds".into(), json!(detection_kinds));
                 let boxes = crate::client::extract_protect_detected_boxes(item);
                 if !boxes.is_empty() {
                     obj.insert("detected_boxes".into(), json!(boxes));
@@ -1698,30 +2119,40 @@ fn normalize_ws_event(msg: &ProtectWsMessage) -> ProviderEvent {
                     obj.entry("start_ms").or_insert_with(|| json!(start));
                 }
             }
+            (
+                ProviderEvent {
+                    external_resource_id: device_id.map(|d| format!("camera:{d}")),
+                    event_type: "smart.detected".to_string(),
+                    state_patch: Some(json!({
+                        "motion_detected": true,
+                        "last_smart_detect": item.get("smartDetectTypes").cloned().unwrap_or(json!([])),
+                        "detection_kind": primary_kind.as_str(),
+                    })),
+                    health: None,
+                    payload,
+                },
+                Some(primary_kind),
+            )
+        }
+        "sensorOpened" | "sensorClosed" => (
+            ProviderEvent {
+                external_resource_id: device_id.map(|d| format!("sensor:{d}")),
+                event_type: "contact.changed".to_string(),
+                state_patch: Some(json!({"open": ev_type == "sensorOpened"})),
+                health: None,
+                payload: item.clone(),
+            },
+            None,
+        ),
+        _ => (
             ProviderEvent {
                 external_resource_id: device_id.map(|d| format!("camera:{d}")),
-                event_type: "smart.detected".to_string(),
-                state_patch: Some(json!({
-                    "motion_detected": true,
-                    "last_smart_detect": item.get("smartDetectTypes").cloned().unwrap_or(json!([]))
-                })),
+                event_type: format!("protect.{ev_type}"),
+                state_patch: None,
                 health: None,
-                payload,
-            }
-        }
-        "sensorOpened" | "sensorClosed" => ProviderEvent {
-            external_resource_id: device_id.map(|d| format!("sensor:{d}")),
-            event_type: "contact.changed".to_string(),
-            state_patch: Some(json!({"open": ev_type == "sensorOpened"})),
-            health: None,
-            payload: item.clone(),
-        },
-        _ => ProviderEvent {
-            external_resource_id: device_id.map(|d| format!("camera:{d}")),
-            event_type: format!("protect.{ev_type}"),
-            state_patch: None,
-            health: None,
-            payload: item.clone(),
-        },
+                payload: item.clone(),
+            },
+            None,
+        ),
     }
 }

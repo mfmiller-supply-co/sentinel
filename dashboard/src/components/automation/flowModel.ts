@@ -336,7 +336,7 @@ export function describeAction(
             return {
                 title: rName,
                 subtitle: scName ? `Scene: ${scName}` : "Activate Scene",
-                badge: "Hue Scene",
+                badge: "Room Scene",
                 resourceName: rName,
             };
         }
@@ -796,8 +796,7 @@ export function buildBlueprintAutomations(resources: Resource[]): AutomationBlue
             build: () => ({
                 id: generateUuid(),
                 name: `${masterSensor?.name ?? "Bedroom"} Thermal Guard`,
-                description:
-                    "Automatically cools the zone whenever the remote Ecobee SmartSensor gets too warm.",
+                description: "Automatically cools the zone whenever the remote room sensor gets too warm.",
                 enabled: true,
                 triggers: [{ type: "schedule", expression: "every:300s" }],
                 conditions: masterSensor

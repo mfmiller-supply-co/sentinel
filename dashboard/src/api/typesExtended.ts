@@ -1,5 +1,13 @@
 import type { AuthSessionInfo } from "./typesCore";
-import type { GuestNote, HouseBinderResponse } from "./typesDomain";
+import type {
+    ArchitectureTopologyDto,
+    GuestNote,
+    HouseBinderResponse,
+    NormalizedLanClient,
+    TelemetrySeriesResponse,
+} from "./typesDomain";
+
+export type { ArchitectureTopologyDto, NormalizedLanClient, TelemetrySeriesResponse };
 
 export type StatsRangeKey = "24h" | "7d" | "30d" | "90d" | "year" | "all";
 

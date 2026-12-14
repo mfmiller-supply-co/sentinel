@@ -4,8 +4,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use sentinel_core::{
-    ActorContext, AppleHomeMode, DiscoveredNetworkDevice, DomainError, DomainResult,
-    IntegrationInstance, IntegrationInstanceId, PermissionScope, ResourceId, ResourceKind,
+    ActorContext, AppleHomeMode, CommandRequest, CorrelationId, DiscoveredNetworkDevice,
+    DomainError, DomainResult, IntegrationInstance, IntegrationInstanceId, PermissionScope,
+    ResourceId,
 };
 
 use super::{AppService, map_storage, require_scope};
@@ -95,67 +96,37 @@ impl AppService {
         Ok(inst)
     }
 
-    /// Scans UniFi Network resources (if connected) for any LIFX clients (`D0:73:D5:*` OUI or
-    /// LIFX hostname) plus any non-primary RFC1918 `/24` IoT VLAN subnets so LIFX discovery works
-    /// seamlessly across VLANs (e.g. IoT VLAN) where UDP broadcast does not cross.
+    /// Scans canonical LAN clients (`RuntimeHub::list_lan_clients`) for any LIFX clients
+    /// (`D0:73:D5:*` OUI or LIFX hostname/vendor) plus any IoT VLAN `/24` subnets so LIFX
+    /// discovery works seamlessly across VLANs where UDP broadcast does not cross.
     async fn collect_unifi_lifx_hints(&self) -> (Vec<String>, Vec<String>) {
         let mut extra_ips: Vec<String> = Vec::new();
         let mut iot_subnets: Vec<String> = Vec::new();
-        let Ok(resources) = self.store.list_resources().await else {
-            return (extra_ips, iot_subnets);
-        };
-        for r in resources {
-            if r.kind != ResourceKind::NetworkDevice {
+        for cl in self.runtime.list_lan_clients() {
+            let ip = cl.ip.as_deref().unwrap_or("").trim();
+            if ip.is_empty() {
                 continue;
             }
-            if let Some(clients) = r.state.get("active_clients").and_then(Value::as_array) {
-                for cl in clients {
-                    let ip = cl.get("ip").and_then(Value::as_str).unwrap_or("").trim();
-                    let mac = cl
-                        .get("mac")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let host = cl
-                        .get("hostname")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let name = cl
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let oui = cl
-                        .get("oui")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let essid = cl
-                        .get("essid")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !ip.is_empty()
-                        && (mac.starts_with("d0:73:d5")
-                            || host.contains("lifx")
-                            || name.contains("lifx")
-                            || oui.contains("lifx")
-                            || oui.contains("lifi"))
-                        && !extra_ips.iter().any(|x| x == ip)
-                    {
-                        extra_ips.push(ip.to_string());
-                    }
-                    if !ip.is_empty()
-                        && essid.contains("iot")
-                        && let Ok(v4) = ip.parse::<std::net::Ipv4Addr>()
-                    {
-                        let o = v4.octets();
-                        let cidr = format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
-                        if !iot_subnets.iter().any(|s| s == &cidr) {
-                            iot_subnets.push(cidr);
-                        }
-                    }
+            let mac = cl.mac.to_ascii_lowercase();
+            let host = cl.hostname.as_deref().unwrap_or("").to_ascii_lowercase();
+            let vendor = cl.vendor.as_deref().unwrap_or("").to_ascii_lowercase();
+            let ssid = cl.ssid.as_deref().unwrap_or("").to_ascii_lowercase();
+            let vlan_name = cl.vlan_name.as_deref().unwrap_or("").to_ascii_lowercase();
+            if (mac.starts_with("d0:73:d5")
+                || host.contains("lifx")
+                || vendor.contains("lifx")
+                || vendor.contains("lifi"))
+                && !extra_ips.iter().any(|x| x == ip)
+            {
+                extra_ips.push(ip.to_string());
+            }
+            if (ssid.contains("iot") || vlan_name.contains("iot"))
+                && let Ok(v4) = ip.parse::<std::net::Ipv4Addr>()
+            {
+                let o = v4.octets();
+                let cidr = format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+                if !iot_subnets.iter().any(|s| s == &cidr) {
+                    iot_subnets.push(cidr);
                 }
             }
         }
@@ -316,17 +287,16 @@ impl AppService {
                     .map(str::to_string)
                     .or_else(|| {
                         res.metadata
-                            .get("lifx_serial")
+                            .get("serial")
                             .and_then(Value::as_str)
                             .map(str::to_string)
                     });
             }
             if resolved_ip.is_none() {
                 resolved_ip = res
-                    .metadata
-                    .get("lifx_ip")
+                    .state
+                    .get("ip")
                     .and_then(Value::as_str)
-                    .or_else(|| res.state.get("ip").and_then(Value::as_str))
                     .map(str::to_string);
             }
         }
@@ -393,21 +363,40 @@ impl AppService {
                 .await?
         };
 
-        let (_, cfg) = self
+        // Ensure the target resource exists so all lighting commands flow through the canonical Command Bus
+        let target_rid = if let Some(rid) = resource_id {
+            rid
+        } else if let Ok(Some(res)) = self
             .store
-            .get_integration_decrypted_config(inst.id)
+            .find_resource_by_external_id(inst.id, external_id.clone())
             .await
-            .map_err(map_storage)?;
-        let provider = self
-            .registry
-            .get("lifx")
-            .ok_or_else(|| DomainError::IntegrationUnavailable("lifx".into()))?;
+        {
+            res.id
+        } else {
+            let synced_init = self.sync_integration_instance(inst.id).await?;
+            synced_init
+                .into_iter()
+                .find(|r| r.external_id == external_id)
+                .map(|r| r.id)
+                .ok_or_else(|| {
+                    DomainError::NotFound(format!("LIFX bulb '{external_id}' not found"))
+                })?
+        };
 
         if identify {
-            provider
-                .execute_command(inst.id, &cfg, &external_id, "light.identify", &json!({}))
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(target_rid),
+                    command_name: "light.identify".into(),
+                    input: json!({}),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             return Ok(json!({
                 "ok": true,
                 "identified": true,
@@ -416,7 +405,7 @@ impl AppService {
             }));
         }
 
-        // Apply on-bulb label and/or room directly over ACK-verified local UDP
+        // Apply on-bulb label and/or room via the canonical Command Bus
         let mut wrote_bulb_nvram = false;
         let clean_name = name
             .as_deref()
@@ -430,59 +419,64 @@ impl AppService {
             .map(str::to_string);
 
         if let Some(ref next_name) = clean_name {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &external_id,
-                    "light.set_label",
-                    &json!({ "name": next_name }),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(target_rid),
+                    command_name: "light.set_label".into(),
+                    input: json!({ "name": next_name }),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             wrote_bulb_nvram = true;
         }
         if clear_room {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &external_id,
-                    "light.set_room",
-                    &json!({ "room_name": "", "clear_room": true }),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(target_rid),
+                    command_name: "light.set_room".into(),
+                    input: json!({ "room_name": "", "clear_room": true }),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             // Persist user-owned flag so even Matter 4.x firmware that ignores empty group labels
             // stays cleanly in "No Room" across future syncs until reassigned.
-            if let Some(rid) = resource_id {
-                let _ = self
-                    .store
-                    .set_resource_metadata_key(
-                        rid,
-                        "sentinel_room_cleared".into(),
-                        Some(json!(true)),
-                    )
-                    .await;
-            }
+            let _ = self
+                .store
+                .set_resource_metadata_key(
+                    target_rid,
+                    "sentinel_room_cleared".into(),
+                    Some(json!(true)),
+                )
+                .await;
             wrote_bulb_nvram = true;
         } else if let Some(ref next_room) = clean_room {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &external_id,
-                    "light.set_room",
-                    &json!({ "room_name": next_room }),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
-            if let Some(rid) = resource_id {
-                let _ = self
-                    .store
-                    .set_resource_metadata_key(rid, "sentinel_room_cleared".into(), None)
-                    .await;
-            }
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(target_rid),
+                    command_name: "light.set_room".into(),
+                    input: json!({ "room_name": next_room }),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
+            let _ = self
+                .store
+                .set_resource_metadata_key(target_rid, "sentinel_room_cleared".into(), None)
+                .await;
             wrote_bulb_nvram = true;
         }
 
@@ -543,17 +537,16 @@ impl AppService {
             if resolved_serial.is_none() {
                 resolved_serial = res
                     .metadata
-                    .get("lifx_serial")
+                    .get("serial")
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .or_else(|| res.external_id.strip_prefix("light:").map(str::to_string));
             }
             if resolved_ip.is_none() {
                 resolved_ip = res
-                    .metadata
-                    .get("lifx_ip")
+                    .state
+                    .get("ip")
                     .and_then(Value::as_str)
-                    .or_else(|| res.state.get("ip").and_then(Value::as_str))
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
             }
@@ -869,16 +862,15 @@ impl AppService {
         {
             bulb_name = Some(res.name.clone());
             previous_ip = res
-                .metadata
-                .get("lifx_ip")
+                .state
+                .get("ip")
                 .and_then(Value::as_str)
-                .or_else(|| res.state.get("ip").and_then(Value::as_str))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             if resolved_mac.is_none() {
                 resolved_mac = res
                     .metadata
-                    .get("lifx_serial")
+                    .get("serial")
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| res.external_id.strip_prefix("light:").map(str::to_string));
@@ -1026,10 +1018,9 @@ impl AppService {
                 && let Some(found) = synced.iter().find(|r| r.external_id == target_light_ext)
             {
                 let cur_ip = found
-                    .metadata
-                    .get("lifx_ip")
+                    .state
+                    .get("ip")
                     .and_then(Value::as_str)
-                    .or_else(|| found.state.get("ip").and_then(Value::as_str))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
@@ -1081,7 +1072,7 @@ impl AppService {
             .get_resource(resource_id)
             .await
             .map_err(map_storage)?;
-        let (inst, cfg) = self
+        let (inst, _cfg) = self
             .store
             .get_integration_decrypted_config(res.integration_instance_id)
             .await
@@ -1091,22 +1082,21 @@ impl AppService {
                 "Selected resource does not belong to Philips Hue".into(),
             ));
         }
-        let provider = self
-            .registry
-            .get("philips_hue")
-            .ok_or_else(|| DomainError::IntegrationUnavailable("philips_hue".into()))?;
 
         if identify {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &res.external_id,
-                    "light.identify",
-                    &json!({}),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(res.id),
+                    command_name: "light.identify".into(),
+                    input: json!({}),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             return Ok(json!({
                 "ok": true,
                 "identified": true,
@@ -1117,50 +1107,61 @@ impl AppService {
 
         let mut updated_name: Option<String> = None;
         if let Some(next_name) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &res.external_id,
-                    "light.set_label",
-                    &json!({ "name": next_name }),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(res.id),
+                    command_name: "light.set_label".into(),
+                    input: json!({ "name": next_name }),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             updated_name = Some(next_name);
         }
 
         let mut updated_room: Option<String> = None;
         let mut created_room = false;
         if clear_room {
-            provider
-                .execute_command(
-                    inst.id,
-                    &cfg,
-                    &res.external_id,
-                    "light.set_room",
-                    &json!({ "room_name": "", "clear_room": true }),
-                )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
+            self.execute_command(
+                actor,
+                CommandRequest {
+                    resource_id: Some(res.id),
+                    command_name: "light.set_room".into(),
+                    input: json!({ "room_name": "", "clear_room": true }),
+                    idempotency_key: None,
+                    confirmation_token: None,
+                    deadline_ms: Some(10_000),
+                    correlation_id: CorrelationId::new(),
+                },
+            )
+            .await?;
             updated_room = Some(String::new());
         } else if let Some(next_room) = room_name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
-            let room_res = provider
+            let room_exec = self
                 .execute_command(
-                    inst.id,
-                    &cfg,
-                    &res.external_id,
-                    "light.set_room",
-                    &json!({ "room_name": next_room }),
+                    actor,
+                    CommandRequest {
+                        resource_id: Some(res.id),
+                        command_name: "light.set_room".into(),
+                        input: json!({ "room_name": next_room }),
+                        idempotency_key: None,
+                        confirmation_token: None,
+                        deadline_ms: Some(10_000),
+                        correlation_id: CorrelationId::new(),
+                    },
                 )
-                .await
-                .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
-            created_room = room_res
+                .await?;
+            created_room = room_exec
                 .output
-                .get("created_room")
+                .as_ref()
+                .and_then(|o| o.get("created_room"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             updated_room = Some(next_room);
