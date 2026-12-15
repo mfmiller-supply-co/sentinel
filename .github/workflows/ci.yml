@@ -24,6 +24,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Install ffmpeg for Protect MP4 snapshot fallback tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Tests (unit, storage migrations, integrations, HomeKit, API, MCP)
         run: cargo test --workspace
 
