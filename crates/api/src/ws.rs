@@ -661,14 +661,10 @@ fn matches_filter(
                     return false;
                 }
             }
-            if !filter.event_types.is_empty()
-                && !filter.event_types.iter().any(|t| {
+            filter.event_types.is_empty()
+                || filter.event_types.iter().any(|t| {
                     t == "telemetry" || t == "*" || t == "telemetry_sample" || t == &sample.metric
                 })
-            {
-                return false;
-            }
-            true
         }
     }
 }

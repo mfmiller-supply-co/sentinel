@@ -346,7 +346,10 @@ pub fn extract_zip_safely(
         let mut entry = archive
             .by_index(i)
             .map_err(|e| DomainError::Validation(format!("corrupt ZIP entry {i}: {e}")))?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|e| DomainError::Validation(format!("invalid ZIP entry name {i}: {e}")))?
+            .into_owned();
         if raw_name.ends_with('/') {
             continue;
         }
