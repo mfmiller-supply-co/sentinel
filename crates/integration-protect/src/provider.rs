@@ -201,7 +201,7 @@ struct ProtectSessionPool {
     snapshots: RwLock<HashMap<SnapshotKey, CachedSnapshot>>,
     snapshot_inflight: Mutex<HashSet<SnapshotKey>>,
     snapshot_locks: Mutex<HashMap<SnapshotKey, Arc<Mutex<()>>>>,
-    rtsp_urls: RwLock<HashMap<SnapshotKey, String>>,
+    rtsp_urls: RwLock<HashMap<SnapshotKey, (String, Instant)>>,
     clips: RwLock<HashMap<(IntegrationInstanceId, String, i64, i64), CachedClip>>,
 }
 
@@ -1764,7 +1764,10 @@ impl CameraMediaProvider for UniFiProtectProvider {
             }
         };
 
-        if let Some(url) = self.pool.rtsp_urls.read().await.get(&cache_key).cloned() {
+        const RTSP_URL_CACHE_TTL: Duration = Duration::from_secs(600);
+        if let Some((url, cached_at)) = self.pool.rtsp_urls.read().await.get(&cache_key).cloned()
+            && cached_at.elapsed() < RTSP_URL_CACHE_TTL
+        {
             return Ok(StreamEndpoint {
                 source: StreamSource::Rtsp { url },
                 lens_id: normalized_lens.to_string(),
@@ -1810,7 +1813,7 @@ impl CameraMediaProvider for UniFiProtectProvider {
             .rtsp_urls
             .write()
             .await
-            .insert(cache_key, url.clone());
+            .insert(cache_key, (url.clone(), Instant::now()));
         Ok(StreamEndpoint {
             source: StreamSource::Rtsp { url },
             lens_id: normalized_lens.to_string(),

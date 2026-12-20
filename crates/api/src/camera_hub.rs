@@ -118,8 +118,10 @@ impl GopCache {
 
 struct CameraChannel {
     resource_id: ResourceId,
+    rtsp_url: RwLock<String>,
     init: RwLock<Option<(u64, Fmp4Init)>>,
     init_notify: Notify,
+    wake_notify: Notify,
     gop: RwLock<GopCache>,
     tx: broadcast::Sender<LiveFragment>,
     viewers: AtomicUsize,
@@ -131,14 +133,16 @@ struct CameraChannel {
 }
 
 impl CameraChannel {
-    fn new(resource_id: ResourceId, keep_warm: bool) -> Self {
+    fn new(resource_id: ResourceId, rtsp_url: String, keep_warm: bool) -> Self {
         // 128 slots covers ~4–5 seconds of burst headroom at ~30–40ms fragment cadence
         // without pinning hundreds of megabytes of idle video frames in RAM.
         let (tx, _) = broadcast::channel(128);
         Self {
             resource_id,
+            rtsp_url: RwLock::new(rtsp_url),
             init: RwLock::new(None),
             init_notify: Notify::new(),
+            wake_notify: Notify::new(),
             gop: RwLock::new(GopCache::new()),
             tx,
             viewers: AtomicUsize::new(0),
@@ -223,6 +227,22 @@ impl CameraStreamHub {
             .is_some_and(|ch| ch.alive.load(Ordering::Acquire))
     }
 
+    /// Returns true ONLY when `(resource_id, package_lens)` is alive AND already has a ready
+    /// fMP4 init segment cached in RAM. A worker stuck in retry backoff returns `false` so
+    /// incoming viewers immediately re-resolve a fresh RTSP URL and wake the worker.
+    pub async fn has_ready_channel(&self, resource_id: ResourceId, package_lens: bool) -> bool {
+        let ch = {
+            let map = self.channels.lock().await;
+            map.get(&(resource_id, package_lens))
+                .filter(|ch| ch.alive.load(Ordering::Acquire))
+                .cloned()
+        };
+        match ch {
+            Some(ch) => ch.init.read().await.is_some(),
+            None => false,
+        }
+    }
+
     /// Warms a camera's zero-transcode fMP4 hub in the background so subsequent
     /// viewers receive `ftyp+moov` + the latest keyframe GOP in <50ms.
     pub async fn warm(&self, resource_id: ResourceId, rtsp_url: String) {
@@ -268,11 +288,16 @@ impl CameraStreamHub {
             }
             let ch = existing.clone();
             drop(map);
+            *ch.rtsp_url.write().await = rtsp_url;
             ch.touch().await;
+            // Immediately wake a worker sleeping in reconnect backoff if a viewer or refresher arrived.
+            if ch.init.read().await.is_none() {
+                ch.wake_notify.notify_one();
+            }
             return ch;
         }
 
-        let channel = Arc::new(CameraChannel::new(resource_id, keep_warm));
+        let channel = Arc::new(CameraChannel::new(resource_id, rtsp_url, keep_warm));
         map.insert(key, channel.clone());
         drop(map);
 
@@ -280,6 +305,7 @@ impl CameraStreamHub {
         let worker_ch = channel.clone();
         tokio::spawn(async move {
             let mut backoff_secs = 1u64;
+            let mut seen_non_avc = false;
             // UniFi Protect doorbell package lenses stream low-FPS/non-standard video parameters
             // that fMP4 `-c:v copy` rejects; start directly in zerolatency H.264 transcode so
             // package lenses warm instantaneously without a failed CopyVideoOnly probe.
@@ -290,12 +316,17 @@ impl CameraStreamHub {
             };
             loop {
                 let started = Instant::now();
+                let current_url = worker_ch.rtsp_url.read().await.clone();
                 let outcome =
-                    run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, mode, rtsp_url.clone())
+                    run_ffmpeg_fmp4_worker(worker_ch.clone(), package_lens, mode, current_url)
                         .await;
                 // Clear stale GOP frames between worker generations so new viewers never get pre-crash fragments.
                 worker_ch.gop.write().await.clear();
                 *worker_ch.init.write().await = None;
+
+                if matches!(outcome, WorkerOutcome::NonAvcCodec) {
+                    seen_non_avc = true;
+                }
 
                 // Automatic codec/audio fallback for third-party RTSP cameras (Wyze, Tapo, Reolink, etc.):
                 // 1) CopyDirect (-c:v copy -c:a copy) is zero-CPU & zero-priming-delay for Protect/AAC cameras.
@@ -337,6 +368,15 @@ impl CameraStreamHub {
                 if started.elapsed() >= Duration::from_secs(30) {
                     backoff_secs = 1;
                 }
+                // After exhausting fallback attempts on a transient RTSP outage, restore zero-CPU
+                // CopyDirect for standard H.264 main lenses so one boot hiccup never permanently
+                // pins a Protect camera in TranscodeH264.
+                if !package_lens
+                    && !seen_non_avc
+                    && matches!(outcome, WorkerOutcome::FailedBeforeInit)
+                {
+                    mode = Fmp4WorkerMode::CopyDirect;
+                }
                 warn!(
                     resource_id = %worker_ch.resource_id,
                     package_lens,
@@ -344,8 +384,15 @@ impl CameraStreamHub {
                     backoff_secs,
                     "Persistent live fMP4 worker exited; auto-healing stream"
                 );
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(180);
+                let woke_by_viewer = tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(backoff_secs)) => false,
+                    () = worker_ch.wake_notify.notified() => true,
+                };
+                if woke_by_viewer {
+                    backoff_secs = 1;
+                } else {
+                    backoff_secs = (backoff_secs * 2).min(30);
+                }
             }
             worker_ch.alive.store(false, Ordering::Release);
             worker_ch.init_notify.notify_waiters();

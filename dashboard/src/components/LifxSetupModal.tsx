@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import jsQR from "jsqr";
 import {
     ArrowRightLeft,
+    BookmarkCheck,
     Camera,
     Check,
     CheckCircle2,
@@ -11,6 +12,8 @@ import {
     Copy,
     Eye,
     EyeOff,
+    Flashlight,
+    FlashlightOff,
     FolderPlus,
     ImageUp,
     Laptop,
@@ -24,8 +27,10 @@ import {
     Smartphone,
     Sparkles,
     StopCircle,
+    Trash2,
     Wifi,
     X,
+    ZoomIn,
 } from "lucide-react";
 import {
     api,
@@ -160,6 +165,142 @@ interface WifiMoveResult {
     savedSubnets: string[];
 }
 
+interface PendingMatterFixture {
+    id: string;
+    raw_code: string;
+    manual_code: string | null;
+    vendor_name: string | null;
+    fixture_name: string;
+    room_name: string;
+    target_network_id: string | null;
+    target_network_name: string | null;
+    saved_at: string;
+}
+
+const PENDING_MATTER_PREF_KEY = "pending_matter_fixtures";
+const PENDING_MATTER_LS_KEY = "sentinel.pending_matter_fixtures.v1";
+
+function sanitizePendingFixtures(raw: unknown): PendingMatterFixture[] {
+    if (!Array.isArray(raw)) return [];
+    const out: PendingMatterFixture[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const r = item as Record<string, unknown>;
+        const rawCode = typeof r.raw_code === "string" ? r.raw_code.trim() : "";
+        if (!rawCode) continue;
+        out.push({
+            id:
+                typeof r.id === "string" && r.id.trim()
+                    ? r.id.trim()
+                    : `mf-${Math.random().toString(36).slice(2, 10)}`,
+            raw_code: rawCode,
+            manual_code:
+                typeof r.manual_code === "string" && r.manual_code.trim() ? r.manual_code.trim() : null,
+            vendor_name:
+                typeof r.vendor_name === "string" && r.vendor_name.trim() ? r.vendor_name.trim() : null,
+            fixture_name: typeof r.fixture_name === "string" ? r.fixture_name.trim() : "",
+            room_name: typeof r.room_name === "string" ? r.room_name.trim() : "",
+            target_network_id:
+                typeof r.target_network_id === "string" && r.target_network_id.trim()
+                    ? r.target_network_id.trim()
+                    : null,
+            target_network_name:
+                typeof r.target_network_name === "string" && r.target_network_name.trim()
+                    ? r.target_network_name.trim()
+                    : null,
+            saved_at: typeof r.saved_at === "string" ? r.saved_at : new Date().toISOString(),
+        });
+    }
+    return out;
+}
+
+function readLocalPendingFixtures(): PendingMatterFixture[] {
+    try {
+        const txt = window.localStorage.getItem(PENDING_MATTER_LS_KEY);
+        if (!txt) return [];
+        return sanitizePendingFixtures(JSON.parse(txt));
+    } catch {
+        return [];
+    }
+}
+
+function writeLocalPendingFixtures(items: PendingMatterFixture[]) {
+    try {
+        window.localStorage.setItem(PENDING_MATTER_LS_KEY, JSON.stringify(items));
+    } catch {
+        // ignore storage quota errors
+    }
+}
+
+interface NativeBarcodeDetector {
+    detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+}
+
+interface BarcodeDetectorCtor {
+    new (opts?: { formats?: string[] }): NativeBarcodeDetector;
+}
+
+function createNativeQrDetector(): NativeBarcodeDetector | null {
+    try {
+        const ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
+        if (!ctor) return null;
+        return new ctor({ formats: ["qr_code"] });
+    } catch {
+        return null;
+    }
+}
+
+function enhanceContrastInPlace(imageData: ImageData): ImageData {
+    const d = imageData.data;
+    let minL = 255;
+    let maxL = 0;
+    for (let i = 0; i < d.length; i += 4) {
+        const lum = ((d[i] ?? 0) * 77 + (d[i + 1] ?? 0) * 150 + (d[i + 2] ?? 0) * 29) >> 8;
+        if (lum < minL) minL = lum;
+        if (lum > maxL) maxL = lum;
+    }
+    const span = Math.max(1, maxL - minL);
+    for (let i = 0; i < d.length; i += 4) {
+        const lum = ((d[i] ?? 0) * 77 + (d[i + 1] ?? 0) * 150 + (d[i + 2] ?? 0) * 29) >> 8;
+        const stretched = Math.max(0, Math.min(255, Math.round(((lum - minL) * 255) / span)));
+        d[i] = stretched;
+        d[i + 1] = stretched;
+        d[i + 2] = stretched;
+    }
+    return imageData;
+}
+
+function runJsQrRegion(
+    source: CanvasImageSource,
+    srcX: number,
+    srcY: number,
+    srcW: number,
+    srcH: number,
+    maxOutDim: number,
+    canvas: HTMLCanvasElement,
+    tryContrastStretch = false,
+): string | null {
+    const scale = Math.min(1, maxOutDim / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+    if (canvas.width !== dstW || canvas.height !== dstH) {
+        canvas.width = dstW;
+        canvas.height = dstH;
+    }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(source, srcX, srcY, srcW, srcH, 0, 0, dstW, dstH);
+    const frame = ctx.getImageData(0, 0, dstW, dstH);
+    const hit = jsQR(frame.data, dstW, dstH, { inversionAttempts: "attemptBoth" });
+    if (hit?.data) return hit.data;
+    if (tryContrastStretch) {
+        const boosted = enhanceContrastInPlace(frame);
+        const hit2 = jsQR(boosted.data, dstW, dstH, { inversionAttempts: "attemptBoth" });
+        if (hit2?.data) return hit2.data;
+    }
+    return null;
+}
+
 function QrCameraScanner({
     onDecoded,
     initialCode = "",
@@ -172,6 +313,8 @@ function QrCameraScanner({
     const streamRef = useRef<MediaStream | null>(null);
     const intervalRef = useRef<number | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const detectorRef = useRef<NativeBarcodeDetector | null>(null);
+    const scanningFrameRef = useRef(false);
 
     const [cameraActive, setCameraActive] = useState(false);
     const [cameraError, setCameraError] = useState<string | null>(null);
@@ -179,12 +322,22 @@ function QrCameraScanner({
     const [parsing, setParsing] = useState(false);
     const [parsed, setParsed] = useState<ParsedMatterQr | null>(null);
     const [copied, setCopied] = useState(false);
+    const [torchSupported, setTorchSupported] = useState(false);
+    const [torchOn, setTorchOn] = useState(false);
+    const [zoomed, setZoomed] = useState(false);
+    const [zoomMax, setZoomMax] = useState<number | null>(null);
+    const zoomedRef = useRef(false);
+
+    useEffect(() => {
+        zoomedRef.current = zoomed;
+    }, [zoomed]);
 
     const stopCamera = useCallback(() => {
         if (intervalRef.current !== null) {
             window.clearInterval(intervalRef.current);
             intervalRef.current = null;
         }
+        scanningFrameRef.current = false;
         if (streamRef.current) {
             for (const track of streamRef.current.getTracks()) {
                 track.stop();
@@ -194,6 +347,10 @@ function QrCameraScanner({
         if (videoRef.current) {
             videoRef.current.srcObject = null;
         }
+        setTorchOn(false);
+        setTorchSupported(false);
+        setZoomed(false);
+        setZoomMax(null);
         setCameraActive(false);
     }, []);
 
@@ -213,6 +370,7 @@ function QrCameraScanner({
             try {
                 const result = await api.parseLifxMatterQr(trimmed);
                 setParsed(result);
+                hapticTap("success");
                 onDecoded(trimmed, result);
                 if (result.valid) {
                     toast.ok(
@@ -232,6 +390,35 @@ function QrCameraScanner({
         [onDecoded],
     );
 
+    const toggleTorch = useCallback(async () => {
+        const track = streamRef.current?.getVideoTracks()[0];
+        if (!track) return;
+        const next = !torchOn;
+        try {
+            await track.applyConstraints({
+                advanced: [{ torch: next } as MediaTrackConstraintSet],
+            });
+            setTorchOn(next);
+        } catch {
+            setTorchSupported(false);
+        }
+    }, [torchOn]);
+
+    const toggleZoom = useCallback(async () => {
+        const next = !zoomed;
+        setZoomed(next);
+        const track = streamRef.current?.getVideoTracks()[0];
+        if (!track || zoomMax === null) return;
+        const targetZoom = next ? Math.min(2.2, zoomMax) : 1;
+        try {
+            await track.applyConstraints({
+                advanced: [{ zoom: targetZoom } as MediaTrackConstraintSet],
+            });
+        } catch {
+            // visual + canvas crop zoom still applies cleanly
+        }
+    }, [zoomed, zoomMax]);
+
     const startCamera = useCallback(async () => {
         setCameraError(null);
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -239,15 +426,35 @@ function QrCameraScanner({
             return;
         }
         try {
+            detectorRef.current = createNativeQrDetector();
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: {
                     facingMode: { ideal: "environment" },
-                    width: { ideal: 1280 },
-                    height: { ideal: 720 },
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
                 },
                 audio: false,
             });
             streamRef.current = stream;
+            const track = stream.getVideoTracks()[0];
+            if (track && typeof track.getCapabilities === "function") {
+                const caps = track.getCapabilities() as MediaTrackCapabilities & {
+                    torch?: boolean;
+                    zoom?: { min?: number; max?: number };
+                    focusMode?: string[];
+                };
+                setTorchSupported(Boolean(caps.torch));
+                if (caps.zoom && typeof caps.zoom.max === "number" && caps.zoom.max > 1.2) {
+                    setZoomMax(caps.zoom.max);
+                }
+                if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+                    void track
+                        .applyConstraints({
+                            advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet],
+                        })
+                        .catch(() => {});
+                }
+            }
             setCameraActive(true);
 
             window.setTimeout(() => {
@@ -256,31 +463,59 @@ function QrCameraScanner({
                 video.srcObject = stream;
                 void video.play().catch(() => {});
 
+                let tickCount = 0;
                 intervalRef.current = window.setInterval(() => {
+                    if (scanningFrameRef.current) return;
                     const v = videoRef.current;
                     const c = canvasRef.current;
                     if (!v || !c || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) {
                         return;
                     }
-                    const targetW = Math.min(720, v.videoWidth);
-                    const scale = targetW / v.videoWidth;
-                    const targetH = Math.max(1, Math.round(v.videoHeight * scale));
-                    if (c.width !== targetW || c.height !== targetH) {
-                        c.width = targetW;
-                        c.height = targetH;
-                    }
-                    const ctx = c.getContext("2d", { willReadFrequently: true });
-                    if (!ctx) return;
-                    ctx.drawImage(v, 0, 0, targetW, targetH);
-                    const frame = ctx.getImageData(0, 0, targetW, targetH);
-                    const qr = jsQR(frame.data, targetW, targetH, {
-                        inversionAttempts: "attemptBoth",
-                    });
-                    if (qr?.data) {
-                        stopCamera();
-                        void parseAndEmit(qr.data);
-                    }
-                }, 220);
+                    scanningFrameRef.current = true;
+                    tickCount += 1;
+                    void (async () => {
+                        try {
+                            let found: string | null = null;
+                            if (detectorRef.current) {
+                                try {
+                                    const hits = await detectorRef.current.detect(v);
+                                    found = hits.find((h) => h.rawValue)?.rawValue ?? null;
+                                } catch {
+                                    detectorRef.current = null;
+                                }
+                            }
+                            if (!found) {
+                                const vw = v.videoWidth;
+                                const vh = v.videoHeight;
+                                // Pass 1: native-resolution center macro ROI (crisp for tiny fixture stickers)
+                                const cropFrac = zoomedRef.current ? 0.42 : 0.56;
+                                const roiSize = Math.max(160, Math.round(Math.min(vw, vh) * cropFrac));
+                                const sx = Math.max(0, Math.round((vw - roiSize) / 2));
+                                const sy = Math.max(0, Math.round((vh - roiSize) / 2));
+                                found = runJsQrRegion(
+                                    v,
+                                    sx,
+                                    sy,
+                                    roiSize,
+                                    roiSize,
+                                    720,
+                                    c,
+                                    tickCount % 3 === 0,
+                                );
+                                // Pass 2 (alternating ticks): full frame in case QR is held further back
+                                if (!found && tickCount % 2 === 0) {
+                                    found = runJsQrRegion(v, 0, 0, vw, vh, 960, c, false);
+                                }
+                            }
+                            if (found) {
+                                stopCamera();
+                                await parseAndEmit(found);
+                            }
+                        } finally {
+                            scanningFrameRef.current = false;
+                        }
+                    })();
+                }, 140);
             }, 60);
         } catch (err) {
             stopCamera();
@@ -304,25 +539,53 @@ function QrCameraScanner({
                         img.onerror = () => reject(new Error("Could not load selected image"));
                         img.src = url;
                     });
-                    const maxDim = 1200;
-                    const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-                    const w = Math.max(1, Math.round(img.width * ratio));
-                    const h = Math.max(1, Math.round(img.height * ratio));
-                    const canvas = document.createElement("canvas");
-                    canvas.width = w;
-                    canvas.height = h;
-                    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-                    if (!ctx) throw new Error("Canvas unavailable");
-                    ctx.drawImage(img, 0, 0, w, h);
-                    const data = ctx.getImageData(0, 0, w, h);
-                    const qr = jsQR(data.data, w, h, { inversionAttempts: "attemptBoth" });
-                    if (!qr?.data) {
+                    let found: string | null = null;
+                    const nativeDetector = createNativeQrDetector();
+                    if (nativeDetector) {
+                        try {
+                            const hits = await nativeDetector.detect(img);
+                            found = hits.find((h) => h.rawValue)?.rawValue ?? null;
+                        } catch {
+                            // fall back to multi-pass jsQR
+                        }
+                    }
+                    if (!found) {
+                        const canvas = document.createElement("canvas");
+                        const iw = img.naturalWidth || img.width;
+                        const ih = img.naturalHeight || img.height;
+                        const minDim = Math.min(iw, ih);
+                        // Multi-pass macro + full-frame + contrast-stretched decode for tiny fixture stickers
+                        const passes: Array<[number, number, number, number, number, boolean]> = [
+                            [
+                                Math.round((iw - minDim * 0.55) / 2),
+                                Math.round((ih - minDim * 0.55) / 2),
+                                Math.round(minDim * 0.55),
+                                Math.round(minDim * 0.55),
+                                1200,
+                                true,
+                            ],
+                            [
+                                Math.round((iw - minDim * 0.36) / 2),
+                                Math.round((ih - minDim * 0.36) / 2),
+                                Math.round(minDim * 0.36),
+                                Math.round(minDim * 0.36),
+                                1000,
+                                true,
+                            ],
+                            [0, 0, iw, ih, 1600, true],
+                        ];
+                        for (const [sx, sy, sw, sh, maxDim, stretch] of passes) {
+                            found = runJsQrRegion(img, sx, sy, sw, sh, maxDim, canvas, stretch);
+                            if (found) break;
+                        }
+                    }
+                    if (!found) {
                         setCameraError(
-                            "No QR code found in that photo. Move closer in good light or enter the 11-digit code below.",
+                            "No QR code found in that photo. Try getting closer with good light, or type the 11-digit numeric code below.",
                         );
                         return;
                     }
-                    await parseAndEmit(qr.data);
+                    await parseAndEmit(found);
                 } finally {
                     URL.revokeObjectURL(url);
                 }
@@ -363,14 +626,40 @@ function QrCameraScanner({
                         playsInline
                         muted
                         autoPlay
-                        className="aspect-[4/3] w-full object-cover"
+                        className={`aspect-[4/3] w-full object-cover transition-transform duration-150 ${
+                            zoomed && zoomMax === null ? "scale-[1.8]" : ""
+                        }`}
                     />
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="relative h-40 w-40 rounded-2xl border-2 border-[var(--accent)] shadow-[0_0_0_9999px_rgba(0,0,0,0.42)]">
-                            <span className="absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium text-white">
-                                Point at LIFX / Matter QR
+                        <div className="relative h-44 w-44 rounded-2xl border-2 border-[var(--accent)] shadow-[0_0_0_9999px_rgba(0,0,0,0.46)]">
+                            <span className="absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/80 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                                Center tiny Matter QR inside box
                             </span>
                         </div>
+                    </div>
+                    <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
+                        <Button
+                            size="sm"
+                            variant={zoomed ? "primary" : "secondary"}
+                            onClick={() => void toggleZoom()}
+                            title="Toggle 2× macro zoom for tiny fixture stickers"
+                        >
+                            <ZoomIn className="h-3.5 w-3.5" /> {zoomed ? "2×" : "1×"}
+                        </Button>
+                        {torchSupported && (
+                            <Button
+                                size="sm"
+                                variant={torchOn ? "primary" : "secondary"}
+                                onClick={() => void toggleTorch()}
+                                title="Toggle flashlight"
+                            >
+                                {torchOn ? (
+                                    <Flashlight className="h-3.5 w-3.5" />
+                                ) : (
+                                    <FlashlightOff className="h-3.5 w-3.5" />
+                                )}
+                            </Button>
+                        )}
                     </div>
                     <div className="absolute right-2.5 top-2.5">
                         <Button size="sm" variant="secondary" onClick={stopCamera}>
@@ -1291,6 +1580,110 @@ export function LifxSetupModal({
     const [activeTab, setActiveTab] = useState<ModalTab>(resolvedInitialTab);
     const [scannedQrRaw, setScannedQrRaw] = useState<string>("");
     const [scannedQrParsed, setScannedQrParsed] = useState<ParsedMatterQr | null>(null);
+    const [qrScannerKey, setQrScannerKey] = useState(0);
+
+    // Persistent "Scan Before Install" vault for unpowered Matter fixtures whose QR sticker
+    // sits on the back of the housing (persisted in Sentinel server preferences + localStorage).
+    const [pendingFixtures, setPendingFixtures] = useState<PendingMatterFixture[]>(() =>
+        readLocalPendingFixtures(),
+    );
+    const [activePendingId, setActivePendingId] = useState<string | null>(null);
+    const [pendingFixtureName, setPendingFixtureName] = useState("");
+    const [pendingFixtureRoom, setPendingFixtureRoom] = useState("");
+    const [pendingTargetNetId, setPendingTargetNetId] = useState<string | null>(null);
+    const [savingPending, setSavingPending] = useState(false);
+
+    const activePendingFixture = useMemo(
+        () => pendingFixtures.find((f) => f.id === activePendingId) ?? null,
+        [activePendingId, pendingFixtures],
+    );
+
+    const defaultIotNetwork = useMemo(() => unifiNetworks.find((n) => n.isIot) ?? null, [unifiNetworks]);
+    const effectivePendingNetId = pendingTargetNetId ?? defaultIotNetwork?.id ?? "";
+
+    // Hydrate saved pending Matter fixtures from Sentinel server preferences on open
+    useEffect(() => {
+        if (!open || isEditMode) return;
+        let cancelled = false;
+        void api
+            .getPreference(PENDING_MATTER_PREF_KEY)
+            .then((resp) => {
+                if (cancelled) return;
+                const val =
+                    resp && typeof resp === "object" && "value" in resp
+                        ? (resp as { value?: unknown }).value
+                        : resp;
+                const serverItems = sanitizePendingFixtures(val);
+                if (serverItems.length > 0) {
+                    setPendingFixtures(serverItems);
+                    writeLocalPendingFixtures(serverItems);
+                }
+            })
+            .catch(() => {
+                // Fall back cleanly to localStorage mirror
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isEditMode, open]);
+
+    const persistPendingFixtures = useCallback(async (next: PendingMatterFixture[]) => {
+        setPendingFixtures(next);
+        writeLocalPendingFixtures(next);
+        try {
+            await api.putPreference(PENDING_MATTER_PREF_KEY, next);
+        } catch {
+            // Local mirror still preserves the code even if offline
+        }
+    }, []);
+
+    const handleSavePendingFixture = async () => {
+        const cleanRaw = scannedQrRaw.trim();
+        if (!cleanRaw) {
+            toast.err("Scan or enter a Matter QR code first");
+            return;
+        }
+        setSavingPending(true);
+        try {
+            const targetNet = unifiNetworks.find((n) => n.id === effectivePendingNetId) ?? null;
+            const entry: PendingMatterFixture = {
+                id: `mf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                raw_code: cleanRaw,
+                manual_code: scannedQrParsed?.formatted_manual_code ?? null,
+                vendor_name: scannedQrParsed?.vendor_name ?? null,
+                fixture_name: pendingFixtureName.trim(),
+                room_name: pendingFixtureRoom.trim(),
+                target_network_id: targetNet?.id ?? null,
+                target_network_name: targetNet?.name ?? null,
+                saved_at: new Date().toISOString(),
+            };
+            const deduped = pendingFixtures.filter((f) => f.raw_code !== cleanRaw);
+            await persistPendingFixtures([entry, ...deduped]);
+            hapticTap("success");
+            toast.ok(
+                entry.fixture_name
+                    ? `Saved "${entry.fixture_name}" — ready to wire & power on!`
+                    : "Saved Matter QR code — ready to wire & power on!",
+            );
+            // Reset scanner inputs so user can scan another unpowered fixture right away
+            setScannedQrRaw("");
+            setScannedQrParsed(null);
+            setPendingFixtureName("");
+            setPendingFixtureRoom("");
+            setQrScannerKey((k) => k + 1);
+        } finally {
+            setSavingPending(false);
+        }
+    };
+
+    const handleRemovePendingFixture = async (id: string) => {
+        const next = pendingFixtures.filter((f) => f.id !== id);
+        if (activePendingId === id) {
+            setActivePendingId(null);
+        }
+        await persistPendingFixtures(next);
+        toast.info("Removed saved Matter fixture");
+    };
 
     // Selected bulb ID on the Wi-Fi / IoT tab ("__new__" means brand-new SoftAP bulb)
     const [selectedWifiBulbId, setSelectedWifiBulbId] = useState<string>(
@@ -1465,15 +1858,29 @@ export function LifxSetupModal({
                     const next: Record<string, BulbDraft> = {};
                     found.forEach((b, idx) => {
                         const existing = prev[b.serial];
+                        const usePending = idx === 0 && Boolean(activePendingFixture);
                         next[b.serial] = existing
                             ? {
                                   ...existing,
+                                  name:
+                                      usePending && activePendingFixture?.fixture_name
+                                          ? activePendingFixture.fixture_name
+                                          : existing.name,
+                                  room:
+                                      usePending && activePendingFixture?.room_name
+                                          ? activePendingFixture.room_name
+                                          : existing.room,
                                   attachScannedQr:
                                       existing.attachScannedQr || (idx === 0 && Boolean(scannedQrRaw)),
                               }
                             : {
-                                  name: b.label || `Bulb ${b.serial.slice(-4).toUpperCase()}`,
-                                  room: b.group_label && b.group_label !== "Unassigned" ? b.group_label : "",
+                                  name:
+                                      (usePending && activePendingFixture?.fixture_name) ||
+                                      b.label ||
+                                      `Bulb ${b.serial.slice(-4).toUpperCase()}`,
+                                  room:
+                                      (usePending && activePendingFixture?.room_name) ||
+                                      (b.group_label && b.group_label !== "Unassigned" ? b.group_label : ""),
                                   attachScannedQr: idx === 0 && Boolean(scannedQrRaw),
                                   saving: false,
                                   saved: false,
@@ -1504,8 +1911,35 @@ export function LifxSetupModal({
                 }
             }
         },
-        [addedSerials, extraIps, extraSubnets, scannedQrRaw],
+        [activePendingFixture, addedSerials, extraIps, extraSubnets, scannedQrRaw],
     );
+
+    const handleActivatePendingFixture = (fixture: PendingMatterFixture) => {
+        setActivePendingId(fixture.id);
+        setScannedQrRaw(fixture.raw_code);
+        setScannedQrParsed({
+            valid: true,
+            raw: fixture.raw_code,
+            kind: fixture.raw_code.toUpperCase().startsWith("MT:") ? "matter_qr" : "matter_manual_code",
+            vendor_name: fixture.vendor_name,
+            formatted_manual_code: fixture.manual_code,
+            notes: "Loaded from Saved Fixtures vault — power on the fixture and it will connect automatically.",
+        });
+        setDrafts((prev) => {
+            const next = { ...prev };
+            for (const b of newBulbs) {
+                next[b.serial] = {
+                    name: fixture.fixture_name || prev[b.serial]?.name || b.label,
+                    room: fixture.room_name || prev[b.serial]?.room || "",
+                    attachScannedQr: true,
+                    saving: false,
+                    saved: false,
+                };
+            }
+            return next;
+        });
+        void runDiscovery(false);
+    };
 
     const autoScanTriggeredRef = useRef(false);
     useEffect(() => {
@@ -1557,6 +1991,27 @@ export function LifxSetupModal({
                 room_name: cleanRoom || null,
                 matter_code: draft.attachScannedQr && scannedQrRaw ? scannedQrRaw : null,
             });
+            // If this bulb was connected from a Saved Fixture with a target VLAN (e.g. IoT),
+            // automatically move it onto that UniFi VLAN right away!
+            let movedNetName: string | null = null;
+            if (activePendingFixture?.target_network_id) {
+                try {
+                    await api.moveLifxBulbVlan({
+                        serial: bulb.serial,
+                        network_id: activePendingFixture.target_network_id,
+                        network_name: activePendingFixture.target_network_name ?? undefined,
+                        clear: false,
+                    });
+                    movedNetName = activePendingFixture.target_network_name ?? "IoT";
+                } catch {
+                    // Bulb is still added & configured even if VLAN move needs a retry
+                }
+            }
+            if (activePendingFixture) {
+                const remaining = pendingFixtures.filter((f) => f.id !== activePendingFixture.id);
+                setActivePendingId(null);
+                void persistPendingFixtures(remaining);
+            }
             setDrafts((prev) => ({
                 ...prev,
                 [bulb.serial]: { ...draft, saving: false, saved: true },
@@ -1564,10 +2019,18 @@ export function LifxSetupModal({
             hapticTap("success");
             toast.ok(
                 `${cleanRoom ? `Added "${cleanName}" to ${cleanRoom}` : `Added "${cleanName}"`}${
-                    res.homekit_published !== false ? " · Published to Apple Home" : ""
-                }`,
+                    movedNetName ? ` · Moving to ${movedNetName}` : ""
+                }${res.homekit_published !== false ? " · Published to Apple Home" : ""}`,
             );
             invalidateLighting();
+            if (movedNetName) {
+                for (const delay of [5000, 12000, 22000]) {
+                    window.setTimeout(() => {
+                        void qc.invalidateQueries({ queryKey: ["resources"] });
+                        void qc.invalidateQueries({ queryKey: ["network-clients"] });
+                    }, delay);
+                }
+            }
         } catch (err) {
             setDrafts((prev) => ({
                 ...prev,
@@ -1990,7 +2453,13 @@ export function LifxSetupModal({
                         >
                             <QrCode className="h-3.5 w-3.5 shrink-0" />
                             <span>Scan QR</span>
-                            {scannedQrParsed?.valid && <Check className="h-3 w-3 shrink-0" />}
+                            {pendingFixtures.length > 0 ? (
+                                <span className="rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
+                                    {pendingFixtures.length}
+                                </span>
+                            ) : (
+                                scannedQrParsed?.valid && <Check className="h-3 w-3 shrink-0" />
+                            )}
                         </button>
                         <button
                             type="button"
@@ -2399,17 +2868,206 @@ export function LifxSetupModal({
                         />
                     )}
 
-                    {/* ── TAB 1: DIRECT MATTER / LIFX QR SCANNER ── */}
+                    {/* ── TAB 1: DIRECT MATTER / LIFX QR SCANNER + SAVE-BEFORE-INSTALL VAULT ── */}
                     {activeTab === "qr" && (
                         <div className="space-y-3">
+                            {/* Saved Fixtures Waiting for Power (Scanned Before Mounting) */}
+                            {pendingFixtures.length > 0 && (
+                                <div className="space-y-2 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/25 p-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                                            <BookmarkCheck className="h-4 w-4 text-[var(--accent)]" />
+                                            <span>Saved Before Install ({pendingFixtures.length})</span>
+                                        </div>
+                                        <span className="text-[10.5px] text-[var(--text-muted)]">
+                                            Mount &amp; power on, then Connect
+                                        </span>
+                                    </div>
+                                    <div className="space-y-2">
+                                        {pendingFixtures.map((fixture) => {
+                                            const isActive = activePendingId === fixture.id;
+                                            return (
+                                                <div
+                                                    key={fixture.id}
+                                                    className={`space-y-2 rounded-xl border p-2.5 transition ${
+                                                        isActive
+                                                            ? "border-[var(--accent)] bg-[var(--bg-surface)]"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90"
+                                                    }`}
+                                                >
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                                    {fixture.fixture_name ||
+                                                                        fixture.vendor_name ||
+                                                                        "Saved Matter Fixture"}
+                                                                </span>
+                                                                {fixture.room_name && (
+                                                                    <Badge tone="neutral">
+                                                                        {fixture.room_name}
+                                                                    </Badge>
+                                                                )}
+                                                                {fixture.target_network_name && (
+                                                                    <Badge tone="ok">
+                                                                        {fixture.target_network_name}
+                                                                    </Badge>
+                                                                )}
+                                                            </div>
+                                                            <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                                                {fixture.manual_code || fixture.raw_code}
+                                                            </div>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Remove saved fixture"
+                                                            onClick={() =>
+                                                                void handleRemovePendingFixture(fixture.id)
+                                                            }
+                                                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-err)]"
+                                                        >
+                                                            <Trash2 className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        <Button
+                                                            size="sm"
+                                                            variant={isActive ? "primary" : "secondary"}
+                                                            onClick={() =>
+                                                                handleActivatePendingFixture(fixture)
+                                                            }
+                                                            className="min-h-[34px] flex-1"
+                                                        >
+                                                            <Radar className="h-3.5 w-3.5" />
+                                                            {isActive
+                                                                ? "Listening for Power…"
+                                                                : "It's Powered On · Connect"}
+                                                        </Button>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            onClick={() => {
+                                                                const codeToCopy =
+                                                                    fixture.manual_code || fixture.raw_code;
+                                                                void navigator.clipboard
+                                                                    .writeText(codeToCopy)
+                                                                    .then(() =>
+                                                                        toast.ok(
+                                                                            `Copied ${codeToCopy} for Apple Home / Matter`,
+                                                                        ),
+                                                                    )
+                                                                    .catch(() =>
+                                                                        toast.err("Clipboard unavailable"),
+                                                                    );
+                                                            }}
+                                                            title="Copy 11-digit setup code (for Apple Home pairing without climbing back up)"
+                                                            className="min-h-[34px]"
+                                                        >
+                                                            <Copy className="h-3.5 w-3.5" />
+                                                            Copy Code
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
                             <QrCameraScanner
+                                key={qrScannerKey}
                                 initialCode={scannedQrRaw}
                                 onDecoded={(raw, parsed) => {
+                                    setActivePendingId(null);
                                     setScannedQrRaw(raw);
                                     setScannedQrParsed(parsed);
                                     void runDiscovery(true);
                                 }}
                             />
+
+                            {/* Save-for-Install card: remember QR before wiring/mounting an unpowered fixture */}
+                            {scannedQrRaw && !activePendingFixture && (
+                                <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-3">
+                                    <div>
+                                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                            Fixture not powered on yet? Save it first
+                                        </div>
+                                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                            Scan the sticker before mounting. Sentinel remembers the code,
+                                            name, room, and IoT VLAN so you can connect once the breaker is
+                                            back on.
+                                        </p>
+                                    </div>
+                                    <div className="grid gap-2 sm:grid-cols-2">
+                                        <input
+                                            value={pendingFixtureName}
+                                            onChange={(e) => setPendingFixtureName(e.target.value)}
+                                            placeholder="Fixture Name (e.g. Gym Ceiling)"
+                                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                                        />
+                                        <input
+                                            value={pendingFixtureRoom}
+                                            onChange={(e) => setPendingFixtureRoom(e.target.value)}
+                                            placeholder="Room (e.g. Gym)"
+                                            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:h-9 sm:text-xs"
+                                        />
+                                    </div>
+                                    {roomSuggestions.length > 0 && (
+                                        <div className="flex flex-wrap gap-1">
+                                            {roomSuggestions.slice(0, 8).map((rm) => (
+                                                <button
+                                                    key={rm}
+                                                    type="button"
+                                                    onClick={() => setPendingFixtureRoom(rm)}
+                                                    className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                                                        pendingFixtureRoom.trim().toLowerCase() ===
+                                                        rm.toLowerCase()
+                                                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                    }`}
+                                                >
+                                                    {rm}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {unifiNetworks.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                                                Target Wi-Fi:
+                                            </span>
+                                            {unifiNetworks.map((net) => (
+                                                <button
+                                                    key={net.id}
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setPendingTargetNetId(
+                                                            effectivePendingNetId === net.id ? "" : net.id,
+                                                        )
+                                                    }
+                                                    className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                                                        effectivePendingNetId === net.id
+                                                            ? "border-[var(--status-ok)] bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                                    }`}
+                                                >
+                                                    {net.name}
+                                                    {net.vlan !== null ? ` (VLAN ${net.vlan})` : ""}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <Button
+                                        variant="primary"
+                                        disabled={savingPending}
+                                        onClick={() => void handleSavePendingFixture()}
+                                        className="min-h-[40px] w-full"
+                                    >
+                                        <BookmarkCheck className="h-4 w-4" />
+                                        {savingPending ? "Saving…" : "Save for Install (Power Off OK)"}
+                                    </Button>
+                                </div>
+                            )}
 
                             {/* Immediately surface any newly detected bulb right below the scanner */}
                             {newBulbs.length > 0 ? (

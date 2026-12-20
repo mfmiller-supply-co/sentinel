@@ -328,7 +328,7 @@ pub(crate) async fn ws_resource_live(
     let (actor, corr) = authenticate(&state, &headers, &method).await?;
     let package_lens = q.is_package();
     let lens_id = q.lens_id();
-    let rtsp_url = if hub.has_live_channel(id, package_lens).await {
+    let rtsp_url = if hub.has_ready_channel(id, package_lens).await {
         None
     } else {
         let ep = state
@@ -433,9 +433,14 @@ pub(crate) async fn get_resource_stream(
         .as_deref()
         .is_some_and(|l| l.eq_ignore_ascii_case("package"));
     let lens_id = if package_lens { "package" } else { "main" };
+    let upstream_quality = match q.quality.as_deref() {
+        Some("low") => "low",
+        Some("medium") => "medium",
+        _ => "high",
+    };
     let ep = state
         .app
-        .provision_resource_stream(&actor, id, Some(lens_id), q.quality.as_deref())
+        .provision_resource_stream(&actor, id, Some(lens_id), Some(upstream_quality))
         .await
         .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
     let rtsp_url = ep

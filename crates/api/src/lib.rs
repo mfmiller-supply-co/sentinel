@@ -518,7 +518,11 @@ pub fn build_router_with_guest_info(
                         let app_c = warm_app.clone();
                         let actor_c = sys_actor.clone();
                         let hub_c = warm_hub.clone();
+                        let stagger_ms = (idx as u64) * 250;
                         tokio::spawn(async move {
+                            if stagger_ms > 0 {
+                                tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
+                            }
                             if let Ok(ep) = app_c
                                 .provision_resource_stream(
                                     &actor_c,
@@ -550,7 +554,9 @@ pub fn build_router_with_guest_info(
                         let app_c = warm_app.clone();
                         let actor_c = sys_actor.clone();
                         let hub_c = warm_hub.clone();
+                        let stagger_ms = (idx as u64) * 250 + 150;
                         tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
                             if let Ok(ep) = app_c
                                 .provision_resource_stream(
                                     &actor_c,

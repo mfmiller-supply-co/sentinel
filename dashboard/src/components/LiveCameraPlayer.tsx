@@ -598,6 +598,7 @@ export function LiveCameraPlayer({
     const [standbySlotId, setStandbySlotId] = useState<number | null>(null);
     const [firstFramePainted, setFirstFramePainted] = useState(false);
     const [mjpegReady, setMjpegReady] = useState(false);
+    const [mjpegNonce, setMjpegNonce] = useState(0);
     const [isInView, setIsInView] = useState(
         () => !autoPauseOffscreen || typeof IntersectionObserver === "undefined",
     );
@@ -731,13 +732,19 @@ export function LiveCameraPlayer({
             {!effectivelyPaused &&
                 (useFallbackMjpeg ? (
                     <img
-                        key={`${cameraId}-${lens}-${fallbackQuality}`}
-                        src={`/api/v1/resources/${encodeURIComponent(cameraId)}/stream?quality=${fallbackQuality}${lens === "package" ? "&lens=package" : ""}`}
+                        key={`${cameraId}-${lens}-${fallbackQuality}-${mjpegNonce}`}
+                        src={`/api/v1/resources/${encodeURIComponent(cameraId)}/stream?quality=${fallbackQuality}${lens === "package" ? "&lens=package" : ""}${mjpegNonce > 0 ? `&r=${mjpegNonce}` : ""}`}
                         alt={alt}
                         draggable={false}
                         onLoad={() => {
                             setMjpegReady(true);
                             onReadyRef.current?.();
+                        }}
+                        onError={() => {
+                            setMjpegReady(false);
+                            window.setTimeout(() => {
+                                setMjpegNonce((n) => n + 1);
+                            }, 3_500);
                         }}
                         className={`absolute inset-0 z-10 h-full w-full ${
                             fit === "cover" ? "object-cover" : "object-contain"
