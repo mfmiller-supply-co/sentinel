@@ -180,7 +180,6 @@ const LampTile = memo(function LampTile({
     const assignedCount = readAssignedUserIds(light).length;
 
     const handleToggle = (next: boolean) => {
-        if (!reachable) return;
         hapticTap("light");
         setOptOn(next);
         if (next && brightness === 0) setOptBri(100);
@@ -188,7 +187,7 @@ const LampTile = memo(function LampTile({
     };
 
     const statusSummary = !reachable
-        ? "Off at switch"
+        ? "Offline · tap to retry"
         : effectiveOn
           ? [
                 supportsDim ? `${brightness || 100}%` : "On",
@@ -219,7 +218,6 @@ const LampTile = memo(function LampTile({
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <button
                         type="button"
-                        disabled={!reachable}
                         onPointerDown={recordTouchTapStart}
                         onPointerMove={trackTouchTapMove}
                         onClick={(e) => {
@@ -227,7 +225,7 @@ const LampTile = memo(function LampTile({
                             handleToggle(!effectiveOn);
                         }}
                         aria-label={effectiveOn ? `Turn off ${light.name}` : `Turn on ${light.name}`}
-                        className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95 disabled:cursor-default"
+                        className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition active:scale-95"
                         style={
                             !reachable
                                 ? {
@@ -303,7 +301,6 @@ const LampTile = memo(function LampTile({
                     <IosSwitch
                         size="sm"
                         checked={effectiveOn}
-                        disabled={!reachable}
                         ariaLabel={`Toggle ${light.name}`}
                         onChange={handleToggle}
                     />
@@ -527,13 +524,32 @@ const RoomContainerCard = memo(function RoomContainerCard({
 
     const dispatchToAllRooms = (cmd: string, input: Record<string, unknown>, requireCap?: string) => {
         const targets = requireCap ? unified.rooms.filter((rm) => hasCap(rm, requireCap)) : unified.rooms;
+        const coveredLightIds = new Set<string>();
         for (const rm of targets) {
             onCommand(rm.id, cmd, input);
+            const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+            const extIds = Array.isArray(rmMeta.member_light_external_ids)
+                ? (rmMeta.member_light_external_ids as string[])
+                : [];
+            for (const m of memberLights) {
+                if (
+                    m.integration_instance_id === rm.integration_instance_id &&
+                    extIds.includes(m.external_id)
+                ) {
+                    coveredLightIds.add(m.id);
+                }
+            }
+        }
+        // Also dispatch directly to any member light merged into this room by `room_name`
+        // (e.g. mixed Hue + LIFX/Matter room or a newly assigned room before its LightGroup syncs).
+        for (const m of memberLights) {
+            if (coveredLightIds.has(m.id)) continue;
+            if (requireCap && !hasCap(m, requireCap)) continue;
+            onCommand(m.id, cmd, input);
         }
     };
 
     const handleRoomToggle = (next: boolean) => {
-        if (allMembersOffline) return;
         hapticTap("light");
         setOptOn(next);
         if (next && brightness === 0) setOptBri(100);
@@ -595,7 +611,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
 
                     <button
                         type="button"
-                        disabled={allMembersOffline || reorderMode}
+                        disabled={reorderMode}
                         onPointerDown={recordTouchTapStart}
                         onPointerMove={trackTouchTapMove}
                         onClick={(e) => {
@@ -688,7 +704,6 @@ const RoomContainerCard = memo(function RoomContainerCard({
                 ) : (
                     <IosSwitch
                         checked={effectiveRoomOn}
-                        disabled={allMembersOffline}
                         ariaLabel={`Toggle ${unified.name}`}
                         onChange={handleRoomToggle}
                     />
@@ -1165,6 +1180,68 @@ export function LightsPage() {
             });
         }
 
+        // Pass 2: Reconcile any light that carries an authoritative room label (e.g. a LIFX/Matter
+        // bulb assigned to an existing Hue room or a room whose LightGroup hasn't synced yet) so
+        // lights ALWAYS appear inside the exact room their label names instead of falling into Other.
+        const mergedByKey = new Map<string, UnifiedLightRoom>();
+        for (const u of merged) {
+            const isZone = u.rooms.every((rm) => {
+                const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+                const rmSt = asState(rm);
+                return rmMeta.hue_group_kind === "zone" || rmSt.group_kind === "zone";
+            });
+            if (!isZone && !mergedByKey.has(u.key)) {
+                mergedByKey.set(u.key, u);
+            }
+        }
+        const virtualByKey = new Map<string, { name: string; lights: Resource[] }>();
+        for (const l of lights) {
+            if (roomAssignedLightIds.has(l.id)) continue;
+            const lMeta = (l.metadata ?? {}) as Record<string, unknown>;
+            if (lMeta.sentinel_room_cleared === true) continue;
+            const authRoomName = resolveLightRoomName(l).trim();
+            if (!authRoomName) continue;
+            const authKey = authRoomName.toLowerCase();
+            const existingUnified = mergedByKey.get(authKey);
+            if (existingUnified) {
+                if (!existingUnified.memberLights.some((m) => m.id === l.id)) {
+                    existingUnified.memberLights.push(l);
+                }
+                const brand = providerBrandLabel(l);
+                if (brand && !existingUnified.providers.includes(brand)) {
+                    existingUnified.providers.push(brand);
+                }
+                assignedLightIds.add(l.id);
+                roomAssignedLightIds.add(l.id);
+            } else {
+                const entry = virtualByKey.get(authKey) ?? { name: authRoomName, lights: [] };
+                entry.lights.push(l);
+                virtualByKey.set(authKey, entry);
+                assignedLightIds.add(l.id);
+                roomAssignedLightIds.add(l.id);
+            }
+        }
+        for (const [vKey, vRoom] of Array.from(virtualByKey.entries()).sort((a, b) =>
+            a[1].name.localeCompare(b[1].name),
+        )) {
+            const firstLight = vRoom.lights[0];
+            if (!firstLight) continue;
+            const providerSet = new Set<string>();
+            for (const l of vRoom.lights) {
+                providerSet.add(providerBrandLabel(l));
+            }
+            merged.push({
+                id: `virtual-room:${vKey}`,
+                key: vKey,
+                name: vRoom.name,
+                primaryRoom: firstLight,
+                rooms: [],
+                memberLights: vRoom.lights,
+                providers: Array.from(providerSet),
+                scenes: [],
+            });
+        }
+
         const unassigned = lights.filter((l) => !assignedLightIds.has(l.id));
         return { unifiedRooms: merged, unassignedLights: unassigned };
     }, [rooms, lights]);
@@ -1201,15 +1278,45 @@ export function LightsPage() {
         [executeLightMutate],
     );
 
-    const setAllLights = async (on: boolean) => {
-        setMasterBusy(true);
-        const reachableRoomIds = unifiedRooms
-            .filter((u) => u.memberLights.length === 0 || u.memberLights.some((m) => isLightReachable(m)))
-            .flatMap((u) => u.rooms);
+    const collectAllReachableTargets = () => {
+        const coveredLightIds = new Set<string>();
+        const roomTargets: Resource[] = [];
+        const extraMemberTargets: Resource[] = [];
+        for (const u of unifiedRooms) {
+            if (u.memberLights.length > 0 && !u.memberLights.some((m) => isLightReachable(m))) {
+                continue;
+            }
+            for (const rm of u.rooms) {
+                roomTargets.push(rm);
+                const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+                const extIds = Array.isArray(rmMeta.member_light_external_ids)
+                    ? (rmMeta.member_light_external_ids as string[])
+                    : [];
+                for (const m of u.memberLights) {
+                    if (
+                        m.integration_instance_id === rm.integration_instance_id &&
+                        extIds.includes(m.external_id)
+                    ) {
+                        coveredLightIds.add(m.id);
+                    }
+                }
+            }
+            for (const m of u.memberLights) {
+                if (!coveredLightIds.has(m.id) && isLightReachable(m)) {
+                    extraMemberTargets.push(m);
+                }
+            }
+        }
         const reachableUnassigned = unassignedLights.filter((l) => isLightReachable(l));
         const reachableLights = lights.filter((l) => isLightReachable(l));
-        const targets =
-            unifiedRooms.length > 0 ? [...reachableRoomIds, ...reachableUnassigned] : reachableLights;
+        return unifiedRooms.length > 0
+            ? [...roomTargets, ...extraMemberTargets, ...reachableUnassigned]
+            : reachableLights;
+    };
+
+    const setAllLights = async (on: boolean) => {
+        setMasterBusy(true);
+        const targets = collectAllReachableTargets();
         if (targets.length === 0) {
             toast.info("All lights are currently unreachable (no power)");
             setMasterBusy(false);
@@ -1242,17 +1349,9 @@ export function LightsPage() {
 
     const setCozyEvening = async () => {
         setMasterBusy(true);
-        const reachableRoomResources = unifiedRooms
-            .filter((u) => u.memberLights.length === 0 || u.memberLights.some((m) => isLightReachable(m)))
-            .flatMap((u) => u.rooms);
-        const reachableUnassigned = unassignedLights.filter((l) => isLightReachable(l));
-        const reachableLights = lights.filter((l) => isLightReachable(l));
-        // Dispatch to room groups + unassigned bulbs rather than blasting every individual bulb
-        // concurrently so bridge queues never saturate on whole-home presets.
-        const targets =
-            reachableRoomResources.length > 0
-                ? [...reachableRoomResources, ...reachableUnassigned]
-                : reachableLights;
+        // Dispatch to room groups + uncovered/unassigned bulbs rather than blasting every
+        // individual bulb concurrently so bridge queues never saturate on whole-home presets.
+        const targets = collectAllReachableTargets();
         if (targets.length === 0) {
             toast.info("All lights are currently unreachable (no power)");
             setMasterBusy(false);

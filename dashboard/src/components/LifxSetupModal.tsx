@@ -71,6 +71,9 @@ function getLightSerial(r: Resource): string {
     if (typeof meta.serial === "string" && meta.serial.trim()) {
         return meta.serial.trim().toLowerCase();
     }
+    if (typeof meta.lifx_serial === "string" && meta.lifx_serial.trim()) {
+        return meta.lifx_serial.trim().toLowerCase();
+    }
     const st = typeof r.state === "object" && r.state !== null ? (r.state as Record<string, unknown>) : {};
     if (typeof st.serial === "string" && st.serial.trim()) {
         return st.serial.trim().toLowerCase();
@@ -87,7 +90,10 @@ function getLightIp(r: Resource): string {
         return st.ip.trim();
     }
     const meta = (r.metadata ?? {}) as Record<string, unknown>;
-    return typeof meta.ip === "string" ? meta.ip.trim() : "";
+    if (typeof meta.ip === "string" && meta.ip.trim()) {
+        return meta.ip.trim();
+    }
+    return typeof meta.lifx_ip === "string" ? meta.lifx_ip.trim() : "";
 }
 
 interface UniFiSsidOption {
@@ -641,11 +647,12 @@ function LifxWifiTransferPanel({
                       : `Assigned "${targetBulb.name}" to ${res.network_name} — applies when powered on`,
             );
             onMigrated();
-            for (const delayMs of [4000, 10000, 18000]) {
+            for (const delayMs of [4000, 10000, 18000, 28000]) {
                 window.setTimeout(() => {
                     void qc.invalidateQueries({ queryKey: ["resources"] });
                     void qc.invalidateQueries({ queryKey: ["resource", targetBulb.id] });
                     void qc.invalidateQueries({ queryKey: ["live-state"] });
+                    void qc.invalidateQueries({ queryKey: ["network-clients"] });
                 }, delayMs);
             }
         } catch (err) {
@@ -1313,8 +1320,10 @@ export function LifxSetupModal({
     const initialRoom =
         initialMeta.sentinel_room_cleared === true
             ? ""
-            : (typeof initialState.room_name === "string" && initialState.room_name.trim()) ||
+            : (typeof initialMeta.sentinel_room_name === "string" && initialMeta.sentinel_room_name.trim()) ||
+              (typeof initialState.room_name === "string" && initialState.room_name.trim()) ||
               (typeof initialMeta.room_name === "string" && initialMeta.room_name.trim()) ||
+              (typeof initialMeta.lifx_room === "string" && initialMeta.lifx_room.trim()) ||
               currentRoom.trim() ||
               "";
     const initialSavedMatter =
@@ -1435,6 +1444,7 @@ export function LifxSetupModal({
         }
         void qc.invalidateQueries({ queryKey: ["integrations"] });
         void qc.invalidateQueries({ queryKey: ["discovered-devices"] });
+        void qc.invalidateQueries({ queryKey: ["network-clients"] });
         onConfigured?.();
     }, [initialBulb, onConfigured, qc]);
 
@@ -1637,38 +1647,18 @@ export function LifxSetupModal({
         hapticTap("medium");
         try {
             if (needsBulbConfig) {
-                if (matterChanged) {
-                    await api.configureLifxBulb({
-                        resource_id: initialBulb.id,
-                        serial: initialSerial || null,
-                        ip: initialIp || null,
-                        name: nameChanged ? cleanName : null,
-                        room_name: roomChanged ? cleanRoom : null,
-                        clear_room: wantsClearRoom,
-                        matter_code: cleanMatter || null,
-                    });
-                } else {
-                    if (nameChanged) {
-                        await api.executeCommand({
-                            resource_id: initialBulb.id,
-                            command_name: "light.set_label",
-                            input: { name: cleanName },
-                        });
-                    }
-                    if (wantsClearRoom) {
-                        await api.executeCommand({
-                            resource_id: initialBulb.id,
-                            command_name: "light.set_room",
-                            input: { clear_room: true },
-                        });
-                    } else if (roomChanged) {
-                        await api.executeCommand({
-                            resource_id: initialBulb.id,
-                            command_name: "light.set_room",
-                            input: { room_name: cleanRoom },
-                        });
-                    }
-                }
+                // Always route through `configureLifxBulb` so Command Bus writes (`light.set_label`,
+                // `light.set_room`), `sentinel_room_cleared` persistence, NVRAM settle, and full
+                // LightGroup room reconciliation happen atomically in one request.
+                await api.configureLifxBulb({
+                    resource_id: initialBulb.id,
+                    serial: initialSerial || null,
+                    ip: initialIp || null,
+                    name: nameChanged ? cleanName : null,
+                    room_name: roomChanged ? cleanRoom : null,
+                    clear_room: wantsClearRoom,
+                    matter_code: matterChanged ? cleanMatter || null : null,
+                });
             }
             if (vlanChanged && selectedEditNet) {
                 // Optimistically patch the bulb's VLAN in TanStack Query cache right away
@@ -1694,11 +1684,12 @@ export function LifxSetupModal({
                     clear: selectedEditNet.isDefault,
                 });
                 // Follow-up refreshes as background DHCP reconciliation completes
-                for (const delayMs of [5000, 12000, 22000]) {
+                for (const delayMs of [5000, 12000, 22000, 32000]) {
                     window.setTimeout(() => {
                         void qc.invalidateQueries({ queryKey: ["resources"] });
                         void qc.invalidateQueries({ queryKey: ["resource", initialBulb.id] });
                         void qc.invalidateQueries({ queryKey: ["live-state"] });
+                        void qc.invalidateQueries({ queryKey: ["network-clients"] });
                     }, delayMs);
                 }
             }

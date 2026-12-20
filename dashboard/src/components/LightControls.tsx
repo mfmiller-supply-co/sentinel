@@ -43,9 +43,13 @@ export function supportsCommand(
 export function resolveLightRoomName(r: Resource, allResources?: Resource[]): string {
     const meta = (r.metadata ?? {}) as Record<string, unknown>;
     if (meta.sentinel_room_cleared === true) return "";
+    if (typeof meta.sentinel_room_name === "string" && meta.sentinel_room_name.trim()) {
+        return meta.sentinel_room_name.trim();
+    }
     const st = asState(r);
     if (typeof st.room_name === "string" && st.room_name.trim()) return st.room_name.trim();
     if (typeof meta.room_name === "string" && meta.room_name.trim()) return meta.room_name.trim();
+    if (typeof meta.lifx_room === "string" && meta.lifx_room.trim()) return meta.lifx_room.trim();
     if (typeof meta.hue_room === "string" && meta.hue_room.trim()) return meta.hue_room.trim();
     if (typeof meta.group_label === "string" && meta.group_label.trim()) return meta.group_label.trim();
     if (allResources) {

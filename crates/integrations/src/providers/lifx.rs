@@ -151,12 +151,59 @@ pub struct LifxProvider {
     /// Short guard (20s) after `light.set_label` / `light.set_room` so bulb flash-write delay
     /// or Matter-firmware caching never reverts a freshly saved name or room on immediate resync.
     recent_identity: LifxRecentIdentity,
+    /// Live normalized 12-hex MAC -> IPv4 map fed from the Main Bus LAN client registry.
+    lan_ip_by_mac: Arc<Mutex<HashMap<String, Ipv4Addr>>>,
+    /// Targeted cross-VLAN/IoT & LIFX-OUI candidate IPv4 addresses fed from the Main Bus.
+    candidate_lan_ips: Arc<Mutex<Vec<Ipv4Addr>>>,
 }
 
 impl LifxProvider {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn live_ip_for_serial(&self, serial: &str) -> Option<Ipv4Addr> {
+        let norm: String = serial
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if norm.len() != 12 {
+            return None;
+        }
+        self.lan_ip_by_mac
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&norm).copied())
+    }
+
+    fn live_extra_ips(&self) -> Vec<String> {
+        let mut seen: HashSet<Ipv4Addr> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+
+        if let (Ok(bulbs), Ok(by_mac)) = (self.bulbs.lock(), self.lan_ip_by_mac.lock()) {
+            for ep in bulbs.values() {
+                if let Some(&ip) = by_mac.get(&ep.serial)
+                    && seen.insert(ip)
+                {
+                    out.push(ip.to_string());
+                }
+                if let SocketAddr::V4(v4) = ep.addr
+                    && seen.insert(*v4.ip())
+                {
+                    out.push(v4.ip().to_string());
+                }
+            }
+        }
+        if let Ok(candidates) = self.candidate_lan_ips.lock() {
+            for &ip in candidates.iter() {
+                if seen.insert(ip) {
+                    out.push(ip.to_string());
+                }
+            }
+        }
+        out
     }
 
     fn record_recent_identity(
@@ -348,6 +395,17 @@ fn room_name_to_group_bytes(name: &str) -> [u8; 16] {
     out
 }
 
+/// Deterministic 32-hex LIFX room group ID matching `room_name_to_group_bytes`.
+#[must_use]
+pub fn lifx_room_group_id_hex(room_name: &str) -> String {
+    let trimmed = room_name.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        bytes16_to_hex(&room_name_to_group_bytes(trimmed))
+    }
+}
+
 fn lifx_product_info(product_id: u32) -> (&'static str, bool) {
     match product_id {
         22 | 27 | 43 | 49 | 52 | 55 | 62 | 90 | 91 | 92 | 93 | 94 | 109 | 110 | 115 | 116 | 123
@@ -511,30 +569,50 @@ pub async fn discover_lifx_bulbs(
         }
     }
 
-    // 2. Unicast probes for explicit target_ips + UniFi-discovered IPs + /24 scan_subnets
-    let mut unicast_ips: HashSet<Ipv4Addr> = HashSet::new();
+    // 2. Unicast probes: send priority IPs (explicit target_ips + live UniFi LAN/IoT IPs) FIRST,
+    //    then pace any broad /24 scan_subnets so ARP/AP queues never drop packets.
+    let mut priority_ips: HashSet<Ipv4Addr> = HashSet::new();
     for raw in cfg.target_ips.iter().chain(extra_ips.iter()) {
         if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
-            unicast_ips.insert(ip);
+            priority_ips.insert(ip);
         }
     }
-    for sub in &cfg.scan_subnets {
-        for ip in expand_subnet_ips(sub) {
-            unicast_ips.insert(ip);
-        }
-    }
-    for ip in &unicast_ips {
+    for ip in &priority_ips {
         let dest = SocketAddr::V4(SocketAddrV4::new(*ip, LIFX_PORT));
         let _ = socket.send_to(&get_service, dest).await;
     }
 
-    // Send a second broadcast 120ms later to catch sleepy Wi-Fi radios
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    let mut subnet_ips: Vec<Ipv4Addr> = Vec::new();
+    let mut seen_subnet: HashSet<Ipv4Addr> = priority_ips.clone();
+    for sub in &cfg.scan_subnets {
+        for ip in expand_subnet_ips(sub) {
+            if seen_subnet.insert(ip) {
+                subnet_ips.push(ip);
+            }
+        }
+    }
+    for chunk in subnet_ips.chunks(32) {
+        for ip in chunk {
+            let dest = SocketAddr::V4(SocketAddrV4::new(*ip, LIFX_PORT));
+            let _ = socket.send_to(&get_service, dest).await;
+        }
+        if subnet_ips.len() > 32 {
+            tokio::time::sleep(Duration::from_millis(6)).await;
+        }
+    }
+
+    // Send a second broadcast + priority unicast pass 150ms later so sleepy Wi-Fi / Matter 4.x
+    // bulbs on both LAN and cross-VLAN IoT networks get a guaranteed second probe.
+    tokio::time::sleep(Duration::from_millis(150)).await;
     for b in &bcast_targets {
         if let Ok(ip) = b.trim().parse::<Ipv4Addr>() {
             let dest = SocketAddr::V4(SocketAddrV4::new(ip, LIFX_PORT));
             let _ = socket.send_to(&get_service, dest).await;
         }
+    }
+    for ip in &priority_ips {
+        let dest = SocketAddr::V4(SocketAddrV4::new(*ip, LIFX_PORT));
+        let _ = socket.send_to(&get_service, dest).await;
     }
 
     // Collect responding bulbs
@@ -1158,7 +1236,8 @@ impl IntegrationProvider for LifxProvider {
         config: &Value,
     ) -> IntegrationResult<Vec<DiscoveredResource>> {
         let cfg: LifxConfig = serde_json::from_value(config.clone()).unwrap_or_default();
-        let mut bulbs = discover_lifx_bulbs(&cfg, &[], 1200).await?;
+        let extra_ips = self.live_extra_ips();
+        let mut bulbs = discover_lifx_bulbs(&cfg, &extra_ips, 1200).await?;
 
         // Preserve cached label & room if a bulb's GetColor or GetGroup UDP reply timed out,
         // and honor freshly saved `light.set_label` / `light.set_room` overrides for 20s while
@@ -1312,7 +1391,12 @@ impl IntegrationProvider for LifxProvider {
             let bri_u16 = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
 
             let mut caps = vec![
-                Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                Capability::new(CapabilityKind::Switchable).with_commands([
+                    "switch.set_state",
+                    "light.identify",
+                    "light.set_label",
+                    "light.set_room",
+                ]),
                 Capability::new(CapabilityKind::Dimmable).with_commands(["light.set_brightness"]),
                 Capability::new(CapabilityKind::ColorTempControl)
                     .with_commands(["light.set_color_temp"]),
@@ -1326,6 +1410,8 @@ impl IntegrationProvider for LifxProvider {
 
             let mut metadata = BTreeMap::new();
             metadata.insert("serial".into(), json!(b.serial));
+            metadata.insert("ip".into(), json!(b.ip));
+            metadata.insert("room_name".into(), json!(b.group_label));
             metadata.insert("lifx_serial".into(), json!(b.serial));
             metadata.insert("lifx_ip".into(), json!(b.ip));
             metadata.insert("lifx_port".into(), json!(b.port));
@@ -1411,8 +1497,12 @@ impl IntegrationProvider for LifxProvider {
             .collect();
 
         let mut confirmed_lifx_light_groups: HashMap<String, String> = HashMap::new();
-        let mut restored_room_members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut restored_room_members: HashMap<String, (String, Vec<String>)> = HashMap::new();
         let mut cleared_room_lights: HashSet<String> = HashSet::new();
+        // Lights with an authoritative Sentinel room override (`sentinel_room_name`) that must be
+        // removed from any conflicting Matter/firmware-reported LightGroup and placed into their
+        // chosen room.
+        let mut overridden_room_lights: HashMap<String, String> = HashMap::new();
 
         for item in discovered.iter_mut() {
             if item.kind != ResourceKind::Light {
@@ -1435,6 +1525,18 @@ impl IntegrationProvider for LifxProvider {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
             });
+            let user_assigned_room = if user_cleared_room {
+                None
+            } else {
+                prev.and_then(|p| {
+                    p.metadata
+                        .get("sentinel_room_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+            };
 
             if !label_confirmed
                 && let Some(prev_res) = prev
@@ -1444,6 +1546,9 @@ impl IntegrationProvider for LifxProvider {
             }
 
             if user_cleared_room {
+                item.metadata
+                    .insert("sentinel_room_cleared".into(), json!(true));
+                item.metadata.insert("room_name".into(), json!(""));
                 item.metadata.insert("lifx_room".into(), json!(""));
                 item.metadata.insert("lifx_group_id".into(), json!(""));
                 if let Some(obj) = item.state.as_object_mut() {
@@ -1451,11 +1556,57 @@ impl IntegrationProvider for LifxProvider {
                 }
                 cleared_room_lights.insert(item.external_id.clone());
                 confirmed_lifx_light_groups.insert(item.external_id.clone(), String::new());
+            } else if let Some(auth_room) = user_assigned_room {
+                // Honor Sentinel's user-owned room assignment even when Matter 4.x firmware
+                // ignores `SetGroup` or reverts `StateGroup` after a VLAN move / power cycle.
+                let auth_gid = lifx_room_group_id_hex(&auth_room);
+                let reported_room = item
+                    .metadata
+                    .get("lifx_room")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let reported_gid = item
+                    .metadata
+                    .get("lifx_group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let target_gid =
+                    if reported_room.eq_ignore_ascii_case(&auth_room) && !reported_gid.is_empty() {
+                        reported_gid.to_string()
+                    } else {
+                        auth_gid
+                    };
+                item.metadata
+                    .insert("sentinel_room_name".into(), json!(auth_room));
+                item.metadata.insert("room_name".into(), json!(auth_room));
+                item.metadata.insert("lifx_room".into(), json!(auth_room));
+                item.metadata
+                    .insert("lifx_group_id".into(), json!(target_gid));
+                if let Some(obj) = item.state.as_object_mut() {
+                    obj.insert("room_name".into(), json!(auth_room));
+                }
+                let group_ext = format!("group:{target_gid}");
+                overridden_room_lights.insert(item.external_id.clone(), group_ext.clone());
+                restored_room_members
+                    .entry(group_ext)
+                    .or_insert_with(|| (auth_room.clone(), Vec::new()))
+                    .1
+                    .push(item.external_id.clone());
+                confirmed_lifx_light_groups.insert(item.external_id.clone(), target_gid.clone());
+                if let Ok(mut map) = self.bulbs.lock()
+                    && let Some(entry) = map.get_mut(&item.external_id)
+                {
+                    entry.group_id = target_gid;
+                    entry.group_label = auth_room;
+                }
             } else if !group_confirmed
                 && let Some(prev_res) = prev
                 && let Some(prev_room) = prev_res
                     .metadata
                     .get("lifx_room")
+                    .or_else(|| prev_res.metadata.get("room_name"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -1464,15 +1615,19 @@ impl IntegrationProvider for LifxProvider {
                     .metadata
                     .get("lifx_group_id")
                     .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| lifx_room_group_id_hex(prev_room));
+                item.metadata.insert("room_name".into(), json!(prev_room));
                 item.metadata.insert("lifx_room".into(), json!(prev_room));
                 if !prev_gid.is_empty() {
                     item.metadata
                         .insert("lifx_group_id".into(), json!(prev_gid));
                     restored_room_members
                         .entry(format!("group:{prev_gid}"))
-                        .or_default()
+                        .or_insert_with(|| (prev_room.to_string(), Vec::new()))
+                        .1
                         .push(item.external_id.clone());
                 }
                 if let Some(obj) = item.state.as_object_mut() {
@@ -1537,7 +1692,7 @@ impl IntegrationProvider for LifxProvider {
             }
         }
 
-        if !cleared_room_lights.is_empty() {
+        if !cleared_room_lights.is_empty() || !overridden_room_lights.is_empty() {
             discovered.retain_mut(|item| {
                 if item.kind != ResourceKind::LightGroup {
                     return true;
@@ -1549,7 +1704,17 @@ impl IntegrationProvider for LifxProvider {
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|v| v.as_str().map(str::to_string))
-                            .filter(|ext| !cleared_room_lights.contains(ext))
+                            .filter(|ext| {
+                                if cleared_room_lights.contains(ext) {
+                                    return false;
+                                }
+                                if let Some(target_group_ext) = overridden_room_lights.get(ext)
+                                    && target_group_ext != &item.external_id
+                                {
+                                    return false;
+                                }
+                                true
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1579,26 +1744,39 @@ impl IntegrationProvider for LifxProvider {
             {
                 continue;
             }
+            let prev_room = prev_res
+                .metadata
+                .get("sentinel_room_name")
+                .or_else(|| prev_res.metadata.get("room_name"))
+                .or_else(|| prev_res.metadata.get("lifx_room"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
             let prev_gid = prev_res
                 .metadata
                 .get("lifx_group_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .unwrap_or("");
-            if !prev_gid.is_empty() {
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| lifx_room_group_id_hex(prev_room));
+            if !prev_gid.is_empty() && !prev_room.is_empty() {
                 restored_room_members
                     .entry(format!("group:{prev_gid}"))
-                    .or_default()
+                    .or_insert_with(|| (prev_room.to_string(), Vec::new()))
+                    .1
                     .push((*prev_ext).to_string());
             }
         }
 
         if !restored_room_members.is_empty() {
+            let mut matched_group_exts: HashSet<String> = HashSet::new();
             for item in discovered.iter_mut() {
                 if item.kind != ResourceKind::LightGroup {
                     continue;
                 }
-                if let Some(extra) = restored_room_members.get(&item.external_id) {
+                if let Some((_, extra)) = restored_room_members.get(&item.external_id) {
+                    matched_group_exts.insert(item.external_id.clone());
                     let mut list: Vec<String> = item
                         .metadata
                         .get("member_light_external_ids")
@@ -1614,9 +1792,102 @@ impl IntegrationProvider for LifxProvider {
                             list.push(ext.clone());
                         }
                     }
+                    self.update_group_membership(&item.external_id, &list);
                     item.metadata
                         .insert("member_light_external_ids".into(), json!(list));
                 }
+            }
+            // Synthesize any room LightGroup that only contains user-overridden or offline lights
+            // so assigned rooms never vanish during sync.
+            let scenes = builtin_lifx_scenes();
+            for (group_ext, (room_name, extra)) in &restored_room_members {
+                if matched_group_exts.contains(group_ext) || extra.is_empty() {
+                    continue;
+                }
+                // If another LightGroup in `discovered` already has the exact same room name,
+                // merge into it instead of creating a duplicate room.
+                if let Some(existing_same_name) = discovered.iter_mut().find(|i| {
+                    i.kind == ResourceKind::LightGroup && i.name.eq_ignore_ascii_case(room_name)
+                }) {
+                    let mut list: Vec<String> = existing_same_name
+                        .metadata
+                        .get("member_light_external_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for ext in extra {
+                        if !list.contains(ext) {
+                            list.push(ext.clone());
+                        }
+                    }
+                    self.update_group_membership(&existing_same_name.external_id, &list);
+                    existing_same_name
+                        .metadata
+                        .insert("member_light_external_ids".into(), json!(list));
+                    continue;
+                }
+                let gid = group_ext.strip_prefix("group:").unwrap_or("").to_string();
+                let mut member_ext_ids: Vec<String> = Vec::new();
+                for ext in extra {
+                    if !member_ext_ids.contains(ext) {
+                        member_ext_ids.push(ext.clone());
+                    }
+                }
+                let any_on = discovered.iter().any(|d| {
+                    d.kind == ResourceKind::Light
+                        && member_ext_ids.contains(&d.external_id)
+                        && d.state.get("on").and_then(Value::as_bool) == Some(true)
+                });
+                let any_color = discovered.iter().any(|d| {
+                    d.kind == ResourceKind::Light
+                        && member_ext_ids.contains(&d.external_id)
+                        && d.capabilities
+                            .iter()
+                            .any(|c| c.kind == CapabilityKind::ColorControl)
+                });
+                let mut caps = vec![
+                    Capability::new(CapabilityKind::Switchable).with_commands(["switch.set_state"]),
+                    Capability::new(CapabilityKind::Dimmable)
+                        .with_commands(["light.set_brightness"]),
+                    Capability::new(CapabilityKind::ColorTempControl)
+                        .with_commands(["light.set_color_temp"]),
+                    Capability::new(CapabilityKind::SceneActivatable)
+                        .with_commands(["scene.activate"]),
+                ];
+                if any_color {
+                    caps.push(
+                        Capability::new(CapabilityKind::ColorControl)
+                            .with_commands(["light.set_color"]),
+                    );
+                }
+                let mut metadata = BTreeMap::new();
+                metadata.insert("provider_kind".into(), json!("lifx_group"));
+                metadata.insert("lifx_group_id".into(), json!(gid));
+                metadata.insert("member_light_external_ids".into(), json!(member_ext_ids));
+                self.update_group_membership(group_ext, &member_ext_ids);
+                discovered.push(DiscoveredResource {
+                    external_id: group_ext.clone(),
+                    name: room_name.clone(),
+                    kind: ResourceKind::LightGroup,
+                    manufacturer: Some("LIFX".into()),
+                    model: Some("LIFX Room".into()),
+                    firmware_version: None,
+                    health: ResourceHealth::Healthy,
+                    default_apple_home_mode: AppleHomeMode::NotApplicable,
+                    capabilities: caps,
+                    state: json!({
+                        "on": any_on,
+                        "brightness": 100,
+                        "group_kind": "room",
+                        "scenes": scenes,
+                        "active_scene": Value::Null,
+                    }),
+                    metadata,
+                });
             }
         }
 
@@ -1710,21 +1981,27 @@ impl IntegrationProvider for LifxProvider {
                 .or_else(|| target.metadata.get("serial"))
                 .and_then(Value::as_str)
                 .or_else(|| target.external_id.strip_prefix("light:"));
-            let ip = target
-                .metadata
-                .get("lifx_ip")
-                .and_then(Value::as_str)
-                .or_else(|| target.state.get("ip").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| serial.and_then(ip_for_serial));
+            // Prefer the live gateway LAN client IP (e.g. immediately after an IoT VLAN move)
+            // over older cached DB metadata so commands never stall on a dead previous-subnet IP.
+            let live_ip = serial.and_then(ip_for_serial);
+            let ip = live_ip.clone().or_else(|| {
+                target
+                    .state
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .or_else(|| target.metadata.get("ip").and_then(Value::as_str))
+                    .or_else(|| target.metadata.get("lifx_ip").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
             if let (Some(serial), Some(ip)) = (serial, ip) {
                 obj.insert(
                     "_sentinel_bulb_hint".into(),
                     json!({
                         "serial": serial,
                         "ip": ip,
+                        "live_lan": live_ip.is_some(),
                         "port": target.metadata.get("lifx_port").and_then(Value::as_u64),
                         "label": target.name,
                     }),
@@ -1773,11 +2050,16 @@ impl IntegrationProvider for LifxProvider {
                     .trim();
                 let r_room = r
                     .metadata
-                    .get("lifx_room")
+                    .get("sentinel_room_name")
+                    .or_else(|| r.metadata.get("room_name"))
+                    .or_else(|| r.metadata.get("lifx_room"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim()
                     .to_ascii_lowercase();
+                if !r_room.is_empty() && !room_name_lower.is_empty() && r_room != room_name_lower {
+                    continue;
+                }
                 let is_member = wanted_exts.contains(&r.external_id)
                     || (!group_id.is_empty() && r_gid == group_id)
                     || (!room_name_lower.is_empty() && r_room == room_name_lower);
@@ -1789,19 +2071,22 @@ impl IntegrationProvider for LifxProvider {
                         .or_else(|| r.metadata.get("serial"))
                         .and_then(Value::as_str)
                         .or_else(|| r.external_id.strip_prefix("light:"));
-                    let ip = r
-                        .metadata
-                        .get("lifx_ip")
-                        .and_then(Value::as_str)
-                        .or_else(|| r.state.get("ip").and_then(Value::as_str))
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .or_else(|| serial.and_then(ip_for_serial));
+                    let live_ip = serial.and_then(ip_for_serial);
+                    let ip = live_ip.clone().or_else(|| {
+                        r.state
+                            .get("ip")
+                            .and_then(Value::as_str)
+                            .or_else(|| r.metadata.get("ip").and_then(Value::as_str))
+                            .or_else(|| r.metadata.get("lifx_ip").and_then(Value::as_str))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
                     members_meta.push(json!({
                         "external_id": r.external_id,
                         "serial": serial,
                         "ip": ip,
+                        "live_lan": live_ip.is_some(),
                         "port": r.metadata.get("lifx_port").and_then(Value::as_u64),
                         "label": r.name,
                     }));
@@ -1810,6 +2095,69 @@ impl IntegrationProvider for LifxProvider {
             if !members_meta.is_empty() {
                 obj.insert("_sentinel_group_members".into(), Value::Array(members_meta));
             }
+        }
+    }
+
+    fn observe_lan_clients(&self, lan_clients: &[NormalizedLanClient]) {
+        if lan_clients.is_empty() {
+            return;
+        }
+        let tracked_serials: HashSet<String> = self
+            .bulbs
+            .lock()
+            .map(|m| m.values().map(|ep| ep.serial.clone()).collect())
+            .unwrap_or_default();
+
+        let mut next_by_mac: HashMap<String, Ipv4Addr> = HashMap::new();
+        let mut next_candidates: Vec<Ipv4Addr> = Vec::new();
+        let mut seen_candidates: HashSet<Ipv4Addr> = HashSet::new();
+
+        for client in lan_clients {
+            let Some(ip) = client
+                .ip
+                .as_deref()
+                .map(str::trim)
+                .and_then(|s| s.parse::<Ipv4Addr>().ok())
+            else {
+                continue;
+            };
+            let norm_mac: String = client
+                .mac
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if norm_mac.len() == 12 {
+                next_by_mac.insert(norm_mac.clone(), ip);
+            }
+
+            let is_tracked = tracked_serials.contains(&norm_mac);
+            let is_lifx_oui = norm_mac.starts_with("d073d5");
+            let is_lifx_named = client
+                .hostname
+                .as_deref()
+                .is_some_and(|h| h.to_ascii_lowercase().contains("lifx"))
+                || client
+                    .vendor
+                    .as_deref()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("lifx"));
+            let is_iot_vlan = client.vlan_id.is_some_and(|v| v > 1)
+                || client.vlan_name.as_deref().is_some_and(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    lower.contains("iot") || lower.contains("smart") || lower.contains("vlan")
+                });
+            if (is_tracked || is_lifx_oui || is_lifx_named || is_iot_vlan)
+                && seen_candidates.insert(ip)
+            {
+                next_candidates.push(ip);
+            }
+        }
+
+        if let Ok(mut guard) = self.lan_ip_by_mac.lock() {
+            *guard = next_by_mac;
+        }
+        if let Ok(mut guard) = self.candidate_lan_ips.lock() {
+            *guard = next_candidates;
         }
     }
 
@@ -1856,7 +2204,8 @@ impl IntegrationProvider for LifxProvider {
                     // Fast ~16s rediscovery only while any bulb is offline/moving VLANs (~88s when
                     // all bulbs are healthy) so Wi-Fi bulbs are not flooded with broadcast sweeps.
                     if should_rediscover {
-                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 800).await {
+                        let extra_ips = self.live_extra_ips();
+                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &extra_ips, 950).await {
                             for mut b in fresh {
                                 let ext = format!("light:{}", b.serial);
                                 let prev_cached = self
@@ -1977,6 +2326,8 @@ impl IntegrationProvider for LifxProvider {
                         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                         .unwrap_or_default();
 
+                    let mut polled_eps: Vec<(String, LifxBulbEndpoint, Option<SocketAddr>)> =
+                        Vec::with_capacity(cached_list.len());
                     for (ext_id, ep) in cached_list {
                         if self.was_recently_commanded(&ext_id, Duration::from_secs(2)) {
                             continue;
@@ -1992,13 +2343,59 @@ impl IntegrationProvider for LifxProvider {
                             &[],
                         );
                         let _ = socket.send_to(&pkt, ep.addr).await;
+                        // If the Main Bus LAN table reports a newer IP for this bulb's MAC
+                        // (e.g. right after moving to IoT VLAN or renewing DHCP), probe that
+                        // IP in the same tick so the bulb never flickers offline.
+                        let alt_addr = self
+                            .live_ip_for_serial(&ep.serial)
+                            .map(|ip| SocketAddr::V4(SocketAddrV4::new(ip, ep.addr.port())))
+                            .filter(|addr| *addr != ep.addr);
+                        if let Some(live_addr) = alt_addr {
+                            let _ = socket.send_to(&pkt, live_addr).await;
+                        }
+                        polled_eps.push((ext_id, ep, alt_addr));
                     }
 
                     let mut rx_buf = [0u8; 512];
                     let mut responded: HashSet<String> = HashSet::new();
-                    let rx_deadline = Instant::now() + Duration::from_millis(450);
+                    let expected_count = polled_eps.len();
+                    let mut retried_silent = false;
+                    let poll_start = Instant::now();
+                    let retry_at = poll_start + Duration::from_millis(380);
+                    let rx_deadline = poll_start + Duration::from_millis(950);
                     while Instant::now() < rx_deadline {
-                        let rem = rx_deadline.saturating_duration_since(Instant::now());
+                        if expected_count > 0 && responded.len() >= expected_count {
+                            break;
+                        }
+                        let now = Instant::now();
+                        if !retried_silent && now >= retry_at {
+                            retried_silent = true;
+                            for (ext_id, ep, alt_addr) in &polled_eps {
+                                if responded.contains(ext_id) {
+                                    continue;
+                                }
+                                let retry_pkt = build_lifx_packet(
+                                    MSG_GET_COLOR,
+                                    false,
+                                    ep.target,
+                                    source,
+                                    (rediscover_counter.wrapping_add(128) & 0xff) as u8,
+                                    false,
+                                    true,
+                                    &[],
+                                );
+                                let _ = socket.send_to(&retry_pkt, ep.addr).await;
+                                if let Some(live_addr) = alt_addr {
+                                    let _ = socket.send_to(&retry_pkt, *live_addr).await;
+                                }
+                            }
+                        }
+                        let next_stop = if !retried_silent && retry_at < rx_deadline {
+                            retry_at
+                        } else {
+                            rx_deadline
+                        };
+                        let rem = next_stop.saturating_duration_since(Instant::now());
                         match tokio::time::timeout(rem, socket.recv_from(&mut rx_buf)).await {
                             Ok(Ok((n, src))) => {
                                 let Some(frame) = parse_lifx_packet(&rx_buf[..n]) else {
@@ -2060,12 +2457,14 @@ impl IntegrationProvider for LifxProvider {
                                         .await;
                                 }
                             }
+                            Err(_) if !retried_silent => continue,
                             _ => break,
                         }
                     }
 
-                    // Before marking a bulb unreachable after 3 consecutive missed polls (~6s),
-                    // run a fast rediscovery sweep in case the bulb moved VLANs or renewed DHCP!
+                    // Before marking a bulb unreachable after 5 consecutive missed ticks (~20s /
+                    // 10 unanswered unicast probes), run a targeted rediscovery sweep using live
+                    // UniFi IPs in case the bulb moved VLANs or renewed DHCP!
                     let tracked_keys: Vec<String> = self
                         .bulbs
                         .lock()
@@ -2080,86 +2479,87 @@ impl IntegrationProvider for LifxProvider {
                         }
                         let misses = missed_counts.entry(ext_id.clone()).or_insert(0);
                         *misses = misses.saturating_add(1);
-                        if *misses == 3 {
+                        if *misses == 5 {
                             newly_missing.push(ext_id.clone());
                         }
                     }
 
-                    if !newly_missing.is_empty()
-                        && let Ok(fresh) = discover_lifx_bulbs(&cfg, &[], 850).await
-                    {
-                        for mut b in fresh {
-                            let ext = format!("light:{}", b.serial);
-                            let prev_cached = self
-                                .bulbs
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&ext).cloned());
-                            if let Some(ref prev) = prev_cached {
-                                if !b.label_confirmed && !prev.label.trim().is_empty() {
-                                    b.label = prev.label.clone();
-                                }
-                                if !b.group_confirmed && !prev.group_label.trim().is_empty() {
-                                    b.group_label = prev.group_label.clone();
-                                    b.group_id = prev.group_id.clone();
-                                }
-                            }
-                            if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
-                                && let Some(target) = serial_to_target(&b.serial)
-                            {
-                                let new_addr = SocketAddr::V4(SocketAddrV4::new(ip, b.port));
-                                responded.insert(ext.clone());
-                                missed_counts.insert(ext.clone(), 0);
-                                if !b.state_confirmed {
-                                    if let Some(mut prev) = prev_cached {
-                                        prev.addr = new_addr;
-                                        self.cache_bulb(prev);
+                    if !newly_missing.is_empty() {
+                        let extra_ips = self.live_extra_ips();
+                        if let Ok(fresh) = discover_lifx_bulbs(&cfg, &extra_ips, 1000).await {
+                            for mut b in fresh {
+                                let ext = format!("light:{}", b.serial);
+                                let prev_cached = self
+                                    .bulbs
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&ext).cloned());
+                                if let Some(ref prev) = prev_cached {
+                                    if !b.label_confirmed && !prev.label.trim().is_empty() {
+                                        b.label = prev.label.clone();
                                     }
-                                    continue;
+                                    if !b.group_confirmed && !prev.group_label.trim().is_empty() {
+                                        b.group_label = prev.group_label.clone();
+                                        b.group_id = prev.group_id.clone();
+                                    }
                                 }
-                                let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
-                                let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
-                                let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
-                                let kelvin = b.kelvin.clamp(1500, 9000) as u16;
-                                self.cache_bulb(LifxBulbEndpoint {
-                                    serial: b.serial.clone(),
-                                    target,
-                                    addr: new_addr,
-                                    hue,
-                                    sat,
-                                    bri,
-                                    kelvin,
-                                    power: if b.on { 65535 } else { 0 },
-                                    label: b.label.clone(),
-                                    group_id: b.group_id.clone(),
-                                    group_label: b.group_label.clone(),
-                                });
-                                let sig = lifx_state_sig(b.on, hue, sat, bri, kelvin, true, &b.ip);
-                                if last_state.get(&ext) != Some(&sig) {
-                                    last_state.insert(ext.clone(), sig);
-                                    let patch = build_light_state_json(
-                                        b.on,
+                                if let Ok(ip) = b.ip.parse::<Ipv4Addr>()
+                                    && let Some(target) = serial_to_target(&b.serial)
+                                {
+                                    let new_addr = SocketAddr::V4(SocketAddrV4::new(ip, b.port));
+                                    responded.insert(ext.clone());
+                                    missed_counts.insert(ext.clone(), 0);
+                                    if !b.state_confirmed {
+                                        if let Some(mut prev) = prev_cached {
+                                            prev.addr = new_addr;
+                                            self.cache_bulb(prev);
+                                        }
+                                        continue;
+                                    }
+                                    let hue = ((b.hue_deg / 360.0) * 65535.0).round() as u16;
+                                    let sat = ((b.saturation_pct / 100.0) * 65535.0).round() as u16;
+                                    let bri = ((b.brightness as f64 / 100.0) * 65535.0).round() as u16;
+                                    let kelvin = b.kelvin.clamp(1500, 9000) as u16;
+                                    self.cache_bulb(LifxBulbEndpoint {
+                                        serial: b.serial.clone(),
+                                        target,
+                                        addr: new_addr,
                                         hue,
                                         sat,
                                         bri,
                                         kelvin,
-                                        true,
-                                        &b.group_label,
-                                        &b.ip,
-                                    );
-                                    let _ = tx
-                                        .send(ProviderEvent {
-                                            external_resource_id: Some(ext),
-                                            event_type: "light.updated".into(),
-                                            state_patch: Some(patch),
-                                            health: Some(ResourceHealth::Healthy),
-                                            payload: json!({
-                                                "serial": b.serial,
-                                                "ip": b.ip,
-                                                "on": b.on,
-                                            }),
-                                        })
-                                        .await;
+                                        power: if b.on { 65535 } else { 0 },
+                                        label: b.label.clone(),
+                                        group_id: b.group_id.clone(),
+                                        group_label: b.group_label.clone(),
+                                    });
+                                    let sig = lifx_state_sig(b.on, hue, sat, bri, kelvin, true, &b.ip);
+                                    if last_state.get(&ext) != Some(&sig) {
+                                        last_state.insert(ext.clone(), sig);
+                                        let patch = build_light_state_json(
+                                            b.on,
+                                            hue,
+                                            sat,
+                                            bri,
+                                            kelvin,
+                                            true,
+                                            &b.group_label,
+                                            &b.ip,
+                                        );
+                                        let _ = tx
+                                            .send(ProviderEvent {
+                                                external_resource_id: Some(ext),
+                                                event_type: "light.updated".into(),
+                                                state_patch: Some(patch),
+                                                health: Some(ResourceHealth::Healthy),
+                                                payload: json!({
+                                                    "serial": b.serial,
+                                                    "ip": b.ip,
+                                                    "on": b.on,
+                                                }),
+                                            })
+                                            .await;
+                                    }
                                 }
                             }
                         }
@@ -2257,7 +2657,16 @@ impl IntegrationProvider for LifxProvider {
                     .unwrap_or_default();
                 for mext in exts {
                     if let Some(ep) = cached.get(mext) {
-                        resolved.push(ep.clone());
+                        let mut ep = ep.clone();
+                        // If UniFi / gateway reports a fresh live IP (e.g. after VLAN move), update cached socket immediately
+                        if let Some((_, hint_ip, hint_port, _)) = db_hints.get(mext) {
+                            let hint_addr = SocketAddr::V4(SocketAddrV4::new(*hint_ip, *hint_port));
+                            if ep.addr != hint_addr {
+                                ep.addr = hint_addr;
+                                self.cache_bulb(ep.clone());
+                            }
+                        }
+                        resolved.push(ep);
                     } else if let Some((serial, ip, port, label)) = db_hints.get(mext)
                         && let Some(target) = serial_to_target(serial)
                     {
@@ -2309,44 +2718,62 @@ impl IntegrationProvider for LifxProvider {
                 self.update_group_membership(external_resource_id, &member_exts);
             }
         } else {
-            if let Some(ep) = self
-                .bulbs
-                .lock()
-                .ok()
-                .and_then(|m| m.get(external_resource_id).cloned())
-            {
-                target_eps.push(ep);
-            } else if let Some(hint) = input.get("_sentinel_bulb_hint")
-                && let (Some(serial), Some(ip_s)) = (
-                    hint.get("serial").and_then(Value::as_str),
-                    hint.get("ip").and_then(Value::as_str),
-                )
-                && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
-                && let Some(target) = serial_to_target(serial)
-            {
+            let hint_ep = input.get("_sentinel_bulb_hint").and_then(|hint| {
+                let serial = hint.get("serial").and_then(Value::as_str)?;
+                let ip = hint
+                    .get("ip")
+                    .and_then(Value::as_str)?
+                    .parse::<Ipv4Addr>()
+                    .ok()?;
+                let target = serial_to_target(serial)?;
                 let port = hint
                     .get("port")
                     .and_then(Value::as_u64)
                     .and_then(|p| u16::try_from(p).ok())
                     .unwrap_or(LIFX_PORT);
+                let live_lan = hint
+                    .get("live_lan")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let label = hint
                     .get("label")
                     .and_then(Value::as_str)
                     .unwrap_or(serial)
                     .to_string();
-                let ep = LifxBulbEndpoint {
-                    serial: serial.to_string(),
-                    target,
-                    addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
-                    hue: 0,
-                    sat: 0,
-                    bri: 65535,
-                    kelvin: 3500,
-                    power: 0,
-                    label,
-                    group_id: String::new(),
-                    group_label: String::new(),
-                };
+                Some((
+                    live_lan,
+                    LifxBulbEndpoint {
+                        serial: serial.to_string(),
+                        target,
+                        addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
+                        hue: 0,
+                        sat: 0,
+                        bri: 65535,
+                        kelvin: 3500,
+                        power: 0,
+                        label,
+                        group_id: String::new(),
+                        group_label: String::new(),
+                    },
+                ))
+            });
+
+            if let Some(mut ep) = self
+                .bulbs
+                .lock()
+                .ok()
+                .and_then(|m| m.get(external_resource_id).cloned())
+            {
+                // If live gateway LAN telemetry reports the bulb moved to a new IP (e.g. IoT VLAN),
+                // heal the cached socket address immediately before sending UDP packets!
+                if let Some((true, ref fresh)) = hint_ep
+                    && ep.addr != fresh.addr
+                {
+                    ep.addr = fresh.addr;
+                    self.cache_bulb(ep.clone());
+                }
+                target_eps.push(ep);
+            } else if let Some((_, ep)) = hint_ep {
                 self.cache_bulb(ep.clone());
                 target_eps.push(ep);
             } else {
@@ -2802,8 +3229,23 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &payload,
                     );
-                    let _ = send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
                     let ext = format!("light:{}", ep.serial);
+                    if send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT))
+                        .await
+                        .is_err()
+                    {
+                        // Self-heal if bulb changed IP (e.g. after moving to IoT VLAN)
+                        let _ = self
+                            .discover_and_sync(IntegrationInstanceId::new(), config)
+                            .await;
+                        let retry_addr = self
+                            .bulbs
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&ext).map(|e| e.addr))
+                            .unwrap_or(ep.addr);
+                        let _ = send_lifx_udp(retry_addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
+                    }
                     self.record_recent_identity(&ext, Some(name.to_string()), None);
                     if let Ok(mut map) = self.bulbs.lock()
                         && let Some(entry) = map.get_mut(&ext)
@@ -2818,26 +3260,27 @@ impl IntegrationProvider for LifxProvider {
                 });
             }
             "light.set_room" => {
-                let room_name = input
-                    .get("room_name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .ok_or_else(|| IntegrationError::InvalidConfig("missing 'room_name'".into()))?;
                 let clear_room = input
                     .get("clear_room")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let room_name = input
+                    .get("room_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
                 if room_name.is_empty() && !clear_room {
                     return Err(IntegrationError::InvalidConfig(
                         "room_name cannot be empty unless clear_room is true".into(),
                     ));
                 }
-                let group_bytes = if room_name.is_empty() {
+                let effective_room = if clear_room { "" } else { room_name };
+                let group_bytes = if effective_room.is_empty() {
                     [0u8; 16]
                 } else {
-                    room_name_to_group_bytes(room_name)
+                    room_name_to_group_bytes(effective_room)
                 };
-                let label_bytes = encode_cstr32(room_name);
+                let label_bytes = encode_cstr32(effective_room);
                 let updated_at_ns = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_nanos() as u64)
@@ -2859,21 +3302,36 @@ impl IntegrationProvider for LifxProvider {
                         false,
                         &payload,
                     );
-                    let _ = send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
                     let ext = format!("light:{}", ep.serial);
+                    if send_lifx_udp(ep.addr, &pkt, Some(MSG_ACKNOWLEDGEMENT))
+                        .await
+                        .is_err()
+                    {
+                        // Self-heal if bulb changed IP (e.g. after moving to IoT VLAN)
+                        let _ = self
+                            .discover_and_sync(IntegrationInstanceId::new(), config)
+                            .await;
+                        let retry_addr = self
+                            .bulbs
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&ext).map(|e| e.addr))
+                            .unwrap_or(ep.addr);
+                        let _ = send_lifx_udp(retry_addr, &pkt, Some(MSG_ACKNOWLEDGEMENT)).await?;
+                    }
                     self.record_recent_identity(
                         &ext,
                         None,
-                        Some((group_hex.clone(), room_name.to_string())),
+                        Some((group_hex.clone(), effective_room.to_string())),
                     );
                     if let Ok(mut map) = self.bulbs.lock()
                         && let Some(entry) = map.get_mut(&ext)
                     {
                         entry.group_id = group_hex.clone();
-                        entry.group_label = room_name.to_string();
+                        entry.group_label = effective_room.to_string();
                     }
                 }
-                patch.insert("room_name".into(), json!(room_name));
+                patch.insert("room_name".into(), json!(effective_room));
             }
             other => return Err(IntegrationError::UnsupportedCommand(other.to_string())),
         }
@@ -3324,5 +3782,188 @@ mod tests {
             input.get("_sentinel_bulb_hint").and_then(|h| h.get("ip")),
             Some(&json!("192.168.20.77"))
         );
+        assert_eq!(
+            input
+                .get("_sentinel_bulb_hint")
+                .and_then(|h| h.get("live_lan")),
+            Some(&json!(true))
+        );
+    }
+
+    #[test]
+    fn prepare_command_input_prefers_live_lan_ip_over_stale_metadata_after_vlan_move() {
+        let provider = LifxProvider::new();
+        let mut meta = BTreeMap::new();
+        meta.insert("lifx_serial".into(), json!("d073d5bb3344"));
+        meta.insert("lifx_ip".into(), json!("192.168.1.44"));
+        let mut light =
+            make_existing_resource("light:d073d5bb3344", "Gym", ResourceKind::Light, meta);
+        light.state = json!({ "ip": "192.168.1.44" });
+        let lan_clients = vec![NormalizedLanClient {
+            mac: "d0:73:d5:bb:33:44".into(),
+            ip: Some("192.168.20.88".into()),
+            hostname: Some("Gym".into()),
+            vendor: Some("LIFX".into()),
+            ssid: Some("IoT-WiFi".into()),
+            vlan_id: Some(20),
+            vlan_name: Some("IoT".into()),
+            rssi_dbm: Some(-56),
+            wired: false,
+            ap_or_switch_id: None,
+            last_seen: chrono::Utc::now(),
+            source_provider: "unifi_network".into(),
+        }];
+        let mut input = json!({ "room_name": "Gym" });
+        provider.prepare_command_input(&light, &[], &lan_clients, "light.set_room", &mut input);
+        assert_eq!(
+            input.get("_sentinel_bulb_hint").and_then(|h| h.get("ip")),
+            Some(&json!("192.168.20.88"))
+        );
+        assert_eq!(
+            input
+                .get("_sentinel_bulb_hint")
+                .and_then(|h| h.get("live_lan")),
+            Some(&json!(true))
+        );
+    }
+
+    #[test]
+    fn reconcile_discovery_honors_sentinel_room_name_over_conflicting_matter_group() {
+        let provider = LifxProvider::new();
+        let mut prev_meta = BTreeMap::new();
+        prev_meta.insert("sentinel_room_name".into(), json!("Gym"));
+        prev_meta.insert("room_name".into(), json!("Gym"));
+        prev_meta.insert("lifx_room".into(), json!("Gym"));
+        let existing_bulb =
+            make_existing_resource("light:d073d5aa9988", "Gym", ResourceKind::Light, prev_meta);
+
+        let mut old_group_meta = BTreeMap::new();
+        old_group_meta.insert("lifx_group_id".into(), json!("oldgroup1111"));
+        old_group_meta.insert(
+            "member_light_external_ids".into(),
+            json!(["light:d073d5aa9988"]),
+        );
+        let existing_old_group = make_existing_resource(
+            "group:oldgroup1111",
+            "My Room",
+            ResourceKind::LightGroup,
+            old_group_meta,
+        );
+
+        let mut disc_bulb_meta = BTreeMap::new();
+        disc_bulb_meta.insert("lifx_serial".into(), json!("d073d5aa9988"));
+        disc_bulb_meta.insert("lifx_room".into(), json!("My Room"));
+        disc_bulb_meta.insert("lifx_group_id".into(), json!("oldgroup1111"));
+        disc_bulb_meta.insert("lifx_group_confirmed".into(), json!(true));
+        let disc_bulb = DiscoveredResource {
+            external_id: "light:d073d5aa9988".into(),
+            name: "Gym".into(),
+            kind: ResourceKind::Light,
+            manufacturer: Some("LIFX".into()),
+            model: Some("LIFX Color A19".into()),
+            firmware_version: Some("4.10".into()),
+            health: ResourceHealth::Healthy,
+            default_apple_home_mode: AppleHomeMode::NativeDirect,
+            capabilities: vec![],
+            state: json!({ "on": true, "reachable": true, "room_name": "My Room" }),
+            metadata: disc_bulb_meta,
+        };
+
+        let mut disc_old_group_meta = BTreeMap::new();
+        disc_old_group_meta.insert("lifx_group_id".into(), json!("oldgroup1111"));
+        disc_old_group_meta.insert(
+            "member_light_external_ids".into(),
+            json!(["light:d073d5aa9988"]),
+        );
+        let disc_old_group = DiscoveredResource {
+            external_id: "group:oldgroup1111".into(),
+            name: "My Room".into(),
+            kind: ResourceKind::LightGroup,
+            manufacturer: Some("LIFX".into()),
+            model: Some("LIFX Room".into()),
+            firmware_version: None,
+            health: ResourceHealth::Healthy,
+            default_apple_home_mode: AppleHomeMode::NotApplicable,
+            capabilities: vec![],
+            state: json!({ "on": true }),
+            metadata: disc_old_group_meta,
+        };
+
+        let mut discovered = vec![disc_old_group, disc_bulb];
+        let stale = provider.reconcile_discovery(
+            &[existing_old_group, existing_bulb],
+            &[],
+            &mut discovered,
+        );
+
+        assert_eq!(stale, vec!["group:oldgroup1111".to_string()]);
+        let Some(bulb) = discovered
+            .iter()
+            .find(|r| r.external_id == "light:d073d5aa9988")
+        else {
+            panic!("bulb present");
+        };
+        assert_eq!(bulb.metadata.get("room_name"), Some(&json!("Gym")));
+        assert_eq!(bulb.metadata.get("lifx_room"), Some(&json!("Gym")));
+        assert_eq!(bulb.state.get("room_name"), Some(&json!("Gym")));
+
+        let Some(gym_group) = discovered
+            .iter()
+            .find(|r| r.kind == ResourceKind::LightGroup && r.name == "Gym")
+        else {
+            panic!("synthesized Gym LightGroup");
+        };
+        assert_eq!(
+            gym_group.metadata.get("member_light_external_ids"),
+            Some(&json!(["light:d073d5aa9988"]))
+        );
+        assert!(
+            !discovered
+                .iter()
+                .any(|r| r.external_id == "group:oldgroup1111")
+        );
+    }
+
+    #[test]
+    fn observe_lan_clients_tracks_live_iot_and_lifx_ips() {
+        let provider = LifxProvider::new();
+        let clients = vec![
+            NormalizedLanClient {
+                mac: "d0:73:d5:cc:44:55".into(),
+                ip: Some("192.168.20.41".into()),
+                hostname: Some("Gym-Light".into()),
+                vendor: Some("LIFX".into()),
+                ssid: Some("Home-IoT".into()),
+                vlan_id: Some(20),
+                vlan_name: Some("IoT".into()),
+                rssi_dbm: Some(-52),
+                wired: false,
+                ap_or_switch_id: None,
+                last_seen: chrono::Utc::now(),
+                source_provider: "unifi_network".into(),
+            },
+            NormalizedLanClient {
+                mac: "aa:bb:cc:dd:ee:ff".into(),
+                ip: Some("192.168.1.99".into()),
+                hostname: Some("MacBook".into()),
+                vendor: Some("Apple".into()),
+                ssid: Some("Home".into()),
+                vlan_id: Some(1),
+                vlan_name: Some("Default".into()),
+                rssi_dbm: Some(-45),
+                wired: false,
+                ap_or_switch_id: None,
+                last_seen: chrono::Utc::now(),
+                source_provider: "unifi_network".into(),
+            },
+        ];
+        provider.observe_lan_clients(&clients);
+        assert_eq!(
+            provider.live_ip_for_serial("d073d5cc4455"),
+            Some(Ipv4Addr::new(192, 168, 20, 41))
+        );
+        let extra = provider.live_extra_ips();
+        assert!(extra.contains(&"192.168.20.41".to_string()));
+        assert!(!extra.contains(&"192.168.1.99".to_string()));
     }
 }

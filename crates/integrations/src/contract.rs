@@ -200,6 +200,11 @@ pub trait IntegrationProvider: Send + Sync {
     fn extract_lan_clients(&self, _resources: &[DiscoveredResource]) -> Vec<NormalizedLanClient> {
         Vec::new()
     }
+
+    /// Receives the latest canonical LAN client snapshot from the Main Bus so LAN-polled
+    /// providers (such as cross-VLAN Wi-Fi lights) always have live client IPs without
+    /// stalling on stale DHCP/VLAN addresses.
+    fn observe_lan_clients(&self, _lan_clients: &[NormalizedLanClient]) {}
 }
 
 #[derive(Default, Clone)]
@@ -226,6 +231,13 @@ impl IntegrationRegistry {
     #[must_use]
     pub fn descriptors(&self) -> Vec<IntegrationDescriptor> {
         self.providers.values().map(|p| p.descriptor()).collect()
+    }
+
+    /// Fans out the latest canonical LAN client snapshot to all registered providers.
+    pub fn broadcast_lan_clients(&self, lan_clients: &[NormalizedLanClient]) {
+        for provider in self.providers.values() {
+            provider.observe_lan_clients(lan_clients);
+        }
     }
 
     #[must_use]

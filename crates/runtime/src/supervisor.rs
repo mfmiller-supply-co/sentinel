@@ -805,6 +805,8 @@ async fn supervise_integration(
                 if !lan_clients.is_empty() {
                     app.runtime()
                         .update_lan_clients(instance_id.as_uuid(), lan_clients);
+                    let merged_lan_clients = app.runtime().list_lan_clients();
+                    app.registry().broadcast_lan_clients(&merged_lan_clients);
                 }
             }
             if let Some(ref res) = matched_resource

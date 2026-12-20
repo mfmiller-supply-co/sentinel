@@ -288,16 +288,49 @@ impl AppService {
                     .or_else(|| {
                         res.metadata
                             .get("serial")
+                            .or_else(|| res.metadata.get("lifx_serial"))
                             .and_then(Value::as_str)
                             .map(str::to_string)
                     });
             }
             if resolved_ip.is_none() {
-                resolved_ip = res
-                    .state
-                    .get("ip")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                // Prefer live LAN client IP from gateway (e.g. right after moving to IoT VLAN)
+                let live_lan_ip = resolved_serial.as_deref().and_then(|s| {
+                    let norm_s: String = s
+                        .chars()
+                        .filter(char::is_ascii_hexdigit)
+                        .map(|c| c.to_ascii_lowercase())
+                        .collect();
+                    if norm_s.len() != 12 {
+                        return None;
+                    }
+                    self.runtime.list_lan_clients().into_iter().find_map(|c| {
+                        let norm_mac: String = c
+                            .mac
+                            .chars()
+                            .filter(char::is_ascii_hexdigit)
+                            .map(|ch| ch.to_ascii_lowercase())
+                            .collect();
+                        if norm_mac == norm_s {
+                            c.ip.as_deref()
+                                .map(str::trim)
+                                .filter(|ip| !ip.is_empty())
+                                .map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                });
+                resolved_ip = live_lan_ip.or_else(|| {
+                    res.state
+                        .get("ip")
+                        .and_then(Value::as_str)
+                        .or_else(|| res.metadata.get("ip").and_then(Value::as_str))
+                        .or_else(|| res.metadata.get("lifx_ip").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
             }
         }
 
@@ -458,6 +491,10 @@ impl AppService {
                     Some(json!(true)),
                 )
                 .await;
+            let _ = self
+                .store
+                .set_resource_metadata_key(target_rid, "sentinel_room_name".into(), None)
+                .await;
             wrote_bulb_nvram = true;
         } else if let Some(ref next_room) = clean_room {
             self.execute_command(
@@ -476,6 +513,14 @@ impl AppService {
             let _ = self
                 .store
                 .set_resource_metadata_key(target_rid, "sentinel_room_cleared".into(), None)
+                .await;
+            let _ = self
+                .store
+                .set_resource_metadata_key(
+                    target_rid,
+                    "sentinel_room_name".into(),
+                    Some(json!(next_room)),
+                )
                 .await;
             wrote_bulb_nvram = true;
         }
@@ -865,12 +910,15 @@ impl AppService {
                 .state
                 .get("ip")
                 .and_then(Value::as_str)
+                .or_else(|| res.metadata.get("ip").and_then(Value::as_str))
+                .or_else(|| res.metadata.get("lifx_ip").and_then(Value::as_str))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             if resolved_mac.is_none() {
                 resolved_mac = res
                     .metadata
                     .get("serial")
+                    .or_else(|| res.metadata.get("lifx_serial"))
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| res.external_id.strip_prefix("light:").map(str::to_string));
@@ -1008,11 +1056,60 @@ impl AppService {
         target_light_ext: String,
         previous_ip: Option<String>,
     ) {
+        let target_serial_hex: String = target_light_ext
+            .strip_prefix("light:")
+            .unwrap_or(&target_light_ext)
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         let mut discovered_ip: Option<String> = None;
         let wait_schedule_ms = [3000u64, 3000, 4000, 4000, 5000, 5000, 5000, 5000];
         for wait_ms in wait_schedule_ms {
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
             let _ = self.sync_integration_instance(unifi_instance_id).await;
+
+            // Check live gateway LAN client table first: UDP broadcast doesn't cross VLANs,
+            // so the moment UniFi reports the bulb's new IoT IP we immediately inject it into
+            // `lifx.target_ips` BEFORE syncing LIFX so unicast probing finds the bulb right away!
+            if target_serial_hex.len() == 12
+                && let Some(lan_ip) = self.runtime.list_lan_clients().into_iter().find_map(|c| {
+                    let norm_mac: String = c
+                        .mac
+                        .chars()
+                        .filter(char::is_ascii_hexdigit)
+                        .map(|ch| ch.to_ascii_lowercase())
+                        .collect();
+                    if norm_mac == target_serial_hex {
+                        c.ip.as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+                && previous_ip.as_deref() != Some(lan_ip.as_str())
+            {
+                discovered_ip = Some(lan_ip.clone());
+                if let Some(lifx_id) = lifx_instance_id
+                    && let Ok((_, cur_cfg)) =
+                        self.store.get_integration_decrypted_config(lifx_id).await
+                {
+                    let mut lifx_cfg: sentinel_integrations::providers::lifx::LifxConfig =
+                        serde_json::from_value(cur_cfg).unwrap_or_default();
+                    if let Some(ref old_ip) = previous_ip {
+                        lifx_cfg.target_ips.retain(|x| x != old_ip);
+                    }
+                    if !lifx_cfg.target_ips.iter().any(|x| x == &lan_ip) {
+                        lifx_cfg.target_ips.push(lan_ip);
+                    }
+                    if let Ok(cfg_val) = serde_json::to_value(&lifx_cfg) {
+                        let _ = self.store.update_integration_config(lifx_id, cfg_val).await;
+                    }
+                }
+            }
+
             if let Some(lifx_id) = lifx_instance_id
                 && let Ok(synced) = self.sync_integration_instance(lifx_id).await
                 && let Some(found) = synced.iter().find(|r| r.external_id == target_light_ext)
@@ -1024,11 +1121,11 @@ impl AppService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                if let Some(ref ip) = cur_ip {
+                if let Some(ref ip) = cur_ip
+                    && previous_ip.as_deref() != Some(ip.as_str())
+                {
                     discovered_ip = Some(ip.clone());
-                    if previous_ip.as_deref() != Some(ip.as_str()) {
-                        break;
-                    }
+                    break;
                 }
             }
         }

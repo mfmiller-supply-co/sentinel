@@ -179,12 +179,14 @@ export function resolveBulbWifiInfo(
         (typeof meta.mac === "string" ? meta.mac : undefined) ??
         (typeof st.mac === "string" ? st.mac : undefined) ??
         (typeof meta.serial === "string" ? meta.serial : undefined) ??
+        (typeof meta.lifx_serial === "string" ? meta.lifx_serial : undefined) ??
         (typeof st.serial === "string" ? st.serial : "");
     const macHex = normalizeMacHex(rawMacOrSerial);
     const ip =
         (target.ip && target.ip.trim()) ||
         (typeof st.ip === "string" ? st.ip.trim() : "") ||
-        (typeof meta.ip === "string" ? meta.ip.trim() : "");
+        (typeof meta.ip === "string" ? meta.ip.trim() : "") ||
+        (typeof meta.lifx_ip === "string" ? meta.lifx_ip.trim() : "");
 
     if (macHex.length === 12) {
         const hit = wifiMap.byMac.get(macHex);

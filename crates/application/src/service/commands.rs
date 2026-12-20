@@ -631,15 +631,96 @@ impl AppService {
                     .await
                     .map_err(|e| DomainError::IntegrationUnavailable(e.to_string()))?;
 
+                // Keep room assignment metadata coherent even when `light.set_room` is invoked
+                // directly via the Command Bus (UI, CLI, MCP, or AI) instead of `configure_lifx_bulb`.
+                if request.command_name == "light.set_room" {
+                    let cleared = request
+                        .input
+                        .get("clear_room")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let next_room = if cleared {
+                        ""
+                    } else {
+                        request
+                            .input
+                            .get("room_name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("")
+                    };
+                    let _ = self
+                        .store
+                        .set_resource_metadata_key(
+                            res.id,
+                            "sentinel_room_cleared".into(),
+                            if cleared { Some(json!(true)) } else { None },
+                        )
+                        .await;
+                    let _ = self
+                        .store
+                        .set_resource_metadata_key(
+                            res.id,
+                            "sentinel_room_name".into(),
+                            if cleared || next_room.is_empty() {
+                                None
+                            } else {
+                                Some(json!(next_room))
+                            },
+                        )
+                        .await;
+                    let _ = self
+                        .store
+                        .set_resource_metadata_key(
+                            res.id,
+                            "room_name".into(),
+                            Some(json!(next_room)),
+                        )
+                        .await;
+                    if provider_key == "lifx" {
+                        let next_gid =
+                            sentinel_integrations::providers::lifx::lifx_room_group_id_hex(
+                                next_room,
+                            );
+                        let _ = self
+                            .store
+                            .set_resource_metadata_key(
+                                res.id,
+                                "lifx_room".into(),
+                                Some(json!(next_room)),
+                            )
+                            .await;
+                        let _ = self
+                            .store
+                            .set_resource_metadata_key(
+                                res.id,
+                                "lifx_group_id".into(),
+                                Some(json!(next_gid)),
+                            )
+                            .await;
+                    }
+                }
+
                 let mut merged_state = None;
                 if let Some(patch) = result.state_patch {
                     let prev_state = res.state.clone();
+                    let next_health = if patch.get("reachable").and_then(Value::as_bool)
+                        == Some(true)
+                        || res.health == ResourceHealth::Unreachable
+                    {
+                        Some(ResourceHealth::Healthy)
+                    } else {
+                        None
+                    };
                     if let Ok(updated) = self
                         .store
-                        .update_resource_state(res.id, patch.clone(), None)
+                        .update_resource_state(res.id, patch.clone(), next_health)
                         .await
                     {
                         merged_state = Some(updated.state.clone());
+                        self.runtime
+                            .record_observed_resource(&updated, Some(request.correlation_id), true)
+                            .await;
                         self.sync_light_group_coherence(
                             &updated,
                             &patch,

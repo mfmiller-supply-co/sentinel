@@ -145,14 +145,12 @@ function HomeLightTile({
             {/* Left Orb Button: quick press toggles ON/OFF, long press opens adjustment drawer */}
             <button
                 type="button"
-                disabled={!reachable}
                 aria-pressed={isOn}
                 aria-label={`${isOn ? "Turn off" : "Turn on"} ${tile.name}`}
                 style={{ WebkitTouchCallout: "none" }}
                 onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
                     recordTouchTapStart(e);
-                    if (!reachable) return;
                     suppressNextClickRef.current = false;
                     pressOriginRef.current = { x: e.clientX, y: e.clientY };
                     clearLongPress();
@@ -179,7 +177,7 @@ function HomeLightTile({
                         suppressNextClickRef.current = false;
                         return;
                     }
-                    if (shouldSuppressTouchClick(e) || !reachable) return;
+                    if (shouldSuppressTouchClick(e)) return;
                     hapticTap("light");
                     onToggle(tile.id, !isOn);
                 }}

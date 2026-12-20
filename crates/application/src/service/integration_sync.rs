@@ -324,12 +324,21 @@ impl AppService {
             DomainError::IntegrationUnavailable(format!("provider '{}' missing", inst.provider_key))
         })?;
 
+        // Give the provider the latest Main Bus LAN client snapshot before discovery
+        // so cross-VLAN Wi-Fi devices (e.g. IoT bulbs) are probed at their live IPs.
+        let current_lan_clients = self.runtime.list_lan_clients();
+        if !current_lan_clients.is_empty() {
+            provider.observe_lan_clients(&current_lan_clients);
+        }
+
         match provider.discover_and_sync(instance_id, &config).await {
             Ok(mut discovered) => {
                 let extracted_clients = provider.extract_lan_clients(&discovered);
                 if !extracted_clients.is_empty() {
                     self.runtime
                         .update_lan_clients(instance_id.as_uuid(), extracted_clients);
+                    let merged_lan_clients = self.runtime.list_lan_clients();
+                    self.registry.broadcast_lan_clients(&merged_lan_clients);
                 }
 
                 let existing_for_inst_vec = self

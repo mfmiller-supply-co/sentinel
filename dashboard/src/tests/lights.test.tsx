@@ -9,11 +9,12 @@ import {
     getLightBadgeContrastInk,
     hsvToRgb,
     resolveLightRgb,
+    resolveLightRoomName,
     rgbToHsv,
 } from "../components/LightControls";
 import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
 import { pickPrimaryThermostat, updateMobilePrefs } from "../pwa/mobilePreferences";
-import { buildLanClientWifiMap } from "../lib/lightNetwork";
+import { buildLanClientWifiMap, resolveBulbWifiInfo } from "../lib/lightNetwork";
 import { IosSwitch } from "../components/ui";
 import { extractSmartLightState } from "../components/house/twinDevices";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
@@ -232,6 +233,15 @@ describe("LightControls color & optimistic state robustness", () => {
         ]);
         expect(wifiMap.byMac.get("d073d58b1dbc")?.ip).toBe("192.168.20.227");
         expect(wifiMap.byIp.get("192.168.20.227")?.ssid).toBe("IoT-VLAN");
+
+        // Legacy/pre-migration bulbs with `lifx_serial` / `lifx_ip` still resolve live IoT info
+        const legacyResolved = resolveBulbWifiInfo(
+            { metadata: { lifx_serial: "d073d58b1dbc", lifx_ip: "192.168.1.99" }, state: {} },
+            wifiMap,
+        );
+        expect(legacyResolved?.isIot).toBe(true);
+        expect(legacyResolved?.ip).toBe("192.168.20.227");
+        expect(legacyResolved?.vlan).toBe(20);
     });
 
     it("immediately resets LuminousBrightnessBar to 0% when toggled off and ignores vertical mobile scrolls", () => {
@@ -636,5 +646,33 @@ describe("LightControls color & optimistic state robustness", () => {
         } finally {
             scenesSpy.mockRestore();
         }
+    });
+
+    it("prefers sentinel_room_name over stale firmware room labels and respects sentinel_room_cleared", () => {
+        const gymBulb = makeResource({
+            id: "light-gym",
+            external_id: "light:d073d5112233",
+            name: "Gym",
+            state: { on: true, reachable: true, room_name: "My Room" },
+            metadata: {
+                sentinel_room_name: "Gym",
+                room_name: "My Room",
+                lifx_room: "My Room",
+            },
+        });
+        expect(resolveLightRoomName(gymBulb)).toBe("Gym");
+
+        const clearedBulb = makeResource({
+            id: "light-cleared",
+            external_id: "light:d073d5445566",
+            name: "Hallway",
+            state: { on: true, reachable: true, room_name: "My Room" },
+            metadata: {
+                sentinel_room_cleared: true,
+                sentinel_room_name: "Gym",
+                room_name: "My Room",
+            },
+        });
+        expect(resolveLightRoomName(clearedBulb)).toBe("");
     });
 });
