@@ -788,3 +788,23 @@ export interface WeatherForecastResponse {
     local_station?: LocalWeatherStationReading | null;
     outdoor_sensor_count: number;
 }
+
+export interface DiscoveredGoveeLight {
+    device_id: string;
+    sku: string;
+    name: string;
+    ip?: string | null;
+    mac?: string | null;
+    lan_control: boolean;
+    cloud_connected: boolean;
+    on: boolean;
+    brightness?: number | null;
+    color_temp_k?: number | null;
+    hue?: number | null;
+    saturation?: number | null;
+    r?: number | null;
+    g?: number | null;
+    b?: number | null;
+    wifi_version?: string | null;
+    ble_version?: string | null;
+}

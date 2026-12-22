@@ -17,6 +17,7 @@ import {
     MoonStar,
     Palette,
     Pencil,
+    Plus,
     QrCode,
     Sparkles,
     Sun,
@@ -56,9 +57,11 @@ import {
     supportsCommand,
     type HueScene,
 } from "../components/LightControls";
+import { GoveeSetupModal } from "../components/GoveeSetupModal";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
 import { MatterCommissionModal } from "../components/MatterCommissionModal";
+import { RoomPresetModal } from "../components/RoomPresetModal";
 import { Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import {
     buildLanClientWifiMap,
@@ -66,6 +69,12 @@ import {
     type BulbWifiInfo,
     type UniFiClientWifiMap,
 } from "../lib/lightNetwork";
+import {
+    buildRoomPresetCommands,
+    presetOrbBackground,
+    useCustomLightPresets,
+    type CustomLightPreset,
+} from "../lib/lightPresets";
 
 function hasWifiCapableLight(light: Resource, descriptor?: IntegrationDescriptor | null): boolean {
     if (descriptor?.setup_flows?.some((fl) => fl.flow_type === "wifi_migrate")) {
@@ -444,7 +453,10 @@ const RoomContainerCard = memo(function RoomContainerCard({
     householdMembers,
     wifiMap,
     descriptorByInstance,
+    customPresets,
     onCommand,
+    onApplyCustomPreset,
+    onSavePresetFromRoom,
     onConfigureLight,
     onAssignLight,
 }: {
@@ -455,7 +467,10 @@ const RoomContainerCard = memo(function RoomContainerCard({
     householdMembers: HouseholdMemberSummary[];
     wifiMap: UniFiClientWifiMap;
     descriptorByInstance: Map<string, IntegrationDescriptor>;
+    customPresets: CustomLightPreset[];
     onCommand: (resourceId: string, cmd: string, input: Record<string, unknown>) => void;
+    onApplyCustomPreset: (preset: CustomLightPreset, unified: UnifiedLightRoom) => void;
+    onSavePresetFromRoom: (unified: UnifiedLightRoom) => void;
     onConfigureLight: (light: Resource) => void;
     onAssignLight: (light: Resource) => void;
 }) {
@@ -728,50 +743,91 @@ const RoomContainerCard = memo(function RoomContainerCard({
                         />
                     )}
 
-                    {/* Single-Row Horizontal Scene Strip (zero vertical wrap bloat) */}
-                    {!allMembersOffline && scenes.length > 0 && (
-                        <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
-                            {scenes.map((sc) => {
-                                const active = selectedSceneKey === sc.key;
-                                const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
-                                const orbBg =
-                                    palette.length >= 2
-                                        ? `linear-gradient(135deg, ${palette[0]} 0%, ${palette[1]} 100%)`
-                                        : palette[0];
-                                return (
-                                    <button
-                                        key={sc.key}
-                                        type="button"
-                                        onClick={() => {
-                                            hapticTap("light");
-                                            setOptOn(true);
-                                            setOptSceneKey(sc.key);
-                                            for (const t of sc.targets) {
-                                                onCommand(t.roomId, "scene.activate", {
-                                                    scene_id: t.sceneId,
-                                                });
-                                            }
-                                        }}
-                                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap transition active:scale-95 ${
-                                            active
-                                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                                : "border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {orbBg ? (
+                    {/* Single-Row Horizontal Presets & Scene Strip (Custom Room Presets + Native Scenes) */}
+                    {!allMembersOffline &&
+                        (customPresets.length > 0 || scenes.length > 0 || memberLights.length > 0) && (
+                            <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+                                {customPresets.map((preset) => {
+                                    const presetKey = `custom:${preset.id}`;
+                                    const active = selectedSceneKey === presetKey;
+                                    return (
+                                        <button
+                                            key={presetKey}
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setOptOn(true);
+                                                setOptBri(preset.brightness);
+                                                setOptSceneKey(presetKey);
+                                                onApplyCustomPreset(preset, unified);
+                                            }}
+                                            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap transition active:scale-95 ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                    : "border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
                                             <span
                                                 className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/25 shadow-xs"
-                                                style={{ background: orbBg }}
+                                                style={{ background: presetOrbBackground(preset.stops) }}
                                             />
-                                        ) : (
-                                            <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                        )}
-                                        <span>{sc.name}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
+                                            <span>{preset.name}</span>
+                                        </button>
+                                    );
+                                })}
+                                {scenes.map((sc) => {
+                                    const active = selectedSceneKey === sc.key;
+                                    const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
+                                    const orbBg =
+                                        palette.length >= 2
+                                            ? `linear-gradient(135deg, ${palette[0]} 0%, ${palette[1]} 100%)`
+                                            : palette[0];
+                                    return (
+                                        <button
+                                            key={sc.key}
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setOptOn(true);
+                                                setOptSceneKey(sc.key);
+                                                for (const t of sc.targets) {
+                                                    onCommand(t.roomId, "scene.activate", {
+                                                        scene_id: t.sceneId,
+                                                    });
+                                                }
+                                            }}
+                                            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap transition active:scale-95 ${
+                                                active
+                                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                                                    : "border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            {orbBg ? (
+                                                <span
+                                                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/25 shadow-xs"
+                                                    style={{ background: orbBg }}
+                                                />
+                                            ) : (
+                                                <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                            )}
+                                            <span>{sc.name}</span>
+                                        </button>
+                                    );
+                                })}
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        onSavePresetFromRoom(unified);
+                                    }}
+                                    title={`Save ${unified.name}'s current lights as a reusable preset`}
+                                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/45 px-2.5 text-[11px] font-semibold whitespace-nowrap text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95"
+                                >
+                                    <Plus className="h-3 w-3" />
+                                    <span>Save Preset</span>
+                                </button>
+                            </div>
+                        )}
 
                     {/* Compact Pill Toolbar: Lights Drawer · Tone & Color · Assign */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-2.5">
@@ -1010,7 +1066,9 @@ export function LightsPage() {
     }, [descriptors, integrations]);
     const [assigningLight, setAssigningLight] = useState<Resource | null>(null);
     const [viewMode, setViewMode] = useState<"rooms" | "grid" | "on" | "adaptive" | "schedules">("rooms");
-    const [selectedRoomKey, setSelectedRoomKey] = useState<string>("__all__");
+    const [selectedRoomKey, setSelectedRoomKey] = useState<string>(
+        () => new URLSearchParams(window.location.search).get("room")?.trim().toLowerCase() || "__all__",
+    );
     const [expandAllRooms, setExpandAllRooms] = useState(false);
     const [expandEpoch, setExpandEpoch] = useState(0);
     const [reorderMode, setReorderMode] = useState(false);
@@ -1018,12 +1076,21 @@ export function LightsPage() {
     const [matterModalOpen, setMatterModalOpen] = useState(
         () => new URLSearchParams(window.location.search).get("setup") === "matter",
     );
+    const [goveeModalOpen, setGoveeModalOpen] = useState(
+        () => new URLSearchParams(window.location.search).get("setup") === "govee",
+    );
     const [setupModalOpen, setSetupModalOpen] = useState(
         () => new URLSearchParams(window.location.search).get("setup") === "lifx",
     );
     const [setupModalTab, setSetupModalTab] = useState<"qr" | "discover" | "wifi">("discover");
     const [editingWifiBulb, setEditingWifiBulb] = useState<Resource | null>(null);
     const [editingGenericBulb, setEditingGenericBulb] = useState<Resource | null>(null);
+    const [presetModalRoom, setPresetModalRoom] = useState<UnifiedLightRoom | null>(null);
+    const {
+        presets: customPresets,
+        savePreset: saveCustomPreset,
+        deletePreset: deleteCustomPreset,
+    } = useCustomLightPresets();
 
     const openAddWifiBulb = (tab: "qr" | "discover" | "wifi" = "qr") => {
         if (tab === "qr") {
@@ -1540,6 +1607,16 @@ export function LightsPage() {
                         >
                             <QrCode className="h-3.5 w-3.5" /> Scan Matter QR
                         </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                hapticTap("light");
+                                setGoveeModalOpen(true);
+                            }}
+                            className="sentinel-btn inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                        >
+                            <Plus className="h-3.5 w-3.5 text-[var(--accent)]" /> Add Govee
+                        </button>
                     </div>
                 </div>
             </section>
@@ -1715,6 +1792,9 @@ export function LightsPage() {
                             <Button variant="primary" onClick={() => openAddWifiBulb("qr")}>
                                 <QrCode className="h-4 w-4" /> Scan Matter QR
                             </Button>
+                            <Button variant="secondary" onClick={() => setGoveeModalOpen(true)}>
+                                <Plus className="h-4 w-4" /> Add Govee
+                            </Button>
                             <Link to="/integrations">
                                 <Button variant="secondary">Open Integrations →</Button>
                             </Link>
@@ -1759,7 +1839,20 @@ export function LightsPage() {
                                     householdMembers={householdMembers}
                                     wifiMap={wifiMap}
                                     descriptorByInstance={descriptorByInstance}
+                                    customPresets={customPresets}
                                     onCommand={dispatch}
+                                    onApplyCustomPreset={(preset, targetRoom) => {
+                                        const plans = buildRoomPresetCommands(
+                                            preset,
+                                            targetRoom.memberLights,
+                                            targetRoom.rooms.map((r) => r.id),
+                                        );
+                                        for (const plan of plans) {
+                                            dispatch(plan.resource_id, plan.command_name, plan.input);
+                                        }
+                                        toast.ok(`Applied "${preset.name}" to ${targetRoom.name}`);
+                                    }}
+                                    onSavePresetFromRoom={(targetRoom) => setPresetModalRoom(targetRoom)}
                                     onConfigureLight={openEditLight}
                                     onAssignLight={setAssigningLight}
                                 />
@@ -1943,6 +2036,31 @@ export function LightsPage() {
                     }
                     existingRooms={unifiedRooms.map((r) => r.name)}
                     onClose={() => setEditingGenericBulb(null)}
+                />
+            )}
+
+            {goveeModalOpen && <GoveeSetupModal open={goveeModalOpen} onOpenChange={setGoveeModalOpen} />}
+
+            {presetModalRoom && (
+                <RoomPresetModal
+                    key={presetModalRoom.id}
+                    open={Boolean(presetModalRoom)}
+                    roomName={presetModalRoom.name}
+                    roomLights={presetModalRoom.memberLights}
+                    existingPresets={customPresets}
+                    onSave={saveCustomPreset}
+                    onDelete={deleteCustomPreset}
+                    onApplyAfterSave={(saved) => {
+                        const plans = buildRoomPresetCommands(
+                            saved,
+                            presetModalRoom.memberLights,
+                            presetModalRoom.rooms.map((r) => r.id),
+                        );
+                        for (const plan of plans) {
+                            dispatch(plan.resource_id, plan.command_name, plan.input);
+                        }
+                    }}
+                    onClose={() => setPresetModalRoom(null)}
                 />
             )}
 

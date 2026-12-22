@@ -14,18 +14,19 @@ pub use contract::{
 pub use demo::AlderRidgeDemoProvider;
 pub use mock::MockHouseholdProvider;
 pub use providers::{
-    BlueairProvider, BoschHomeConnectProvider, DiscoveredLifxBulb, EcobeeProvider,
-    EvVehicleProvider, FrigidaireProvider, HatchRestProvider, HomeAssistantProvider,
-    HuePairingResult, LOCAL_STATION_PREF_KEY, LgThinQProvider, LifxConfig, LifxProvider,
-    LocalWeatherStationReading, LocksGarageProvider, MatterBleBridgeInfo, MatterConfig,
-    MatterNodeSummary, MatterProvider, MatterSidecarHealth, MediaHubProvider, MqttBridgeProvider,
-    ParsedMatterQr, PersistedLocalStation, PhilipsHueProvider, RadarFieldPoint, RadarFieldResponse,
-    RadarFrame, RtspCamerasProvider, SmartOutletsProvider, TuyaSmartLifeProvider,
-    UniFiNetworkProvider, WeatherAirQuality, WeatherAlertItem, WeatherCurrentConditions,
-    WeatherDailyPoint, WeatherForecastResponse, WeatherHourlyPoint, WeatherMinutelyPoint,
-    WeatherProvider, WeatherRadarMetaResponse, build_set_access_point_packet, discover_lifx_bulbs,
-    is_safe_rv_path, migrate_lifx_bulb_wifi, pair_hue_bridge, parse_matter_qr_payload,
-    parse_mqtt_payload_to_state_patch, provision_lifx_softap_wifi,
+    BlueairProvider, BoschHomeConnectProvider, DiscoveredGoveeLight, DiscoveredLifxBulb,
+    EcobeeProvider, EvVehicleProvider, FrigidaireProvider, GoveeConfig, GoveeProvider,
+    HatchRestProvider, HomeAssistantProvider, HuePairingResult, LOCAL_STATION_PREF_KEY,
+    LgThinQProvider, LifxConfig, LifxProvider, LocalWeatherStationReading, LocksGarageProvider,
+    MatterBleBridgeInfo, MatterConfig, MatterNodeSummary, MatterProvider, MatterSidecarHealth,
+    MediaHubProvider, MqttBridgeProvider, ParsedMatterQr, PersistedLocalStation,
+    PhilipsHueProvider, RadarFieldPoint, RadarFieldResponse, RadarFrame, RtspCamerasProvider,
+    SmartOutletsProvider, TuyaSmartLifeProvider, UniFiNetworkProvider, WeatherAirQuality,
+    WeatherAlertItem, WeatherCurrentConditions, WeatherDailyPoint, WeatherForecastResponse,
+    WeatherHourlyPoint, WeatherMinutelyPoint, WeatherProvider, WeatherRadarMetaResponse,
+    build_set_access_point_packet, discover_govee_lights, discover_lifx_bulbs,
+    is_likely_govee_lan_client, is_safe_rv_path, migrate_lifx_bulb_wifi, pair_hue_bridge,
+    parse_matter_qr_payload, parse_mqtt_payload_to_state_patch, provision_lifx_softap_wifi,
 };
 
 /// Register all built-in integration providers into `registry`.
@@ -39,6 +40,7 @@ pub fn register_builtin_providers(registry: &mut IntegrationRegistry, include_de
     registry.register(Arc::new(EcobeeProvider::new()));
     registry.register(Arc::new(PhilipsHueProvider::new()));
     registry.register(Arc::new(LifxProvider::new()));
+    registry.register(Arc::new(GoveeProvider::new()));
     registry.register(Arc::new(MatterProvider::new()));
     registry.register(Arc::new(HatchRestProvider::new()));
     registry.register(Arc::new(RtspCamerasProvider::new()));

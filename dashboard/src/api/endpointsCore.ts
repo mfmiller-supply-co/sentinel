@@ -66,6 +66,7 @@ import type {
     SendDeviceCommandResponse,
 } from "./typesDomain";
 import type {
+    DiscoveredGoveeLight,
     DiscoveredLifxBulb,
     MatterCommissionJob,
     MatterStatusResponse,
@@ -437,6 +438,36 @@ export const endpointsCore = {
         }),
     getMatterCommissionJob: (jobId: string) =>
         apiFetch<MatterCommissionJob>(`/api/v1/matter/commission/${encodeURIComponent(jobId)}`),
+
+    // ── Govee Local LAN & Open API Setup ─────────────────────────────────────
+    discoverGoveeLights: (body?: {
+        api_key?: string | null;
+        target_ips?: string[];
+        scan_subnets?: string[];
+    }) =>
+        apiFetch<DiscoveredGoveeLight[]>("/api/v1/integrations/govee/discover", {
+            method: "POST",
+            body: JSON.stringify({
+                api_key: body?.api_key ?? null,
+                target_ips: body?.target_ips ?? [],
+                scan_subnets: body?.scan_subnets ?? [],
+            }),
+        }),
+    connectGovee: (body?: {
+        name?: string | null;
+        api_key?: string | null;
+        target_ips?: string[];
+        scan_subnets?: string[];
+    }) =>
+        apiFetch<IntegrationInstance>("/api/v1/integrations/govee/connect", {
+            method: "POST",
+            body: JSON.stringify({
+                name: body?.name ?? null,
+                api_key: body?.api_key ?? null,
+                target_ips: body?.target_ips ?? [],
+                scan_subnets: body?.scan_subnets ?? [],
+            }),
+        }),
 
     // ── LIFX Native Wi-Fi LAN & Matter QR Setup ─────────────────────────────
     parseLifxMatterQr: (raw: string) =>

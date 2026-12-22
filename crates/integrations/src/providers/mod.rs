@@ -3,6 +3,7 @@ pub mod bosch_home_connect;
 pub mod ecobee;
 pub mod ev_vehicle;
 pub mod frigidaire;
+pub mod govee;
 pub mod hatch_rest;
 pub mod home_assistant;
 pub mod lg_thinq;
@@ -24,6 +25,10 @@ pub use bosch_home_connect::BoschHomeConnectProvider;
 pub use ecobee::EcobeeProvider;
 pub use ev_vehicle::EvVehicleProvider;
 pub use frigidaire::FrigidaireProvider;
+pub use govee::{
+    DiscoveredGoveeLight, GoveeConfig, GoveeProvider, discover_govee_lights,
+    is_likely_govee_lan_client,
+};
 pub use hatch_rest::HatchRestProvider;
 pub use home_assistant::HomeAssistantProvider;
 pub use lg_thinq::LgThinQProvider;

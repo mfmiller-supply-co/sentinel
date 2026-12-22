@@ -247,7 +247,7 @@ const KELVIN_STOPS: ReadonlyArray<readonly [number, readonly [number, number, nu
     [6500, [198, 226, 255]],
 ];
 
-function kelvinToRgb(k: number): [number, number, number] {
+export function kelvinToRgb(k: number): [number, number, number] {
     const first = KELVIN_STOPS[0];
     const last = KELVIN_STOPS[KELVIN_STOPS.length - 1];
     if (!first || !last) return [255, 186, 108];

@@ -516,7 +516,17 @@ impl IntegrationProvider for MatterProvider {
                 continue;
             };
             // Preserve Sentinel user-owned room & name assignments across Matter syncs
-            if !prev.name.trim().is_empty() && item.name.starts_with("Matter Light ") {
+            if let Some(custom_name) = prev
+                .metadata
+                .get("sentinel_custom_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                item.name = custom_name.to_string();
+                item.metadata
+                    .insert("sentinel_custom_name".into(), json!(custom_name));
+            } else if !prev.name.trim().is_empty() && item.name.starts_with("Matter Light ") {
                 item.name = prev.name.clone();
             }
             if let Some(code) = prev.metadata.get("matter_setup_code") {

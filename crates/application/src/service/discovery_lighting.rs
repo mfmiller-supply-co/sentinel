@@ -256,6 +256,159 @@ impl AppService {
         Ok(inst)
     }
 
+    async fn collect_unifi_govee_hints(&self) -> (Vec<String>, Vec<String>) {
+        let mut extra_ips: Vec<String> = Vec::new();
+        let mut iot_subnets: Vec<String> = Vec::new();
+        for cl in self.runtime.list_lan_clients() {
+            let ip = cl.ip.as_deref().unwrap_or("").trim();
+            if ip.is_empty() {
+                continue;
+            }
+            if sentinel_integrations::is_likely_govee_lan_client(&cl)
+                && !extra_ips.iter().any(|x| x == ip)
+            {
+                extra_ips.push(ip.to_string());
+            }
+            let ssid = cl.ssid.as_deref().unwrap_or("").to_ascii_lowercase();
+            let vlan_name = cl.vlan_name.as_deref().unwrap_or("").to_ascii_lowercase();
+            if (ssid.contains("iot") || vlan_name.contains("iot"))
+                && let Ok(v4) = ip.parse::<std::net::Ipv4Addr>()
+            {
+                let o = v4.octets();
+                let cidr = format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+                if !iot_subnets.iter().any(|s| s == &cidr) {
+                    iot_subnets.push(cidr);
+                }
+            }
+        }
+        (extra_ips, iot_subnets)
+    }
+
+    pub async fn discover_govee_lights(
+        &self,
+        actor: &ActorContext,
+        api_key: Option<String>,
+        target_ips: Vec<String>,
+        scan_subnets: Vec<String>,
+    ) -> DomainResult<Vec<sentinel_integrations::DiscoveredGoveeLight>> {
+        require_scope(actor, PermissionScope::Observe)?;
+        let (unifi_ips, unifi_iot_subnets) = self.collect_unifi_govee_hints().await;
+        let mut merged_ips = target_ips;
+        for ip in unifi_ips {
+            if !merged_ips.iter().any(|x| x == &ip) {
+                merged_ips.push(ip);
+            }
+        }
+        let mut merged_subnets = scan_subnets;
+        for sub in unifi_iot_subnets {
+            if !merged_subnets.iter().any(|s| s == &sub) {
+                merged_subnets.push(sub);
+            }
+        }
+        let mut resolved_key = api_key.filter(|s| !s.trim().is_empty());
+
+        if let Ok(list) = self.store.list_integrations().await
+            && let Some(existing) = list.into_iter().find(|i| i.provider_key == "govee")
+            && let Ok((_, raw_cfg)) = self
+                .store
+                .get_integration_decrypted_config(existing.id)
+                .await
+            && let Ok(saved) = serde_json::from_value::<sentinel_integrations::GoveeConfig>(raw_cfg)
+        {
+            if resolved_key.is_none() {
+                resolved_key = saved.api_key;
+            }
+            for ip in saved.target_ips {
+                if !merged_ips.iter().any(|x| x == &ip) {
+                    merged_ips.push(ip);
+                }
+            }
+            for sub in saved.scan_subnets {
+                if !merged_subnets.iter().any(|s| s == &sub) {
+                    merged_subnets.push(sub);
+                }
+            }
+        }
+
+        let cfg = sentinel_integrations::GoveeConfig {
+            api_key: resolved_key,
+            target_ips: merged_ips,
+            scan_subnets: merged_subnets,
+            ..Default::default()
+        };
+        let hints = self.runtime.list_lan_clients();
+        Ok(sentinel_integrations::discover_govee_lights(&cfg, &hints).await)
+    }
+
+    pub async fn connect_govee_integration(
+        &self,
+        actor: &ActorContext,
+        name: Option<String>,
+        api_key: Option<String>,
+        target_ips: Vec<String>,
+        scan_subnets: Vec<String>,
+    ) -> DomainResult<IntegrationInstance> {
+        require_scope(actor, PermissionScope::Admin)?;
+        let (unifi_ips, unifi_iot_subnets) = self.collect_unifi_govee_hints().await;
+        let existing = self
+            .store
+            .list_integrations()
+            .await
+            .map_err(map_storage)?
+            .into_iter()
+            .find(|i| i.provider_key == "govee");
+
+        let mut cfg = if let Some(ref ex) = existing
+            && let Ok((_, raw)) = self.store.get_integration_decrypted_config(ex.id).await
+        {
+            serde_json::from_value::<sentinel_integrations::GoveeConfig>(raw).unwrap_or_default()
+        } else {
+            sentinel_integrations::GoveeConfig::default()
+        };
+
+        if let Some(key) = api_key {
+            let trimmed = key.trim().to_string();
+            if !trimmed.is_empty() {
+                cfg.api_key = Some(trimmed);
+            }
+        }
+        for ip in target_ips.into_iter().chain(unifi_ips) {
+            let clean = ip.trim().to_string();
+            if !clean.is_empty() && !cfg.target_ips.iter().any(|x| x == &clean) {
+                cfg.target_ips.push(clean);
+            }
+        }
+        for sub in scan_subnets.into_iter().chain(unifi_iot_subnets) {
+            let clean = sub.trim().to_string();
+            if !clean.is_empty() && !cfg.scan_subnets.iter().any(|s| s == &clean) {
+                cfg.scan_subnets.push(clean);
+            }
+        }
+
+        let cfg_val =
+            serde_json::to_value(&cfg).map_err(|e| DomainError::Internal(e.to_string()))?;
+        let inst = if let Some(ex) = existing {
+            let updated = self
+                .store
+                .update_integration_config(ex.id, cfg_val)
+                .await
+                .map_err(map_storage)?;
+            let _ = self.sync_integration_instance(updated.id).await;
+            self.runtime.request_integration_restart(updated.id);
+            updated
+        } else {
+            let display_name = name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Govee Lights".into());
+            let created = self
+                .create_integration(actor, "govee".into(), display_name, true, cfg_val)
+                .await?;
+            let _ = self.sync_integration_instance(created.id).await;
+            created
+        };
+        Ok(inst)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn configure_lifx_bulb(
         &self,

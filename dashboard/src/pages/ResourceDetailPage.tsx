@@ -61,6 +61,7 @@ import {
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
+import { RoomPresetModal } from "../components/RoomPresetModal";
 import {
     BackLink,
     Badge,
@@ -74,6 +75,12 @@ import {
 } from "../components/ui";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { buildLanClientWifiMap, resolveBulbWifiInfo, type BulbWifiInfo } from "../lib/lightNetwork";
+import {
+    buildRoomPresetCommands,
+    presetOrbBackground,
+    useCustomLightPresets,
+    type CustomLightPreset,
+} from "../lib/lightPresets";
 import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -114,7 +121,82 @@ const TRUST_STATES: TrustState[] = [
     "revoked",
 ];
 
-function backLinkForKind(kind: string): { to: string; label: string } {
+export interface ResolvedBackLink {
+    to: string;
+    params?: Record<string, string>;
+    search?: Record<string, unknown>;
+    label: string;
+}
+
+function isZoneLightGroup(group: Resource): boolean {
+    const meta = (group.metadata ?? {}) as Record<string, unknown>;
+    const st = (typeof group.state === "object" && group.state !== null ? group.state : {}) as Record<
+        string,
+        unknown
+    >;
+    return meta.hue_group_kind === "zone" || st.group_kind === "zone";
+}
+
+export function resolveLightBackLink(resource: Resource, allResources: Resource[]): ResolvedBackLink {
+    const kind = resource.kind as string;
+    if (kind === "light" || kind === "floodlight") {
+        const meta = (resource.metadata ?? {}) as Record<string, unknown>;
+        const roomCleared = meta.sentinel_room_cleared === true;
+        const explicitRoomName = roomCleared ? "" : resolveLightRoomName(resource).trim();
+        const lightGroups = allResources.filter((r) => (r.kind as string) === "light_group");
+
+        // Sort non-zone rooms before zones so real rooms always win over overlapping zones.
+        const orderedGroups = [...lightGroups].sort(
+            (a, b) => Number(isZoneLightGroup(a)) - Number(isZoneLightGroup(b)),
+        );
+
+        // 1. Prefer an explicit room name match (handles cross-provider rooms like LIFX/Matter/Govee in a Hue room)
+        if (explicitRoomName) {
+            const targetKey = explicitRoomName.toLowerCase();
+            const byName = orderedGroups.find((g) => g.name.trim().toLowerCase() === targetKey);
+            if (byName) {
+                return {
+                    to: "/resources/$resourceId",
+                    params: { resourceId: byName.id },
+                    label: byName.name,
+                };
+            }
+        }
+
+        // 2. Fallback to LightGroup membership by member_light_external_ids
+        if (!roomCleared) {
+            const byMember = orderedGroups.find((g) => {
+                if (g.integration_instance_id !== resource.integration_instance_id) return false;
+                const gMeta = (g.metadata ?? {}) as Record<string, unknown>;
+                const extIds = Array.isArray(gMeta.member_light_external_ids)
+                    ? (gMeta.member_light_external_ids as string[])
+                    : [];
+                return extIds.includes(resource.external_id);
+            });
+            if (byMember) {
+                return {
+                    to: "/resources/$resourceId",
+                    params: { resourceId: byMember.id },
+                    label: byMember.name,
+                };
+            }
+        }
+
+        // 3. Virtual room (assigned room name with no provider LightGroup yet) -> filter /lights to that room
+        if (explicitRoomName) {
+            return {
+                to: "/lights",
+                search: { room: explicitRoomName.toLowerCase() },
+                label: explicitRoomName,
+            };
+        }
+
+        return { to: "/lights", label: "Lights" };
+    }
+    return backLinkForKind(kind);
+}
+
+function backLinkForKind(kind: string): ResolvedBackLink {
     if (kind === "light" || kind === "floodlight" || kind === "light_group") {
         return { to: "/lights", label: "Lights" };
     }
@@ -151,6 +233,9 @@ function LightHeroControl({
     onEdit,
     onOpenWifi,
     onBlink,
+    customPresets = [],
+    onApplyCustomPreset,
+    onOpenSavePreset,
     onCommand,
 }: {
     resource: Resource;
@@ -163,6 +248,9 @@ function LightHeroControl({
     onEdit?: () => void;
     onOpenWifi?: () => void;
     onBlink?: () => void;
+    customPresets?: CustomLightPreset[];
+    onApplyCustomPreset?: (preset: CustomLightPreset) => void;
+    onOpenSavePreset?: () => void;
     onCommand: (command_name: string, input: Record<string, unknown>) => void;
 }) {
     const isGroup = (resource.kind as string) === "light_group";
@@ -185,12 +273,18 @@ function LightHeroControl({
         const list: Array<{ value: "color" | "white" | "scenes"; label: string }> = [];
         if (supportsColor) list.push({ value: "color", label: "Color" });
         if (supportsCT) list.push({ value: "white", label: "White" });
-        if (scenes.length > 0) list.push({ value: "scenes", label: `Scenes (${scenes.length})` });
+        const totalPresets = scenes.length + (isGroup ? customPresets.length : 0);
+        if (totalPresets > 0 || (isGroup && onOpenSavePreset)) {
+            list.push({
+                value: "scenes",
+                label: totalPresets > 0 ? `Presets (${totalPresets})` : "Presets",
+            });
+        }
         return list;
-    }, [scenes.length, supportsCT, supportsColor]);
+    }, [customPresets.length, isGroup, onOpenSavePreset, scenes.length, supportsCT, supportsColor]);
 
     const defaultTab: "color" | "white" | "scenes" =
-        scenes.length > 0 && isGroup
+        (scenes.length > 0 || customPresets.length > 0) && isGroup
             ? "scenes"
             : supportsColor && stateObj.color_mode === "hs"
               ? "color"
@@ -453,62 +547,122 @@ function LightHeroControl({
                         </div>
                     )}
 
-                    {activeTab === "scenes" && scenes.length > 0 && (
-                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                            {scenes.map((sc) => {
-                                const active = selectedScene === sc.id;
-                                const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
-                                const grad =
-                                    palette.length >= 2
-                                        ? `linear-gradient(135deg, ${palette[0]}40 0%, ${palette[1]}28 100%)`
-                                        : palette[0]
-                                          ? `radial-gradient(circle at 20% 20%, ${palette[0]}38, transparent 70%)`
-                                          : undefined;
-                                return (
-                                    <button
-                                        key={sc.id}
-                                        type="button"
-                                        onClick={() => {
-                                            hapticTap("light");
-                                            setOptOn(true);
-                                            setOptScene(sc.id);
-                                            onCommand("scene.activate", { scene_id: sc.id });
-                                        }}
-                                        style={{ backgroundImage: grad }}
-                                        className={`flex min-h-[64px] cursor-pointer flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${
-                                            active
-                                                ? "border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/25"
-                                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 hover:border-[var(--border-strong)]"
-                                        }`}
-                                    >
-                                        <div className="flex items-center justify-between gap-2">
-                                            {palette.length > 0 ? (
-                                                <span className="flex -space-x-1">
-                                                    {palette.map((hex, i) => (
-                                                        <span
-                                                            key={`${sc.id}-${i}`}
-                                                            className="h-4 w-4 rounded-full border border-white/25 shadow-xs"
-                                                            style={{ backgroundColor: hex }}
-                                                        />
-                                                    ))}
-                                                </span>
-                                            ) : (
-                                                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                                            )}
-                                            {active && (
-                                                <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[var(--accent-fg)]">
-                                                    Active
-                                                </span>
-                                            )}
-                                        </div>
-                                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                            {sc.name}
+                    {activeTab === "scenes" &&
+                        (scenes.length > 0 ||
+                            (isGroup && (customPresets.length > 0 || onOpenSavePreset))) && (
+                            <div className="space-y-3">
+                                {isGroup && onOpenSavePreset && (
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-[var(--text-muted)]">
+                                            Tap a preset to apply across {resource.name}
                                         </span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                onOpenSavePreset();
+                                            }}
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/30 px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/50 active:scale-95"
+                                        >
+                                            <Plus className="h-3.5 w-3.5" />
+                                            Save Preset
+                                        </button>
+                                    </div>
+                                )}
+                                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                                    {isGroup &&
+                                        customPresets.map((preset) => {
+                                            const presetKey = `custom:${preset.id}`;
+                                            const active = selectedScene === presetKey;
+                                            return (
+                                                <button
+                                                    key={presetKey}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        hapticTap("light");
+                                                        setOptOn(true);
+                                                        setOptBri(preset.brightness);
+                                                        setOptScene(presetKey);
+                                                        onApplyCustomPreset?.(preset);
+                                                    }}
+                                                    className={`flex min-h-[64px] cursor-pointer flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${
+                                                        active
+                                                            ? "border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/25"
+                                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 hover:border-[var(--border-strong)]"
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span
+                                                            className="h-5 w-5 rounded-full border border-white/25 shadow-xs"
+                                                            style={{
+                                                                background: presetOrbBackground(preset.stops),
+                                                            }}
+                                                        />
+                                                        <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--text-muted)]">
+                                                            {preset.brightness}%
+                                                        </span>
+                                                    </div>
+                                                    <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                        {preset.name}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    {scenes.map((sc) => {
+                                        const active = selectedScene === sc.id;
+                                        const palette = Array.isArray(sc.colors) ? sc.colors.slice(0, 3) : [];
+                                        const grad =
+                                            palette.length >= 2
+                                                ? `linear-gradient(135deg, ${palette[0]}40 0%, ${palette[1]}28 100%)`
+                                                : palette[0]
+                                                  ? `radial-gradient(circle at 20% 20%, ${palette[0]}38, transparent 70%)`
+                                                  : undefined;
+                                        return (
+                                            <button
+                                                key={sc.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("light");
+                                                    setOptOn(true);
+                                                    setOptScene(sc.id);
+                                                    onCommand("scene.activate", { scene_id: sc.id });
+                                                }}
+                                                style={{ backgroundImage: grad }}
+                                                className={`flex min-h-[64px] cursor-pointer flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${
+                                                    active
+                                                        ? "border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/25"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 hover:border-[var(--border-strong)]"
+                                                }`}
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    {palette.length > 0 ? (
+                                                        <span className="flex -space-x-1">
+                                                            {palette.map((hex, i) => (
+                                                                <span
+                                                                    key={`${sc.id}-${i}`}
+                                                                    className="h-4 w-4 rounded-full border border-white/25 shadow-xs"
+                                                                    style={{ backgroundColor: hex }}
+                                                                />
+                                                            ))}
+                                                        </span>
+                                                    ) : (
+                                                        <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                                                    )}
+                                                    {active && (
+                                                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[var(--accent-fg)]">
+                                                            Active
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                                    {sc.name}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
                 </div>
             )}
 
@@ -949,6 +1103,12 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
         queryFn: () => api.listEvents({ resource_id: resourceId, limit: 25 }),
     });
     const { data: commands = [] } = useQuery({ queryKey: ["commands"], queryFn: api.listCommands });
+    const [presetModalOpen, setPresetModalOpen] = useState(false);
+    const {
+        presets: customPresets,
+        savePreset: saveCustomPreset,
+        deletePreset: deleteCustomPreset,
+    } = useCustomLightPresets();
 
     useEffect(() => {
         if (resource) {
@@ -1066,9 +1226,66 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     }
 
     const kind = resource.kind as string;
-    const back = backLinkForKind(kind);
+    const back = resolveLightBackLink(resource, allResources);
     const scheduleDomain = scheduleDomainForKind(resource);
     const isLightKind = kind === "light" || kind === "floodlight" || kind === "light_group";
+    const roomMemberLights: Resource[] =
+        kind === "light_group"
+            ? (() => {
+                  const nameKey = resource.name.trim().toLowerCase();
+                  const siblingGroups = allResources.filter(
+                      (r) => (r.kind as string) === "light_group" && r.name.trim().toLowerCase() === nameKey,
+                  );
+                  const groupsToCheck = siblingGroups.length > 0 ? siblingGroups : [resource];
+                  const seenMemberIds = new Set<string>();
+                  const members: Resource[] = [];
+                  for (const grp of groupsToCheck) {
+                      const meta = (grp.metadata ?? {}) as Record<string, unknown>;
+                      const extIds = Array.isArray(meta.member_light_external_ids)
+                          ? (meta.member_light_external_ids as string[])
+                          : [];
+                      for (const r of allResources) {
+                          if (seenMemberIds.has(r.id)) continue;
+                          if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") continue;
+                          if (r.integration_instance_id !== grp.integration_instance_id) continue;
+                          if (!extIds.includes(r.external_id)) continue;
+                          seenMemberIds.add(r.id);
+                          members.push(r);
+                      }
+                  }
+                  // Include cross-provider lights (LIFX, Matter, Govee) whose room label matches this room
+                  for (const r of allResources) {
+                      if (seenMemberIds.has(r.id)) continue;
+                      if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight") continue;
+                      const rMeta = (r.metadata ?? {}) as Record<string, unknown>;
+                      if (rMeta.sentinel_room_cleared === true) continue;
+                      if (resolveLightRoomName(r).trim().toLowerCase() === nameKey) {
+                          seenMemberIds.add(r.id);
+                          members.push(r);
+                      }
+                  }
+                  return members;
+              })()
+            : [];
+    const applyCustomPresetToRoom = (preset: CustomLightPreset) => {
+        const nameKey = resource.name.trim().toLowerCase();
+        const siblingGroupIds = allResources
+            .filter((r) => (r.kind as string) === "light_group" && r.name.trim().toLowerCase() === nameKey)
+            .map((r) => r.id);
+        const plans = buildRoomPresetCommands(
+            preset,
+            roomMemberLights,
+            siblingGroupIds.length > 0 ? siblingGroupIds : [resource.id],
+        );
+        for (const plan of plans) {
+            execMutation.mutate({
+                resource_id: plan.resource_id,
+                command_name: plan.command_name,
+                input: plan.input,
+            });
+        }
+        toast.ok(`Applied "${preset.name}" to ${resource.name}`);
+    };
     const isPlugKind = kind === "outlet" || kind === "switch";
     const isThermostatKind = kind === "thermostat";
     const isApplianceKind = kind === "appliance";
@@ -1142,7 +1359,7 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
             {/* Clean Back Navigation & Header */}
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-2">
-                    <BackLink to={back.to} label={back.label} />
+                    <BackLink to={back.to} params={back.params} search={back.search} label={back.label} />
                     <h1 className="hidden truncate text-[24px] font-bold tracking-tight text-[var(--text-primary)] md:block">
                         {resource.name}
                     </h1>
@@ -1198,6 +1415,9 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     onEdit={() => openBulbEditor(resource, false)}
                     onOpenWifi={() => openBulbEditor(resource, true)}
                     onBlink={() => void handleBlinkCurrentBulb()}
+                    customPresets={kind === "light_group" ? customPresets : []}
+                    onApplyCustomPreset={kind === "light_group" ? applyCustomPresetToRoom : undefined}
+                    onOpenSavePreset={kind === "light_group" ? () => setPresetModalOpen(true) : undefined}
                     onCommand={(cmd, input) => {
                         if (kind === "light_group") {
                             const nameKey = resource.name.trim().toLowerCase();
@@ -1221,31 +1441,9 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                 />
             )}
             {kind === "light_group" &&
+                roomMemberLights.length > 0 &&
                 (() => {
-                    const nameKey = resource.name.trim().toLowerCase();
-                    const siblingGroups = allResources.filter(
-                        (r) =>
-                            (r.kind as string) === "light_group" && r.name.trim().toLowerCase() === nameKey,
-                    );
-                    const groupsToCheck = siblingGroups.length > 0 ? siblingGroups : [resource];
-                    const seenMemberIds = new Set<string>();
-                    const members: Resource[] = [];
-                    for (const grp of groupsToCheck) {
-                        const meta = (grp.metadata ?? {}) as Record<string, unknown>;
-                        const extIds = Array.isArray(meta.member_light_external_ids)
-                            ? (meta.member_light_external_ids as string[])
-                            : [];
-                        for (const r of allResources) {
-                            if (seenMemberIds.has(r.id)) continue;
-                            if ((r.kind as string) !== "light" && (r.kind as string) !== "floodlight")
-                                continue;
-                            if (r.integration_instance_id !== grp.integration_instance_id) continue;
-                            if (!extIds.includes(r.external_id)) continue;
-                            seenMemberIds.add(r.id);
-                            members.push(r);
-                        }
-                    }
-                    if (members.length === 0) return null;
+                    const members = roomMemberLights;
                     return (
                         <Section title={`Lights in ${resource.name} (${members.length})`}>
                             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -1614,6 +1812,20 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
                     currentRoom={resolveRoomForLight(editGenericTarget)}
                     existingRooms={existingLightRooms}
                     onClose={() => setEditGenericTarget(null)}
+                />
+            )}
+
+            {presetModalOpen && kind === "light_group" && (
+                <RoomPresetModal
+                    key={resource.id}
+                    open={presetModalOpen}
+                    roomName={resource.name}
+                    roomLights={roomMemberLights}
+                    existingPresets={customPresets}
+                    onSave={saveCustomPreset}
+                    onDelete={deleteCustomPreset}
+                    onApplyAfterSave={(saved) => applyCustomPresetToRoom(saved)}
+                    onClose={() => setPresetModalOpen(false)}
                 />
             )}
 

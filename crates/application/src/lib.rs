@@ -79,11 +79,12 @@ pub use runtime_state::{
 };
 pub use schema_validate::validate_json_schema;
 pub use sentinel_integrations::{
-    CameraClipExport, CameraTimelineEvent, DiscoveredLifxBulb, LocalWeatherStationReading,
-    ParsedMatterQr, PersistedLocalStation, RadarFieldPoint, RadarFieldResponse, RadarFrame,
-    StreamEndpoint, StreamSource, WeatherAirQuality, WeatherAlertItem, WeatherCurrentConditions,
-    WeatherDailyPoint, WeatherForecastResponse, WeatherHourlyPoint, WeatherMinutelyPoint,
-    WeatherProvider, WeatherRadarMetaResponse, parse_matter_qr_payload,
+    CameraClipExport, CameraTimelineEvent, DiscoveredGoveeLight, DiscoveredLifxBulb,
+    LocalWeatherStationReading, ParsedMatterQr, PersistedLocalStation, RadarFieldPoint,
+    RadarFieldResponse, RadarFrame, StreamEndpoint, StreamSource, WeatherAirQuality,
+    WeatherAlertItem, WeatherCurrentConditions, WeatherDailyPoint, WeatherForecastResponse,
+    WeatherHourlyPoint, WeatherMinutelyPoint, WeatherProvider, WeatherRadarMetaResponse,
+    parse_matter_qr_payload,
 };
 pub use sentinel_storage::{TelemetryPointRow, TelemetrySeriesQuery};
 pub use service::{

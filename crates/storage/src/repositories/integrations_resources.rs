@@ -683,6 +683,22 @@ impl Store {
             .await
     }
 
+    pub async fn set_resource_name(&self, id: ResourceId, name: String) -> StorageResult<()> {
+        let id_str = id.to_string();
+        let now_str = fmt_dt(Utc::now());
+        self.db
+            .run(move |conn| {
+                diesel::update(resources::table.filter(resources::id.eq(&id_str)))
+                    .set((
+                        resources::name.eq(&name),
+                        resources::updated_at.eq(&now_str),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn set_resource_metadata_key(
         &self,
         id: ResourceId,

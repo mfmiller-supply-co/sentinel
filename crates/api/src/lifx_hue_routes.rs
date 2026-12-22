@@ -81,6 +81,61 @@ pub(crate) async fn connect_lifx_api(
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub(crate) struct DiscoverGoveeRequest {
+    api_key: Option<String>,
+    target_ips: Vec<String>,
+    scan_subnets: Vec<String>,
+}
+
+pub(crate) async fn discover_govee_lights_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<DiscoverGoveeRequest>>,
+) -> Result<Json<Vec<sentinel_application::DiscoveredGoveeLight>>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let lights = state
+        .app
+        .discover_govee_lights(&actor, req.api_key, req.target_ips, req.scan_subnets)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(lights))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ConnectGoveeRequest {
+    name: Option<String>,
+    api_key: Option<String>,
+    target_ips: Vec<String>,
+    scan_subnets: Vec<String>,
+}
+
+pub(crate) async fn connect_govee_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<ConnectGoveeRequest>>,
+) -> Result<Json<IntegrationInstance>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let inst = state
+        .app
+        .connect_govee_integration(
+            &actor,
+            req.name,
+            req.api_key,
+            req.target_ips,
+            req.scan_subnets,
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(inst))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub(crate) struct ConfigureLifxBulbRequest {
     resource_id: Option<ResourceId>,
     serial: Option<String>,

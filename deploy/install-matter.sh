@@ -24,8 +24,12 @@ mkdir -p "$(dirname "$INSTALL_DIR")" "$STORAGE_DIR" "$UNIT_DIR"
 
 # If running inside a local checkout of sentinel, copy services/sentinel-matter directly;
 # otherwise fetch only services/sentinel-matter from GitHub.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -d "$SCRIPT_DIR/../services/sentinel-matter" ]; then
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+SCRIPT_DIR=""
+if [ -n "$SCRIPT_SOURCE" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
+fi
+if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/../services/sentinel-matter" ]; then
   echo "Copying services/sentinel-matter from local checkout -> $INSTALL_DIR"
   rm -rf "$INSTALL_DIR/src" "$INSTALL_DIR/dist"
   mkdir -p "$INSTALL_DIR"

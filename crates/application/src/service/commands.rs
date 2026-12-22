@@ -699,6 +699,26 @@ impl AppService {
                             )
                             .await;
                     }
+                } else if request.command_name == "light.set_label"
+                    && let Some(new_name) = request
+                        .input
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    let _ = self
+                        .store
+                        .set_resource_name(res.id, new_name.to_string())
+                        .await;
+                    let _ = self
+                        .store
+                        .set_resource_metadata_key(
+                            res.id,
+                            "sentinel_custom_name".into(),
+                            Some(json!(new_name)),
+                        )
+                        .await;
                 }
 
                 let mut merged_state = None;

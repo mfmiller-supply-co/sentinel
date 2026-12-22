@@ -512,12 +512,16 @@ export function Button({
  */
 export function BackLink({
     to,
+    params,
+    search,
     onClick,
     label,
     trail,
     className = "",
 }: {
     to?: string;
+    params?: Record<string, string>;
+    search?: Record<string, unknown>;
     onClick?: () => void;
     label: string;
     trail?: string;
@@ -536,7 +540,7 @@ export function BackLink({
     return (
         <div className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
             {to ? (
-                <Link to={to} className={pillCls}>
+                <Link to={to as never} params={params as never} search={search as never} className={pillCls}>
                     {inner}
                 </Link>
             ) : (

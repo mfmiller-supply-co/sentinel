@@ -375,6 +375,11 @@ pub fn build_router_with_guest_info(
         .route("/integrations/lifx/discover", post(discover_lifx_bulbs_api))
         .route("/integrations/lifx/connect", post(connect_lifx_api))
         .route(
+            "/integrations/govee/discover",
+            post(discover_govee_lights_api),
+        )
+        .route("/integrations/govee/connect", post(connect_govee_api))
+        .route(
             "/integrations/lifx/configure-bulb",
             post(configure_lifx_bulb_api),
         )
