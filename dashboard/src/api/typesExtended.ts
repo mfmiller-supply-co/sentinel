@@ -181,6 +181,51 @@ export interface ParsedMatterQr {
     notes: string;
 }
 
+export interface MatterBleBridgeInfo {
+    bridge_id?: string;
+    bridgeId?: string;
+    label: string;
+    kind: "web_bluetooth" | "esp32" | "local" | string;
+    connected_at?: string;
+    connectedAt?: string;
+    device_count?: number;
+    deviceCount?: number;
+}
+
+export interface MatterStatusResponse {
+    integration_id: string | null;
+    controller_online: boolean;
+    ready: boolean;
+    controller_url: string;
+    node_count: number;
+    ble_bridges: MatterBleBridgeInfo[];
+    wifi_ssid: string | null;
+    has_wifi_password: boolean;
+    default_vlan_id: string | null;
+    default_vlan_name: string | null;
+    error: string | null;
+}
+
+export interface MatterCommissionJob {
+    job_id: string;
+    step:
+        | "decoding"
+        | "waiting_ble"
+        | "commissioning"
+        | "joining_wifi"
+        | "syncing"
+        | "completed"
+        | "failed"
+        | string;
+    progress_pct: number;
+    message: string;
+    done: boolean;
+    error?: string | null;
+    node_id?: string | null;
+    resource_id?: string | null;
+    updated_at: string;
+}
+
 export interface GuestSearchEngine {
     prefix: string;
     name: string;

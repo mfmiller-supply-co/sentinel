@@ -17,7 +17,8 @@ pub use providers::{
     BlueairProvider, BoschHomeConnectProvider, DiscoveredLifxBulb, EcobeeProvider,
     EvVehicleProvider, FrigidaireProvider, HatchRestProvider, HomeAssistantProvider,
     HuePairingResult, LOCAL_STATION_PREF_KEY, LgThinQProvider, LifxConfig, LifxProvider,
-    LocalWeatherStationReading, LocksGarageProvider, MediaHubProvider, MqttBridgeProvider,
+    LocalWeatherStationReading, LocksGarageProvider, MatterBleBridgeInfo, MatterConfig,
+    MatterNodeSummary, MatterProvider, MatterSidecarHealth, MediaHubProvider, MqttBridgeProvider,
     ParsedMatterQr, PersistedLocalStation, PhilipsHueProvider, RadarFieldPoint, RadarFieldResponse,
     RadarFrame, RtspCamerasProvider, SmartOutletsProvider, TuyaSmartLifeProvider,
     UniFiNetworkProvider, WeatherAirQuality, WeatherAlertItem, WeatherCurrentConditions,
@@ -38,6 +39,7 @@ pub fn register_builtin_providers(registry: &mut IntegrationRegistry, include_de
     registry.register(Arc::new(EcobeeProvider::new()));
     registry.register(Arc::new(PhilipsHueProvider::new()));
     registry.register(Arc::new(LifxProvider::new()));
+    registry.register(Arc::new(MatterProvider::new()));
     registry.register(Arc::new(HatchRestProvider::new()));
     registry.register(Arc::new(RtspCamerasProvider::new()));
     registry.register(Arc::new(SmartOutletsProvider::new()));

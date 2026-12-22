@@ -58,6 +58,7 @@ import {
 } from "../components/LightControls";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
+import { MatterCommissionModal } from "../components/MatterCommissionModal";
 import { Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import {
     buildLanClientWifiMap,
@@ -1014,14 +1015,21 @@ export function LightsPage() {
     const [expandEpoch, setExpandEpoch] = useState(0);
     const [reorderMode, setReorderMode] = useState(false);
     const [masterBusy, setMasterBusy] = useState(false);
+    const [matterModalOpen, setMatterModalOpen] = useState(
+        () => new URLSearchParams(window.location.search).get("setup") === "matter",
+    );
     const [setupModalOpen, setSetupModalOpen] = useState(
         () => new URLSearchParams(window.location.search).get("setup") === "lifx",
     );
-    const [setupModalTab, setSetupModalTab] = useState<"qr" | "discover" | "wifi">("qr");
+    const [setupModalTab, setSetupModalTab] = useState<"qr" | "discover" | "wifi">("discover");
     const [editingWifiBulb, setEditingWifiBulb] = useState<Resource | null>(null);
     const [editingGenericBulb, setEditingGenericBulb] = useState<Resource | null>(null);
 
     const openAddWifiBulb = (tab: "qr" | "discover" | "wifi" = "qr") => {
+        if (tab === "qr") {
+            setMatterModalOpen(true);
+            return;
+        }
         setEditingWifiBulb(null);
         setSetupModalTab(tab);
         setSetupModalOpen(true);
@@ -1887,6 +1895,21 @@ export function LightsPage() {
                         );
                     })}
                 </div>
+            )}
+
+            {matterModalOpen && (
+                <MatterCommissionModal
+                    open={matterModalOpen}
+                    onOpenChange={setMatterModalOpen}
+                    existingRooms={unifiedRooms.map((r) => r.name)}
+                    allResources={resources}
+                    onOpenLanTools={() => {
+                        setMatterModalOpen(false);
+                        setEditingWifiBulb(null);
+                        setSetupModalTab("discover");
+                        setSetupModalOpen(true);
+                    }}
+                />
             )}
 
             {setupModalOpen && (

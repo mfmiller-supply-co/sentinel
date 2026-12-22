@@ -11,6 +11,7 @@ mod intelligence_routes;
 mod launcher_routes;
 mod lifx_hue_routes;
 mod lighting_routes;
+mod matter_routes;
 mod media_cache;
 mod media_routes;
 mod policy_routes;
@@ -32,8 +33,8 @@ pub(crate) use auth_helpers::{
 };
 pub(crate) use static_assets::{serve_embedded_dashboard, serve_guest_only_assets};
 pub(crate) use {
-    auth_routes::*, core_routes::*, lifx_hue_routes::*, media_routes::*, system_routes::*,
-    telemetry_routes::*,
+    auth_routes::*, core_routes::*, lifx_hue_routes::*, matter_routes::*, media_routes::*,
+    system_routes::*, telemetry_routes::*,
 };
 
 use std::sync::Arc;
@@ -360,6 +361,17 @@ pub fn build_router_with_guest_info(
         .route("/integrations/hap/pair", post(pair_hap_integration))
         .route("/integrations/hue/pair", post(pair_hue_integration))
         .route("/integrations/lifx/parse-qr", post(parse_lifx_matter_qr))
+        .route("/matter/status", get(get_matter_status_api))
+        .route(
+            "/matter/wifi-credentials",
+            put(put_matter_wifi_credentials_api),
+        )
+        .route("/matter/commission", post(post_matter_commission_api))
+        .route(
+            "/matter/commission/{job_id}",
+            get(get_matter_commission_job_api),
+        )
+        .route("/matter/ble-proxy", get(ws_matter_ble_proxy))
         .route("/integrations/lifx/discover", post(discover_lifx_bulbs_api))
         .route("/integrations/lifx/connect", post(connect_lifx_api))
         .route(

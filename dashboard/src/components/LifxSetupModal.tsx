@@ -301,7 +301,7 @@ function runJsQrRegion(
     return null;
 }
 
-function QrCameraScanner({
+export function QrCameraScanner({
     onDecoded,
     initialCode = "",
 }: {

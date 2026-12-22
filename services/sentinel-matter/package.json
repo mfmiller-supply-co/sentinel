@@ -1,0 +1,23 @@
+{
+  "name": "sentinel-matter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Matter 1.4 Controller & WebSocket BLE Bridge sidecar for Sentinel",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.json && node --test dist/*.test.js"
+  },
+  "dependencies": {
+    "@matter/main": "0.18.2",
+    "@project-chip/matter.js": "0.18.2",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.3"
+  }
+}

@@ -8,6 +8,7 @@ pub mod home_assistant;
 pub mod lg_thinq;
 pub mod lifx;
 pub mod locks_garage;
+pub mod matter;
 pub mod media_hub;
 pub mod mqtt_bridge;
 pub mod philips_hue;
@@ -32,6 +33,10 @@ pub use lifx::{
     provision_lifx_softap_wifi,
 };
 pub use locks_garage::LocksGarageProvider;
+pub use matter::{
+    DEFAULT_MATTER_SIDECAR_URL, MatterBleBridgeInfo, MatterConfig, MatterNodeSummary,
+    MatterProvider, MatterSidecarHealth,
+};
 pub use media_hub::MediaHubProvider;
 pub use mqtt_bridge::{MqttBridgeProvider, parse_mqtt_payload_to_state_patch};
 pub use philips_hue::{HuePairingResult, PhilipsHueProvider, pair_hue_bridge};

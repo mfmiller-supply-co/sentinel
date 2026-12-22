@@ -65,7 +65,12 @@ import type {
     SendDeviceCommandRequest,
     SendDeviceCommandResponse,
 } from "./typesDomain";
-import type { DiscoveredLifxBulb, ParsedMatterQr } from "./typesExtended";
+import type {
+    DiscoveredLifxBulb,
+    MatterCommissionJob,
+    MatterStatusResponse,
+    ParsedMatterQr,
+} from "./typesExtended";
 
 export const endpointsCore = {
     authStatus: () => apiFetch<AuthStatusResponse>("/api/v1/auth/status"),
@@ -394,6 +399,44 @@ export const endpointsCore = {
             method: "PUT",
             body: JSON.stringify({ value }),
         }),
+
+    // ── Native Matter 1.4 Controller & BLE Commissioning ────────────────────
+    getMatterStatus: () => apiFetch<MatterStatusResponse>("/api/v1/matter/status"),
+    saveMatterWifiCredentials: (body: {
+        wifi_ssid: string;
+        wifi_password?: string;
+        default_vlan_id?: string;
+        default_vlan_name?: string;
+        controller_url?: string;
+    }) =>
+        apiFetch<{
+            ok: boolean;
+            integration_id: string;
+            wifi_ssid: string | null;
+            has_wifi_password: boolean;
+            default_vlan_id: string | null;
+            default_vlan_name: string | null;
+            controller_url: string;
+        }>("/api/v1/matter/wifi-credentials", {
+            method: "PUT",
+            body: JSON.stringify(body),
+        }),
+    startMatterCommission: (body: {
+        pairing_code: string;
+        name?: string;
+        room_name?: string;
+        wifi_ssid?: string;
+        wifi_password?: string;
+        target_network_id?: string;
+        target_network_name?: string;
+        prefer_ble?: boolean;
+    }) =>
+        apiFetch<MatterCommissionJob>("/api/v1/matter/commission", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    getMatterCommissionJob: (jobId: string) =>
+        apiFetch<MatterCommissionJob>(`/api/v1/matter/commission/${encodeURIComponent(jobId)}`),
 
     // ── LIFX Native Wi-Fi LAN & Matter QR Setup ─────────────────────────────
     parseLifxMatterQr: (raw: string) =>

@@ -4,6 +4,7 @@ mod discovery_lighting;
 mod domain_ops;
 mod household_system;
 mod integration_sync;
+mod matter;
 mod passkeys;
 mod push;
 mod types;

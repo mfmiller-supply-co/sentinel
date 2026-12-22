@@ -42,6 +42,8 @@ dashboard/.vite/
 dashboard/coverage/
 dashboard/test-results/
 dashboard/playwright-report/
+services/*/node_modules/
+services/*/dist/
 *.tsbuildinfo
 
 # OS & Editors
