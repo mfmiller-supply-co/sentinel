@@ -876,17 +876,18 @@ pub async fn scan_govee_lan_with_status(
     let scan_payload = govee_lan_scan_payload();
     let status_payload = govee_lan_status_payload();
 
-    // 1. Standard Govee multicast + LAN broadcast (from ephemeral sender + :4002 socket)
+    // 1. Standard Govee multicast + LAN broadcast (from :4002 AND ephemeral sender)
     let mcast_dest = SocketAddr::V4(SocketAddrV4::new(
         GOVEE_MULTICAST_ADDR,
         GOVEE_DISCOVERY_PORT,
     ));
     let bcast_dest = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, GOVEE_DISCOVERY_PORT));
-    let _ = send_sock.send_to(&scan_payload, mcast_dest).await;
-    let _ = send_sock.send_to(&scan_payload, bcast_dest).await;
     if let Some(ref ls) = listen_sock {
         let _ = ls.send_to(&scan_payload, mcast_dest).await;
+        let _ = ls.send_to(&scan_payload, bcast_dest).await;
     }
+    let _ = send_sock.send_to(&scan_payload, mcast_dest).await;
+    let _ = send_sock.send_to(&scan_payload, bcast_dest).await;
 
     // 2. Explicit target IPs + ALL live UniFi LAN/IoT clients (catches cross-VLAN Govee lights
     //    regardless of MAC OUI or VLAN name, since Govee uses Espressif/Realtek/Telink chips).
@@ -908,20 +909,16 @@ pub async fn scan_govee_lan_with_status(
         }
     }
     for ip in &unicast_targets {
-        // Send BOTH `scan` (:4001) and `devStatus` (:4003) — cross-VLAN Govee firmware ignores
-        // unicast :4001 scan packets, but DOES reply to unicast :4003 devStatus packets!
-        let _ = send_sock
-            .send_to(
-                &scan_payload,
-                SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_DISCOVERY_PORT)),
-            )
-            .await;
-        let _ = send_sock
-            .send_to(
-                &status_payload,
-                SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT)),
-            )
-            .await;
+        // Send BOTH `scan` (:4001) and `devStatus` (:4003) from UDP :4002 first so UniFi stateful
+        // firewalls allow Govee's cross-VLAN reply back to `host:4002` as ESTABLISHED!
+        let scan_dest = SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_DISCOVERY_PORT));
+        let status_dest = SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT));
+        if let Some(ref ls) = listen_sock {
+            let _ = ls.send_to(&scan_payload, scan_dest).await;
+            let _ = ls.send_to(&status_payload, status_dest).await;
+        }
+        let _ = send_sock.send_to(&scan_payload, scan_dest).await;
+        let _ = send_sock.send_to(&status_payload, status_dest).await;
     }
 
     // 3. Paced /24 subnet probes for cross-VLAN IoT networks
@@ -932,18 +929,14 @@ pub async fn scan_govee_lan_with_status(
                 if unicast_targets.contains(host) {
                     continue;
                 }
-                let _ = send_sock
-                    .send_to(
-                        &scan_payload,
-                        SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_DISCOVERY_PORT)),
-                    )
-                    .await;
-                let _ = send_sock
-                    .send_to(
-                        &status_payload,
-                        SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_CONTROL_PORT)),
-                    )
-                    .await;
+                let scan_dest = SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_DISCOVERY_PORT));
+                let status_dest = SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_CONTROL_PORT));
+                if let Some(ref ls) = listen_sock {
+                    let _ = ls.send_to(&scan_payload, scan_dest).await;
+                    let _ = ls.send_to(&status_payload, status_dest).await;
+                }
+                let _ = send_sock.send_to(&scan_payload, scan_dest).await;
+                let _ = send_sock.send_to(&status_payload, status_dest).await;
             }
             tokio::time::sleep(Duration::from_millis(8)).await;
         }
@@ -966,14 +959,16 @@ pub async fn scan_govee_lan_with_status(
         }
         if !sent_retry && now >= first_deadline {
             sent_retry = true;
+            if let Some(ref ls) = listen_sock {
+                let _ = ls.send_to(&scan_payload, mcast_dest).await;
+            }
             let _ = send_sock.send_to(&scan_payload, mcast_dest).await;
             for ip in &unicast_targets {
-                let _ = send_sock
-                    .send_to(
-                        &status_payload,
-                        SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT)),
-                    )
-                    .await;
+                let status_dest = SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT));
+                if let Some(ref ls) = listen_sock {
+                    let _ = ls.send_to(&status_payload, status_dest).await;
+                }
+                let _ = send_sock.send_to(&status_payload, status_dest).await;
             }
         }
         let next_stop = if !sent_retry {
