@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Resource } from "../api/client";
 import {
+    inferDefaultFloorForRoom,
+    parseRoomFixturesMap,
+    parseRoomFloorMap,
+    suggestFixtureGroups,
+} from "../lib/lightOrganization";
+import {
     buildRoomPresetCommands,
     capturePresetFromLights,
     parseCustomLightPresets,
@@ -225,5 +231,70 @@ describe("resolveLightBackLink", () => {
         });
         const back = resolveLightBackLink(unassigned, [livingRoom, unassigned]);
         expect(back).toEqual({ to: "/lights", label: "Lights" });
+    });
+});
+
+describe("lightOrganization floors and fixture sub-groups", () => {
+    it("infers sensible default floors and parses persisted floor preferences", () => {
+        expect(inferDefaultFloorForRoom("Front Porch")).toBe("Outside");
+        expect(inferDefaultFloorForRoom("Home Gym")).toBe("Basement");
+        expect(inferDefaultFloorForRoom("Master Bedroom")).toBe("Upstairs");
+        expect(inferDefaultFloorForRoom("Living Room")).toBe("Main Floor");
+
+        const parsed = parseRoomFloorMap({
+            key: "light_room_floors",
+            value: {
+                floors: {
+                    "Living Room": "Main Floor",
+                    "office ": "Upstairs",
+                },
+            },
+        });
+        expect(parsed).toEqual({
+            "living room": "Main Floor",
+            office: "Upstairs",
+        });
+    });
+
+    it("suggests fixture bundles for multi-bulb prefixes and ignores already-grouped lights", () => {
+        const lights = [
+            makeResource({ id: "c1", name: "Ceiling Can 1" }),
+            makeResource({ id: "c2", name: "Ceiling Can 2" }),
+            makeResource({ id: "c3", name: "Ceiling Can 3" }),
+            makeResource({ id: "p1", name: "Island Pendant L" }),
+            makeResource({ id: "p2", name: "Island Pendant R" }),
+            makeResource({ id: "solo", name: "Govee Floor Lamp" }),
+        ];
+
+        const firstPass = suggestFixtureGroups(lights);
+        expect(firstPass).toHaveLength(2);
+        expect(firstPass[0]).toEqual({
+            name: "Ceiling Can",
+            light_ids: ["c1", "c2", "c3"],
+        });
+        expect(firstPass[1]).toEqual({
+            name: "Island Pendant",
+            light_ids: ["p1", "p2"],
+        });
+
+        const afterGrouping = suggestFixtureGroups(lights, [
+            { id: "fix-1", name: "Ceiling Cans", light_ids: ["c1", "c2", "c3"] },
+        ]);
+        expect(afterGrouping).toHaveLength(1);
+        expect(afterGrouping[0]?.name).toBe("Island Pendant");
+    });
+
+    it("parses persisted fixture groups and filters invalid single-bulb entries", () => {
+        const parsed = parseRoomFixturesMap({
+            value: {
+                fixtures: {
+                    "Living Room": [
+                        { id: "f1", name: "Ceiling Cans", light_ids: ["c1", "c2", "c2"] },
+                        { id: "bad", name: "Single", light_ids: ["only-one"] },
+                    ],
+                },
+            },
+        });
+        expect(parsed["living room"]).toEqual([{ id: "f1", name: "Ceiling Cans", light_ids: ["c1", "c2"] }]);
     });
 });

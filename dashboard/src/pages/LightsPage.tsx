@@ -7,23 +7,29 @@ import { Link } from "@tanstack/react-router";
 import {
     ArrowUpDown,
     Check,
+    CheckSquare,
     ChevronDown,
     ChevronRight,
     ChevronUp,
     Flame,
+    FolderInput,
     GripVertical,
     Lamp,
+    LayoutGrid,
     Lightbulb,
+    List,
     MoonStar,
     Palette,
     Pencil,
     Plus,
     QrCode,
+    Search,
     Sparkles,
     Sun,
     UserCheck,
     Wifi,
     WifiOff,
+    X,
 } from "lucide-react";
 import {
     api,
@@ -57,10 +63,12 @@ import {
     supportsCommand,
     type HueScene,
 } from "../components/LightControls";
+import { CompactRoomTile } from "../components/CompactRoomTile";
 import { GoveeSetupModal } from "../components/GoveeSetupModal";
 import { HueLightEditModal } from "../components/HueLightEditModal";
 import { LifxSetupModal } from "../components/LifxSetupModal";
 import { MatterCommissionModal } from "../components/MatterCommissionModal";
+import { RoomControlSheet } from "../components/RoomControlSheet";
 import { RoomPresetModal } from "../components/RoomPresetModal";
 import { Button, EmptyState, IosSwitch, SegmentedControl } from "../components/ui";
 import {
@@ -69,6 +77,12 @@ import {
     type BulbWifiInfo,
     type UniFiClientWifiMap,
 } from "../lib/lightNetwork";
+import {
+    DEFAULT_FLOOR_PRESETS,
+    inferDefaultFloorForRoom,
+    useRoomFixtures,
+    useRoomFloors,
+} from "../lib/lightOrganization";
 import {
     buildRoomPresetCommands,
     presetOrbBackground,
@@ -536,6 +550,7 @@ const RoomContainerCard = memo(function RoomContainerCard({
     const [selectedSceneKey, setOptSceneKey] = useOptimisticValue<string | null>(activeSceneName, 2500);
     const [lampsOverride, setLampsOverride] = useState<boolean | null>(null);
     const [showToneDrawer, setShowToneDrawer] = useState(false);
+    const [showOfflineMembers, setShowOfflineMembers] = useState(false);
     const showLamps = lampsOverride ?? defaultExpanded;
 
     const dispatchToAllRooms = (cmd: string, input: Record<string, unknown>, requireCap?: string) => {
@@ -728,8 +743,8 @@ const RoomContainerCard = memo(function RoomContainerCard({
 
             {!reorderMode && (
                 <>
-                    {/* Full-Width Luminous Room Brightness Bar */}
-                    {!allMembersOffline && (
+                    {/* Full-Width Luminous Room Brightness Bar (auto-collapsed when room is off to save vertical space) */}
+                    {!allMembersOffline && effectiveRoomOn && (
                         <LuminousBrightnessBar
                             value={brightness}
                             isOn={effectiveRoomOn}
@@ -989,40 +1004,94 @@ const RoomContainerCard = memo(function RoomContainerCard({
                         </div>
                     )}
 
-                    {/* Nested Member Lamps */}
+                    {/* Nested Member Lamps (reachable active bulbs first; offline bulbs collapsed behind amber pill) */}
                     {showLamps && memberLights.length > 0 && (
-                        <div className="grid min-w-0 gap-2.5 pt-0.5 sm:grid-cols-2">
-                            {memberLights.map((light) => {
-                                const lightDesc = descriptorByInstance.get(light.integration_instance_id);
-                                return (
-                                    <LampTile
-                                        key={light.id}
-                                        light={light}
-                                        members={householdMembers}
-                                        wifiInfo={
-                                            hasWifiCapableLight(light, lightDesc)
-                                                ? resolveBulbWifiInfo(
-                                                      {
-                                                          metadata: (light.metadata ?? {}) as Record<
-                                                              string,
-                                                              unknown
-                                                          >,
-                                                          state: asState(light),
-                                                      },
-                                                      wifiMap,
-                                                  )
-                                                : null
-                                        }
-                                        onAssign={() => onAssignLight(light)}
-                                        onConfigure={
-                                            canConfigureLight(light, lightDesc)
-                                                ? () => onConfigureLight(light)
-                                                : undefined
-                                        }
-                                        onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
-                                    />
-                                );
-                            })}
+                        <div className="space-y-2.5 pt-0.5">
+                            {reachableMembers.length > 0 && (
+                                <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
+                                    {reachableMembers.map((light) => {
+                                        const lightDesc = descriptorByInstance.get(
+                                            light.integration_instance_id,
+                                        );
+                                        return (
+                                            <LampTile
+                                                key={light.id}
+                                                light={light}
+                                                members={householdMembers}
+                                                wifiInfo={
+                                                    hasWifiCapableLight(light, lightDesc)
+                                                        ? resolveBulbWifiInfo(
+                                                              {
+                                                                  metadata: (light.metadata ?? {}) as Record<
+                                                                      string,
+                                                                      unknown
+                                                                  >,
+                                                                  state: asState(light),
+                                                              },
+                                                              wifiMap,
+                                                          )
+                                                        : null
+                                                }
+                                                onAssign={() => onAssignLight(light)}
+                                                onConfigure={
+                                                    canConfigureLight(light, lightDesc)
+                                                        ? () => onConfigureLight(light)
+                                                        : undefined
+                                                }
+                                                onCommand={(cmd, input) => onCommand(light.id, cmd, input)}
+                                            />
+                                        );
+                                    })}
+                                </div>
+                            )}
+                            {offlineMemberCount > 0 && (
+                                <div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setShowOfflineMembers((v) => !v);
+                                        }}
+                                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/35 bg-[var(--status-warn-bg)] px-3 text-xs font-semibold text-[var(--status-warn)] transition active:scale-95"
+                                    >
+                                        <WifiOff className="h-3.5 w-3.5" />
+                                        <span>{offlineMemberCount} off at wall switch</span>
+                                        {showOfflineMembers ? (
+                                            <ChevronUp className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <ChevronDown className="h-3.5 w-3.5" />
+                                        )}
+                                    </button>
+                                    {showOfflineMembers && (
+                                        <div className="mt-2 grid min-w-0 gap-2 sm:grid-cols-2">
+                                            {memberLights
+                                                .filter((l) => !isLightReachable(l))
+                                                .map((light) => {
+                                                    const lightDesc = descriptorByInstance.get(
+                                                        light.integration_instance_id,
+                                                    );
+                                                    return (
+                                                        <LampTile
+                                                            key={light.id}
+                                                            light={light}
+                                                            members={householdMembers}
+                                                            wifiInfo={null}
+                                                            onAssign={() => onAssignLight(light)}
+                                                            onConfigure={
+                                                                canConfigureLight(light, lightDesc)
+                                                                    ? () => onConfigureLight(light)
+                                                                    : undefined
+                                                            }
+                                                            onCommand={(cmd, input) =>
+                                                                onCommand(light.id, cmd, input)
+                                                            }
+                                                        />
+                                                    );
+                                                })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     )}
                 </>
@@ -1086,11 +1155,44 @@ export function LightsPage() {
     const [editingWifiBulb, setEditingWifiBulb] = useState<Resource | null>(null);
     const [editingGenericBulb, setEditingGenericBulb] = useState<Resource | null>(null);
     const [presetModalRoom, setPresetModalRoom] = useState<UnifiedLightRoom | null>(null);
+    const [sheetRoomKey, setSheetRoomKey] = useState<string | null>(null);
+    const [density, setDensity] = useState<"tiles" | "cards">(() => {
+        try {
+            return window.localStorage.getItem("sentinel_lights_density") === "cards" ? "cards" : "tiles";
+        } catch {
+            return "tiles";
+        }
+    });
+    const [selectedFloor, setSelectedFloor] = useState<string>("__all__");
+    const [showFilterBar, setShowFilterBar] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [brandFilter, setBrandFilter] = useState<string>("all");
+    const [bulkMode, setBulkMode] = useState(false);
+    const [selectedLightIds, setSelectedLightIds] = useState<Set<string>>(() => new Set());
+    const [bulkTargetRoom, setBulkTargetRoom] = useState<string>("");
+    const [bulkCustomRoom, setBulkCustomRoom] = useState<string>("");
+    const [bulkBusy, setBulkBusy] = useState(false);
     const {
         presets: customPresets,
         savePreset: saveCustomPreset,
         deletePreset: deleteCustomPreset,
     } = useCustomLightPresets();
+    const { floorMap, setRoomFloor } = useRoomFloors();
+    const { fixturesMap, saveFixture, removeFixture } = useRoomFixtures();
+
+    const toggleDensity = () => {
+        hapticTap("light");
+        setDensity((prev) => {
+            const next = prev === "tiles" ? "cards" : "tiles";
+            try {
+                window.localStorage.setItem("sentinel_lights_density", next);
+            } catch {
+                // ignore storage errors
+            }
+            if (next === "tiles") setReorderMode(false);
+            return next;
+        });
+    };
 
     const openAddWifiBulb = (tab: "qr" | "discover" | "wifi" = "qr") => {
         if (tab === "qr") {
@@ -1494,17 +1596,245 @@ export function LightsPage() {
         unifiedRooms.some((r) => r.key === selectedRoomKey)
             ? selectedRoomKey
             : "__all__";
-    const visibleRooms =
-        activeRoomFilter === "__all__"
-            ? unifiedRooms
-            : activeRoomFilter === "__other__"
-              ? []
-              : unifiedRooms.filter((r) => r.key === activeRoomFilter);
+
+    const getFloorForRoom = (u: UnifiedLightRoom): string =>
+        floorMap[u.key] ?? inferDefaultFloorForRoom(u.name);
+
+    const availableFloors = useMemo(() => {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        const assignedFloors = unifiedRooms.map((u) => floorMap[u.key] ?? inferDefaultFloorForRoom(u.name));
+        for (const f of [...DEFAULT_FLOOR_PRESETS, ...assignedFloors]) {
+            const clean = f.trim();
+            if (!clean) continue;
+            const k = clean.toLowerCase();
+            if (seen.has(k)) continue;
+            seen.add(k);
+            if (assignedFloors.some((af) => af.toLowerCase() === k)) {
+                out.push(clean);
+            }
+        }
+        return out;
+    }, [floorMap, unifiedRooms]);
+
+    const availableBrands = useMemo(() => {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const l of lights) {
+            const b = providerBrandLabel(l);
+            if (!b || seen.has(b.toLowerCase())) continue;
+            seen.add(b.toLowerCase());
+            out.push(b);
+        }
+        return out.sort((a, b) => a.localeCompare(b));
+    }, [lights]);
+
+    const dispatchRoomCommand = (
+        targetRoom: UnifiedLightRoom,
+        cmd: string,
+        input: Record<string, unknown>,
+        requireCap?: string,
+    ) => {
+        const targets = requireCap
+            ? targetRoom.rooms.filter((rm) => hasCap(rm, requireCap))
+            : targetRoom.rooms;
+        const coveredLightIds = new Set<string>();
+        for (const rm of targets) {
+            dispatch(rm.id, cmd, input);
+            const rmMeta = (rm.metadata ?? {}) as Record<string, unknown>;
+            const extIds = Array.isArray(rmMeta.member_light_external_ids)
+                ? (rmMeta.member_light_external_ids as string[])
+                : [];
+            for (const m of targetRoom.memberLights) {
+                if (
+                    m.integration_instance_id === rm.integration_instance_id &&
+                    extIds.includes(m.external_id)
+                ) {
+                    coveredLightIds.add(m.id);
+                }
+            }
+        }
+        for (const m of targetRoom.memberLights) {
+            if (coveredLightIds.has(m.id)) continue;
+            if (requireCap && !hasCap(m, requireCap)) continue;
+            dispatch(m.id, cmd, input);
+        }
+    };
+
+    const setFloorPower = (floorName: string, on: boolean) => {
+        hapticTap("medium");
+        const targets = unifiedRooms.filter(
+            (u) => getFloorForRoom(u).toLowerCase() === floorName.toLowerCase(),
+        );
+        for (const u of targets) {
+            dispatchRoomCommand(u, "switch.set_state", { on });
+        }
+        toast.ok(`${floorName}: turned ${on ? "on" : "off"}`);
+    };
+
+    const litUnifiedRooms = useMemo(
+        () =>
+            unifiedRooms
+                .map((u) => {
+                    const reachable = u.memberLights.filter((l) => isLightReachable(l));
+                    const lit = reachable.filter((l) => asBool(asState(l).on) === true);
+                    const on =
+                        u.memberLights.length > 0
+                            ? lit.length > 0
+                            : u.rooms.some((rm) => asBool(asState(rm).on) === true);
+                    const bri =
+                        lit.length > 0
+                            ? Math.round(
+                                  lit.reduce((s, l) => s + (asNum(asState(l).brightness) ?? 100), 0) /
+                                      lit.length,
+                              )
+                            : Math.round(asNum(asState(u.primaryRoom).brightness) ?? 100);
+                    const sample = lit[0] ?? reachable[0];
+                    const rgb = sample
+                        ? resolveLightRgb(sample)
+                        : ([250, 189, 47] as [number, number, number]);
+                    return { unified: u, on, bri, rgb };
+                })
+                .filter((x) => x.on),
+        [unifiedRooms],
+    );
+
+    const activeFloorFilter =
+        selectedFloor === "__all__" ||
+        availableFloors.some((f) => f.toLowerCase() === selectedFloor.toLowerCase())
+            ? selectedFloor
+            : "__all__";
+
+    const normalizedSearch = searchQuery.trim().toLowerCase();
+
+    const visibleRooms = useMemo(() => {
+        if (brandFilter === "Unassigned") return [];
+        const base =
+            activeRoomFilter === "__all__"
+                ? unifiedRooms
+                : activeRoomFilter === "__other__"
+                  ? []
+                  : unifiedRooms.filter((r) => r.key === activeRoomFilter);
+        return base.filter((u) => {
+            const roomFloor = floorMap[u.key] ?? inferDefaultFloorForRoom(u.name);
+            if (
+                activeFloorFilter !== "__all__" &&
+                roomFloor.toLowerCase() !== activeFloorFilter.toLowerCase()
+            ) {
+                return false;
+            }
+            if (brandFilter === "Offline") {
+                if (!u.memberLights.some((l) => !isLightReachable(l))) return false;
+            } else if (brandFilter !== "all") {
+                if (
+                    !u.memberLights.some(
+                        (l) => providerBrandLabel(l).toLowerCase() === brandFilter.toLowerCase(),
+                    )
+                ) {
+                    return false;
+                }
+            }
+            if (!normalizedSearch) return true;
+            return (
+                u.name.toLowerCase().includes(normalizedSearch) ||
+                roomFloor.toLowerCase().includes(normalizedSearch) ||
+                u.memberLights.some(
+                    (l) =>
+                        l.name.toLowerCase().includes(normalizedSearch) ||
+                        providerBrandLabel(l).toLowerCase().includes(normalizedSearch),
+                )
+            );
+        });
+    }, [activeFloorFilter, activeRoomFilter, brandFilter, floorMap, normalizedSearch, unifiedRooms]);
+
+    const filteredUnassignedLights = useMemo(() => {
+        return unassignedLights.filter((l) => {
+            if (brandFilter === "Offline" && isLightReachable(l)) return false;
+            if (
+                brandFilter !== "all" &&
+                brandFilter !== "Unassigned" &&
+                brandFilter !== "Offline" &&
+                providerBrandLabel(l).toLowerCase() !== brandFilter.toLowerCase()
+            ) {
+                return false;
+            }
+            if (!normalizedSearch) return true;
+            return (
+                l.name.toLowerCase().includes(normalizedSearch) ||
+                providerBrandLabel(l).toLowerCase().includes(normalizedSearch)
+            );
+        });
+    }, [brandFilter, normalizedSearch, unassignedLights]);
+
     const showUnassignedInRooms =
-        unassignedLights.length > 0 && (activeRoomFilter === "__all__" || activeRoomFilter === "__other__");
+        filteredUnassignedLights.length > 0 &&
+        (brandFilter === "Unassigned" ||
+            bulkMode ||
+            activeRoomFilter === "__all__" ||
+            activeRoomFilter === "__other__");
+
+    const toggleLightSelection = (id: string) => {
+        hapticTap("light");
+        setSelectedLightIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    };
+
+    const resolvedBulkRoom =
+        bulkTargetRoom === "__custom__"
+            ? bulkCustomRoom.trim()
+            : bulkTargetRoom || unifiedRooms[0]?.name || "";
+
+    const handleBulkMoveToRoom = async () => {
+        const dest = resolvedBulkRoom.trim();
+        if (!dest || selectedLightIds.size === 0) {
+            toast.err("Select a destination room first");
+            return;
+        }
+        setBulkBusy(true);
+        hapticTap("medium");
+        try {
+            const ids = Array.from(selectedLightIds);
+            await Promise.allSettled(
+                ids.map((id) =>
+                    api.executeCommand({
+                        resource_id: id,
+                        command_name: "light.set_room",
+                        input: { room_name: dest },
+                    }),
+                ),
+            );
+            hapticTap("success");
+            toast.ok(`Moved ${ids.length} light${ids.length === 1 ? "" : "s"} → ${dest}`);
+            setSelectedLightIds(new Set());
+            setBulkCustomRoom("");
+            setBulkMode(false);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Bulk move failed");
+        } finally {
+            setBulkBusy(false);
+        }
+    };
+
+    const handleBulkPower = (on: boolean) => {
+        if (selectedLightIds.size === 0) return;
+        hapticTap("light");
+        for (const id of selectedLightIds) {
+            dispatch(id, "switch.set_state", { on });
+        }
+        toast.ok(
+            `Turned ${on ? "on" : "off"} ${selectedLightIds.size} light${selectedLightIds.size === 1 ? "" : "s"}`,
+        );
+    };
+
+    const activeSheetRoom = sheetRoomKey ? (unifiedRooms.find((u) => u.key === sheetRoomKey) ?? null) : null;
 
     return (
-        <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden sm:space-y-5">
+        <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden pb-6 sm:space-y-5">
             {/* Ambient Whole-Home Lighting Hero Bar */}
             <section
                 className="relative overflow-hidden rounded-[24px] border p-4 shadow-[var(--shadow-sm)] transition-all duration-300 sm:p-5"
@@ -1621,10 +1951,58 @@ export function LightsPage() {
                 </div>
             </section>
 
+            {/* "On Now" Floating Shelf (#2): 1-tap shutoff for currently lit rooms */}
+            {litUnifiedRooms.length > 0 && viewMode === "rooms" && !bulkMode && (
+                <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5 text-xs">
+                        <span className="font-semibold text-[var(--text-muted)]">
+                            On Now ({litUnifiedRooms.length})
+                        </span>
+                        <button
+                            type="button"
+                            disabled={masterBusy}
+                            onClick={() => void setAllLights(false)}
+                            className="cursor-pointer font-semibold text-[var(--accent)] hover:underline"
+                        >
+                            Turn All Off
+                        </button>
+                    </div>
+                    <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+                        {litUnifiedRooms.map(({ unified, bri, rgb: [rr, rg, rb] }) => (
+                            <button
+                                key={`on-now-${unified.key}`}
+                                type="button"
+                                title={`Tap to turn off ${unified.name}`}
+                                onClick={() => {
+                                    hapticTap("light");
+                                    dispatchRoomCommand(unified, "switch.set_state", { on: false });
+                                    toast.ok(`Turned off ${unified.name}`);
+                                }}
+                                style={{
+                                    borderColor: `rgba(${rr},${rg},${rb},0.48)`,
+                                    backgroundColor: `rgba(${rr},${rg},${rb},0.13)`,
+                                }}
+                                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition active:scale-95"
+                            >
+                                <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                    style={{
+                                        backgroundColor: `rgb(${rr},${rg},${rb})`,
+                                        boxShadow: `0 0 8px rgba(${rr},${rg},${rb},0.85)`,
+                                    }}
+                                />
+                                <span>{unified.name}</span>
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">{bri}%</span>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {/* 1-Tap Unified Cross-Brand Scenes Bar */}
             <UnifiedScenesStrip compact />
 
-            {/* Scrollable Segmented View Control */}
+            {/* Scrollable Segmented View Control + Filter / Select / Density Toolbar */}
             {(rooms.length > 0 || lights.length > 0) && (
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <SegmentedControl
@@ -1646,64 +2024,176 @@ export function LightsPage() {
                         ]}
                     />
 
-                    {viewMode === "rooms" && unifiedRooms.length > 1 && (
-                        <div className="flex shrink-0 items-center gap-1">
-                            {activeRoomFilter === "__all__" && !reorderMode && (
-                                <Button
-                                    size="sm"
-                                    variant={expandAllRooms ? "secondary" : "ghost"}
-                                    onClick={() => {
-                                        hapticTap("light");
-                                        setExpandAllRooms((v) => !v);
-                                        setExpandEpoch((n) => n + 1);
-                                    }}
-                                >
-                                    <span>{expandAllRooms ? "Collapse" : "Show Lights"}</span>
-                                </Button>
-                            )}
+                    {viewMode === "rooms" && (unifiedRooms.length > 0 || unassignedLights.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
                             <Button
                                 size="sm"
-                                variant={reorderMode ? "primary" : "ghost"}
-                                onClick={() => setReorderMode((v) => !v)}
+                                variant={
+                                    showFilterBar || searchQuery || brandFilter !== "all"
+                                        ? "secondary"
+                                        : "ghost"
+                                }
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setShowFilterBar((v) => !v);
+                                }}
                             >
-                                {reorderMode ? (
+                                <Search className="h-3.5 w-3.5" />
+                                <span>Filter</span>
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant={bulkMode ? "primary" : "ghost"}
+                                onClick={() => {
+                                    hapticTap("light");
+                                    setBulkMode((v) => {
+                                        if (v) setSelectedLightIds(new Set());
+                                        return !v;
+                                    });
+                                }}
+                            >
+                                <CheckSquare className="h-3.5 w-3.5" />
+                                <span>{bulkMode ? "Done" : "Select"}</span>
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={toggleDensity}
+                                title={
+                                    density === "tiles"
+                                        ? "Switch to expanded room cards"
+                                        : "Switch to compact 2-up slide tiles"
+                                }
+                            >
+                                {density === "tiles" ? (
                                     <>
-                                        <Check className="h-3.5 w-3.5" />
-                                        <span>{isSavingOrder ? "Saving…" : "Done"}</span>
+                                        <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        <span>Tiles</span>
                                     </>
                                 ) : (
                                     <>
-                                        <ArrowUpDown className="h-3.5 w-3.5" />
-                                        <span className="hidden sm:inline">Reorder</span>
+                                        <List className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                        <span>Cards</span>
                                     </>
                                 )}
                             </Button>
+                            {density === "cards" && unifiedRooms.length > 1 && (
+                                <>
+                                    {activeRoomFilter === "__all__" && !reorderMode && (
+                                        <Button
+                                            size="sm"
+                                            variant={expandAllRooms ? "secondary" : "ghost"}
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                setExpandAllRooms((v) => !v);
+                                                setExpandEpoch((n) => n + 1);
+                                            }}
+                                        >
+                                            <span>{expandAllRooms ? "Collapse" : "Show Lights"}</span>
+                                        </Button>
+                                    )}
+                                    <Button
+                                        size="sm"
+                                        variant={reorderMode ? "primary" : "ghost"}
+                                        onClick={() => setReorderMode((v) => !v)}
+                                    >
+                                        {reorderMode ? (
+                                            <>
+                                                <Check className="h-3.5 w-3.5" />
+                                                <span>{isSavingOrder ? "Saving…" : "Done"}</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <ArrowUpDown className="h-3.5 w-3.5" />
+                                                <span className="hidden sm:inline">Reorder</span>
+                                            </>
+                                        )}
+                                    </Button>
+                                </>
+                            )}
                         </div>
                     )}
                 </div>
             )}
 
-            {/* 1-Tap Live-Color Room Selector Strip */}
-            {viewMode === "rooms" &&
-                (unifiedRooms.length > 1 || unassignedLights.length > 0) &&
-                !reorderMode && (
+            {/* Collapsible Search & Brand/Status Filter Bar (#4) */}
+            {viewMode === "rooms" && (showFilterBar || bulkMode) && (
+                <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                    <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search rooms, bulbs, or brands (Hue, Govee, LIFX, Matter)…"
+                            className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-8 pl-9 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchQuery("")}
+                                aria-label="Clear search"
+                                className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        )}
+                    </div>
+                    <div className="no-scrollbar -mx-0.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-0.5">
+                        {[
+                            { key: "all", label: "All" },
+                            ...availableBrands.map((b) => ({ key: b, label: b })),
+                            ...(unassignedLights.length > 0
+                                ? [{ key: "Unassigned", label: `Unassigned (${unassignedLights.length})` }]
+                                : []),
+                            ...(offlineLightsCount > 0
+                                ? [{ key: "Offline", label: `Offline (${offlineLightsCount})` }]
+                                : []),
+                        ].map((chip) => {
+                            const active = brandFilter === chip.key;
+                            return (
+                                <button
+                                    key={chip.key}
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setBrandFilter(chip.key);
+                                    }}
+                                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center rounded-full border px-3 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                        active
+                                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                                    }`}
+                                >
+                                    {chip.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {/* Floors / Areas Selector Strip (#2) + Per-Floor Quick Off/On */}
+            {viewMode === "rooms" && availableFloors.length > 1 && !reorderMode && (
+                <div className="space-y-2">
                     <div className="no-scrollbar -mx-1 flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5">
                         <button
                             type="button"
                             onClick={() => {
                                 hapticTap("light");
+                                setSelectedFloor("__all__");
                                 setSelectedRoomKey("__all__");
                             }}
-                            className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
-                                activeRoomFilter === "__all__"
+                            className={`inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                activeFloorFilter === "__all__"
                                     ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <span>All Rooms</span>
+                            <span>All Floors</span>
                             <span
                                 className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                                    activeRoomFilter === "__all__"
+                                    activeFloorFilter === "__all__"
                                         ? "bg-black/20 text-current"
                                         : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                 }`}
@@ -1711,77 +2201,78 @@ export function LightsPage() {
                                 {unifiedRooms.length}
                             </span>
                         </button>
-                        {unifiedRooms.map((u) => {
-                            const active = activeRoomFilter === u.key;
-                            const litInRoom = u.memberLights.filter(
-                                (l) => isLightReachable(l) && asBool(asState(l).on) === true,
+                        {availableFloors.map((fl) => {
+                            const active = activeFloorFilter.toLowerCase() === fl.toLowerCase();
+                            const flRooms = unifiedRooms.filter(
+                                (u) => getFloorForRoom(u).toLowerCase() === fl.toLowerCase(),
                             );
-                            const litCount = litInRoom.length;
-                            const colorSample = litInRoom[0] ?? u.memberLights[0];
-                            const [rr, rg, rb] = colorSample ? resolveLightRgb(colorSample) : [250, 189, 47];
+                            const flLitCount = flRooms.filter((u) =>
+                                u.memberLights.some(
+                                    (l) => isLightReachable(l) && asBool(asState(l).on) === true,
+                                ),
+                            ).length;
                             return (
                                 <button
-                                    key={u.key}
+                                    key={fl}
                                     type="button"
                                     onClick={() => {
                                         hapticTap("light");
-                                        setSelectedRoomKey(active ? "__all__" : u.key);
+                                        setSelectedFloor(active ? "__all__" : fl);
+                                        setSelectedRoomKey("__all__");
                                     }}
-                                    className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                                    className={`inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
                                         active
                                             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                     }`}
                                 >
+                                    <span>{fl}</span>
                                     <span
-                                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                        style={
-                                            litCount > 0
-                                                ? active
-                                                    ? { backgroundColor: "var(--accent-fg)" }
-                                                    : {
-                                                          backgroundColor: `rgb(${rr},${rg},${rb})`,
-                                                          boxShadow: `0 0 8px rgba(${rr},${rg},${rb},0.85)`,
-                                                      }
-                                                : { backgroundColor: "var(--text-muted)", opacity: 0.35 }
-                                        }
-                                    />
-                                    <span>{u.name}</span>
-                                    <span
-                                        className={`font-mono text-[10px] ${
-                                            active ? "opacity-85" : "text-[var(--text-muted)]"
+                                        className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                                            active
+                                                ? "bg-black/20 text-current"
+                                                : flLitCount > 0
+                                                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                  : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                                         }`}
                                     >
-                                        {litCount > 0
-                                            ? `${litCount}/${u.memberLights.length}`
-                                            : u.memberLights.length}
+                                        {flLitCount > 0 ? `${flLitCount}/${flRooms.length}` : flRooms.length}
                                     </span>
                                 </button>
                             );
                         })}
-                        {unassignedLights.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    hapticTap("light");
-                                    setSelectedRoomKey(
-                                        activeRoomFilter === "__other__" ? "__all__" : "__other__",
-                                    );
-                                }}
-                                className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
-                                    activeRoomFilter === "__other__"
-                                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <span>Other</span>
-                                <span className="font-mono text-[10px] opacity-80">
-                                    {unassignedLights.length}
-                                </span>
-                            </button>
-                        )}
                     </div>
-                )}
+
+                    {activeFloorFilter !== "__all__" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
+                            <div>
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                    {activeFloorFilter}
+                                </span>
+                                <span className="ml-2 text-[var(--text-muted)]">
+                                    {visibleRooms.length} {visibleRooms.length === 1 ? "room" : "rooms"}
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => setFloorPower(activeFloorFilter, true)}
+                                >
+                                    <Sun className="h-3.5 w-3.5" /> Floor On
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="primary"
+                                    onClick={() => setFloorPower(activeFloorFilter, false)}
+                                >
+                                    <MoonStar className="h-3.5 w-3.5" /> Floor Off
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {rooms.length === 0 && lights.length === 0 ? (
                 <EmptyState
@@ -1807,81 +2298,205 @@ export function LightsPage() {
                 <DeviceSchedulePanel domain="lights" targets={allLightTargets} />
             ) : viewMode === "rooms" ? (
                 <div className="space-y-5">
-                    <DragDropProvider
-                        sensors={LIGHT_DND_SENSORS}
-                        onDragEnd={(event) => {
-                            if (event.canceled || !isSortableOperation(event.operation)) {
-                                return;
-                            }
-                            const currentIds = unifiedRooms.map((r) => r.id);
-                            const nextIds = move(currentIds, event);
-                            const changed =
-                                nextIds.length === currentIds.length &&
-                                nextIds.some((id, idx) => id !== currentIds[idx]);
-                            if (changed) {
-                                saveOrder(nextIds);
-                                toast.ok("Room order saved");
-                            }
-                        }}
-                    >
-                        <div
-                            className={`grid min-w-0 gap-4 ${
-                                visibleRooms.length === 1 ? "grid-cols-1" : "lg:grid-cols-2"
-                            }`}
-                        >
-                            {visibleRooms.map((unified, index) => (
-                                <RoomContainerCard
-                                    key={`${unified.key}-${activeRoomFilter === "__all__" ? "all" : "solo"}-${expandEpoch}`}
-                                    unified={unified}
-                                    index={index}
-                                    reorderMode={reorderMode}
-                                    defaultExpanded={activeRoomFilter !== "__all__" || expandAllRooms}
-                                    householdMembers={householdMembers}
-                                    wifiMap={wifiMap}
-                                    descriptorByInstance={descriptorByInstance}
-                                    customPresets={customPresets}
-                                    onCommand={dispatch}
-                                    onApplyCustomPreset={(preset, targetRoom) => {
-                                        const plans = buildRoomPresetCommands(
-                                            preset,
-                                            targetRoom.memberLights,
-                                            targetRoom.rooms.map((r) => r.id),
+                    {/* Bulk Multi-Select All Lights Grid when Select Mode is Active (#4) */}
+                    {bulkMode && (
+                        <div className="space-y-2.5 rounded-2xl border border-[var(--accent)]/45 bg-[var(--bg-surface)] p-3.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                    Tap lights to select for bulk room assignment or power control
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const allShown = [
+                                            ...filteredUnassignedLights,
+                                            ...visibleRooms.flatMap((u) => u.memberLights),
+                                        ];
+                                        const allChecked =
+                                            allShown.length > 0 &&
+                                            allShown.every((l) => selectedLightIds.has(l.id));
+                                        setSelectedLightIds(
+                                            allChecked ? new Set() : new Set(allShown.map((l) => l.id)),
                                         );
-                                        for (const plan of plans) {
-                                            dispatch(plan.resource_id, plan.command_name, plan.input);
-                                        }
-                                        toast.ok(`Applied "${preset.name}" to ${targetRoom.name}`);
                                     }}
-                                    onSavePresetFromRoom={(targetRoom) => setPresetModalRoom(targetRoom)}
-                                    onConfigureLight={openEditLight}
-                                    onAssignLight={setAssigningLight}
-                                />
-                            ))}
+                                    className="cursor-pointer font-semibold text-[var(--accent)] hover:underline"
+                                >
+                                    Toggle Select All
+                                </button>
+                            </div>
+                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                {[
+                                    ...filteredUnassignedLights.map((l) => ({
+                                        light: l,
+                                        roomName: "Unassigned",
+                                    })),
+                                    ...visibleRooms.flatMap((u) =>
+                                        u.memberLights.map((l) => ({ light: l, roomName: u.name })),
+                                    ),
+                                ].map(({ light, roomName }) => {
+                                    const checked = selectedLightIds.has(light.id);
+                                    const [lr, lg, lb] = resolveLightRgb(light);
+                                    const lOn = isLightReachable(light) && asBool(asState(light).on) === true;
+                                    return (
+                                        <label
+                                            key={`bulk-${light.id}`}
+                                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition ${
+                                                checked
+                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
+                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                                            }`}
+                                        >
+                                            <div className="flex min-w-0 items-center gap-2.5">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={() => toggleLightSelection(light.id)}
+                                                    className="h-4 w-4 accent-[var(--accent)]"
+                                                />
+                                                <span
+                                                    className="h-3 w-3 shrink-0 rounded-full"
+                                                    style={{
+                                                        backgroundColor: lOn
+                                                            ? `rgb(${lr},${lg},${lb})`
+                                                            : "var(--text-muted)",
+                                                        opacity: lOn ? 1 : 0.4,
+                                                    }}
+                                                />
+                                                <div className="min-w-0">
+                                                    <div className="truncate font-semibold text-[var(--text-primary)]">
+                                                        {light.name}
+                                                    </div>
+                                                    <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                                        {roomName} · {providerBrandLabel(light)}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </label>
+                                    );
+                                })}
+                            </div>
                         </div>
-                        <DragOverlay dropAnimation={LIGHT_DROP_ANIMATION}>
-                            {(source) => {
-                                const dragged = unifiedRooms.find((r) => r.id === String(source.id));
-                                if (!dragged) return null;
-                                return (
-                                    <div className="pointer-events-none flex items-center gap-3 rounded-2xl border border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-3 shadow-[var(--shadow-md)]">
-                                        <GripVertical className="h-4 w-4 text-[var(--accent)]" />
-                                        <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
-                                        <span className="text-sm font-semibold text-[var(--text-primary)]">
-                                            {dragged.name}
-                                        </span>
-                                    </div>
-                                );
-                            }}
-                        </DragOverlay>
-                    </DragDropProvider>
+                    )}
 
-                    {showUnassignedInRooms && (
+                    {/* Room Grid: Compact 2-Up Slide-to-Dim Tiles (#1) OR Expanded Cards */}
+                    {!bulkMode &&
+                        visibleRooms.length > 0 &&
+                        (density === "tiles" ? (
+                            <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                                {visibleRooms.map((unified) => (
+                                    <CompactRoomTile
+                                        key={unified.key}
+                                        unified={unified}
+                                        floorLabel={getFloorForRoom(unified)}
+                                        fixtureCount={(fixturesMap[unified.key] ?? []).length}
+                                        onTogglePower={(next) =>
+                                            dispatchRoomCommand(unified, "switch.set_state", { on: next })
+                                        }
+                                        onSetBrightness={(pct) =>
+                                            dispatchRoomCommand(unified, "light.set_brightness", {
+                                                brightness: pct,
+                                            })
+                                        }
+                                        onOpenSheet={() => setSheetRoomKey(unified.key)}
+                                    />
+                                ))}
+                            </div>
+                        ) : (
+                            <DragDropProvider
+                                sensors={LIGHT_DND_SENSORS}
+                                onDragEnd={(event) => {
+                                    if (event.canceled || !isSortableOperation(event.operation)) {
+                                        return;
+                                    }
+                                    const currentIds = unifiedRooms.map((r) => r.id);
+                                    const nextIds = move(currentIds, event);
+                                    const changed =
+                                        nextIds.length === currentIds.length &&
+                                        nextIds.some((id, idx) => id !== currentIds[idx]);
+                                    if (changed) {
+                                        saveOrder(nextIds);
+                                        toast.ok("Room order saved");
+                                    }
+                                }}
+                            >
+                                <div
+                                    className={`grid min-w-0 gap-4 ${
+                                        visibleRooms.length === 1 ? "grid-cols-1" : "lg:grid-cols-2"
+                                    }`}
+                                >
+                                    {visibleRooms.map((unified, index) => (
+                                        <RoomContainerCard
+                                            key={`${unified.key}-${activeRoomFilter === "__all__" ? "all" : "solo"}-${expandEpoch}`}
+                                            unified={unified}
+                                            index={index}
+                                            reorderMode={reorderMode}
+                                            defaultExpanded={activeRoomFilter !== "__all__" || expandAllRooms}
+                                            householdMembers={householdMembers}
+                                            wifiMap={wifiMap}
+                                            descriptorByInstance={descriptorByInstance}
+                                            customPresets={customPresets}
+                                            onCommand={dispatch}
+                                            onApplyCustomPreset={(preset, targetRoom) => {
+                                                const plans = buildRoomPresetCommands(
+                                                    preset,
+                                                    targetRoom.memberLights,
+                                                    targetRoom.rooms.map((r) => r.id),
+                                                );
+                                                for (const plan of plans) {
+                                                    dispatch(plan.resource_id, plan.command_name, plan.input);
+                                                }
+                                                toast.ok(`Applied "${preset.name}" to ${targetRoom.name}`);
+                                            }}
+                                            onSavePresetFromRoom={(targetRoom) =>
+                                                setPresetModalRoom(targetRoom)
+                                            }
+                                            onConfigureLight={openEditLight}
+                                            onAssignLight={setAssigningLight}
+                                        />
+                                    ))}
+                                </div>
+                                <DragOverlay dropAnimation={LIGHT_DROP_ANIMATION}>
+                                    {(source) => {
+                                        const dragged = unifiedRooms.find((r) => r.id === String(source.id));
+                                        if (!dragged) return null;
+                                        return (
+                                            <div className="pointer-events-none flex items-center gap-3 rounded-2xl border border-[var(--accent)] bg-[var(--bg-elevated)] px-4 py-3 shadow-[var(--shadow-md)]">
+                                                <GripVertical className="h-4 w-4 text-[var(--accent)]" />
+                                                <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
+                                                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                                                    {dragged.name}
+                                                </span>
+                                            </div>
+                                        );
+                                    }}
+                                </DragOverlay>
+                            </DragDropProvider>
+                        ))}
+
+                    {/* Unassigned Lights Section (with quick 1-tap Bulk Select trigger!) */}
+                    {!bulkMode && showUnassignedInRooms && (
                         <div className="space-y-3">
-                            <h2 className="text-[13px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                Other Lights ({unassignedLights.length})
-                            </h2>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h2 className="text-[13px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    Unassigned Lights ({filteredUnassignedLights.length})
+                                </h2>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setBulkMode(true);
+                                        setSelectedLightIds(
+                                            new Set(filteredUnassignedLights.map((l) => l.id)),
+                                        );
+                                    }}
+                                >
+                                    <FolderInput className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    Bulk Assign ({filteredUnassignedLights.length})
+                                </Button>
+                            </div>
                             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                                {unassignedLights.map((light) => {
+                                {filteredUnassignedLights.map((light) => {
                                     const lightDesc = descriptorByInstance.get(light.integration_instance_id);
                                     return (
                                         <LampTile
@@ -2061,6 +2676,99 @@ export function LightsPage() {
                         }
                     }}
                     onClose={() => setPresetModalRoom(null)}
+                />
+            )}
+
+            {/* Sticky Bottom Bulk Action Bar (#4) */}
+            {bulkMode && selectedLightIds.size > 0 && (
+                <div className="sticky bottom-3 z-20 space-y-2.5 rounded-2xl border border-[var(--accent)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-lg)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            {selectedLightIds.size} {selectedLightIds.size === 1 ? "light" : "lights"}{" "}
+                            selected
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                            <Button size="sm" variant="secondary" onClick={() => handleBulkPower(true)}>
+                                Turn On
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => handleBulkPower(false)}>
+                                Turn Off
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => setSelectedLightIds(new Set())}>
+                                Clear
+                            </Button>
+                        </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <select
+                            value={bulkTargetRoom || unifiedRooms[0]?.name || "__custom__"}
+                            onChange={(e) => setBulkTargetRoom(e.target.value)}
+                            aria-label="Target room for bulk move"
+                            className="h-9 min-w-[160px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                            {unifiedRooms.map((u) => (
+                                <option key={u.key} value={u.name}>
+                                    {u.name}
+                                </option>
+                            ))}
+                            <option value="__custom__">+ New Room…</option>
+                        </select>
+                        {(bulkTargetRoom === "__custom__" || unifiedRooms.length === 0) && (
+                            <input
+                                value={bulkCustomRoom}
+                                onChange={(e) => setBulkCustomRoom(e.target.value)}
+                                placeholder="New room name"
+                                className="h-9 min-w-[150px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                        )}
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={bulkBusy || !resolvedBulkRoom}
+                            onClick={() => void handleBulkMoveToRoom()}
+                        >
+                            <FolderInput className="h-3.5 w-3.5" />
+                            {bulkBusy ? "Moving…" : "Move to Room"}
+                        </Button>
+                    </div>
+                </div>
+            )}
+
+            {/* Room Control Sheet + Inline Individual Bulb Sheet (#3 + #5 + #6) */}
+            {activeSheetRoom && (
+                <RoomControlSheet
+                    key={activeSheetRoom.key}
+                    open={Boolean(activeSheetRoom)}
+                    unified={activeSheetRoom}
+                    floorName={getFloorForRoom(activeSheetRoom)}
+                    allFloors={availableFloors}
+                    fixtures={fixturesMap[activeSheetRoom.key] ?? []}
+                    customPresets={customPresets}
+                    descriptorByInstance={descriptorByInstance}
+                    onClose={() => setSheetRoomKey(null)}
+                    onCommand={dispatch}
+                    onRoomCommand={(cmd, input, requireCap) =>
+                        dispatchRoomCommand(activeSheetRoom, cmd, input, requireCap)
+                    }
+                    onApplyCustomPreset={(preset) => {
+                        const plans = buildRoomPresetCommands(
+                            preset,
+                            activeSheetRoom.memberLights,
+                            activeSheetRoom.rooms.map((r) => r.id),
+                        );
+                        for (const plan of plans) {
+                            dispatch(plan.resource_id, plan.command_name, plan.input);
+                        }
+                        toast.ok(`Applied "${preset.name}" to ${activeSheetRoom.name}`);
+                    }}
+                    onOpenSavePreset={() => {
+                        setSheetRoomKey(null);
+                        setPresetModalRoom(activeSheetRoom);
+                    }}
+                    onSetFloor={(fl) => setRoomFloor(activeSheetRoom.key, fl)}
+                    onSaveFixture={(name, ids) => saveFixture(activeSheetRoom.key, name, ids)}
+                    onRemoveFixture={(fixtureId) => removeFixture(activeSheetRoom.key, fixtureId)}
+                    onConfigureLight={openEditLight}
                 />
             )}
 
