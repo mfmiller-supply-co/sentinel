@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use sentinel_core::{
@@ -643,6 +643,46 @@ fn friendly_sku_label(sku: &str) -> String {
     format!("Govee {kind} ({upper})")
 }
 
+fn extract_sku_from_hostname(hostname: &str) -> Option<String> {
+    let upper = hostname.to_ascii_uppercase();
+    for token in upper.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.len() >= 5
+            && token.len() <= 6
+            && token.starts_with('H')
+            && token
+                .as_bytes()
+                .get(1..5)
+                .is_some_and(|b| b.iter().all(u8::is_ascii_digit))
+        {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+fn friendly_name_from_hint_or_ip(
+    ip: &str,
+    sku: &str,
+    hint: Option<&NormalizedLanClient>,
+) -> String {
+    if sku != "Govee" && !sku.is_empty() {
+        return friendly_sku_label(sku);
+    }
+    if let Some(cl) = hint
+        && let Some(host) = cl
+            .hostname
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        if let Some(found_sku) = extract_sku_from_hostname(host) {
+            return friendly_sku_label(&found_sku);
+        }
+        return host.to_string();
+    }
+    format!("Govee Light ({ip})")
+}
+
 /// Checks if a canonical UniFi LAN client looks like a Govee Wi-Fi light.
 #[must_use]
 pub fn is_likely_govee_lan_client(cl: &NormalizedLanClient) -> bool {
@@ -651,6 +691,7 @@ pub fn is_likely_govee_lan_client(cl: &NormalizedLanClient) -> bool {
     let vendor = cl.vendor.as_deref().unwrap_or("").to_ascii_lowercase();
     host.contains("govee")
         || host.contains("ihoment")
+        || extract_sku_from_hostname(&host).is_some()
         || vendor.contains("govee")
         || vendor.contains("intellirocks")
         || vendor.contains("ihoment")
@@ -673,25 +714,63 @@ fn expand_slash24_hosts(cidr: &str) -> Vec<Ipv4Addr> {
     (1u8..=254u8).map(|d| Ipv4Addr::new(a, b, c, d)).collect()
 }
 
-async fn bind_govee_listen_socket() -> IntegrationResult<UdpSocket> {
-    let sock =
-        match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GOVEE_LISTEN_PORT)).await {
-            Ok(s) => s,
-            Err(e) => {
-                debug!(
-                    error = %e,
-                    "Could not bind UDP :4002 for Govee replies; falling back to ephemeral port"
-                );
-                UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
-                    .await
-                    .map_err(|err| {
-                        IntegrationError::ConnectionFailed(format!("Govee UDP bind failed: {err}"))
-                    })?
+/// Binds the dedicated Govee reply listener on UDP `:4002` AND an ephemeral sender socket on `:0`.
+/// Some Govee firmwares reply strictly to UDP port `4002` while others reply to the sender's
+/// ephemeral source port — listening on both sockets simultaneously captures 100% of responses.
+async fn bind_govee_sockets() -> IntegrationResult<(Option<UdpSocket>, UdpSocket)> {
+    let listen_sock = match UdpSocket::bind(SocketAddrV4::new(
+        Ipv4Addr::UNSPECIFIED,
+        GOVEE_LISTEN_PORT,
+    ))
+    .await
+    {
+        Ok(s) => {
+            let _ = s.set_broadcast(true);
+            let _ = s.join_multicast_v4(GOVEE_MULTICAST_ADDR, Ipv4Addr::UNSPECIFIED);
+            Some(s)
+        }
+        Err(e) => {
+            warn!(
+                error = %e,
+                "Could not bind UDP :4002 for Govee replies; continuing with ephemeral socket only"
+            );
+            None
+        }
+    };
+    let send_sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .await
+        .map_err(|err| {
+            IntegrationError::ConnectionFailed(format!("Govee UDP sender bind failed: {err}"))
+        })?;
+    let _ = send_sock.set_broadcast(true);
+    let _ = send_sock.set_multicast_ttl_v4(4);
+    Ok((listen_sock, send_sock))
+}
+
+async fn recv_either_socket(
+    listen_sock: Option<&UdpSocket>,
+    send_sock: &UdpSocket,
+    buf_listen: &mut [u8],
+    buf_send: &mut [u8],
+    wait: Duration,
+) -> Option<(usize, SocketAddr, bool)> {
+    if let Some(ls) = listen_sock {
+        tokio::time::timeout(wait, async {
+            tokio::select! {
+                res = ls.recv_from(buf_listen) => res.ok().map(|(n, src)| (n, src, true)),
+                res = send_sock.recv_from(buf_send) => res.ok().map(|(n, src)| (n, src, false)),
             }
-        };
-    let _ = sock.set_broadcast(true);
-    let _ = sock.join_multicast_v4(GOVEE_MULTICAST_ADDR, Ipv4Addr::UNSPECIFIED);
-    Ok(sock)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        tokio::time::timeout(wait, send_sock.recv_from(buf_send))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|(n, src)| (n, src, false))
+    }
 }
 
 /// Sends a single fire-and-forget control packet to `<ip>:4003`.
@@ -719,56 +798,98 @@ async fn query_lan_statuses(
         return results;
     }
     let _guard = govee_udp_port_lock().lock().await;
-    let Ok(sock) = bind_govee_listen_socket().await else {
+    let Ok((listen_sock, send_sock)) = bind_govee_sockets().await else {
         return results;
     };
     let payload = govee_lan_status_payload();
     for ip_str in ips {
         if let Ok(ip) = ip_str.parse::<IpAddr>() {
-            let _ = sock
-                .send_to(&payload, SocketAddr::new(ip, GOVEE_CONTROL_PORT))
-                .await;
+            let dest = SocketAddr::new(ip, GOVEE_CONTROL_PORT);
+            let _ = send_sock.send_to(&payload, dest).await;
+            if let Some(ref ls) = listen_sock {
+                let _ = ls.send_to(&payload, dest).await;
+            }
         }
     }
     let deadline = Instant::now() + wait_window;
-    let mut buf = [0u8; 4096];
+    let mut buf_l = [0u8; 4096];
+    let mut buf_s = [0u8; 4096];
     while Instant::now() < deadline && results.len() < ips.len() {
         let rem = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
-            Ok(Ok((len, src))) => {
-                if let Some(st) = parse_govee_status_response(&buf[..len]) {
-                    results.insert(src.ip().to_string(), st);
-                }
-            }
-            _ => break,
+        let Some((len, src, from_listen)) = recv_either_socket(
+            listen_sock.as_ref(),
+            &send_sock,
+            &mut buf_l,
+            &mut buf_s,
+            rem,
+        )
+        .await
+        else {
+            break;
+        };
+        let bytes = if from_listen {
+            &buf_l[..len]
+        } else {
+            &buf_s[..len]
+        };
+        if let Some(st) = parse_govee_status_response(bytes) {
+            results.insert(src.ip().to_string(), st);
         }
     }
     results
 }
 
-/// Discovers Govee lights over Local LAN UDP (multicast + broadcast + unicast targets + subnets).
-pub async fn scan_govee_lan(
+fn synthesize_reply_from_dev_status(
+    ip: &str,
+    lan_hints: &[NormalizedLanClient],
+) -> GoveeLanScanReply {
+    let hint = lan_hints.iter().find(|cl| cl.ip.as_deref() == Some(ip));
+    let sku = hint
+        .and_then(|cl| cl.hostname.as_deref())
+        .and_then(extract_sku_from_hostname)
+        .unwrap_or_else(|| "Govee".to_string());
+    let device_id = hint
+        .map(|cl| cl.mac.trim().to_ascii_uppercase())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| format!("IP:{ip}"));
+    GoveeLanScanReply {
+        ip: ip.to_string(),
+        device_id,
+        sku,
+        wifi_version: None,
+        ble_version: None,
+    }
+}
+
+/// Discovers Govee lights over Local LAN UDP (multicast + broadcast + cross-VLAN unicast
+/// `scan` on `:4001` AND `devStatus` on `:4003` across all UniFi LAN/IoT clients & subnets).
+pub async fn scan_govee_lan_with_status(
     target_ips: &[String],
     scan_subnets: &[String],
     lan_hints: &[NormalizedLanClient],
     listen_window: Duration,
-) -> Vec<GoveeLanScanReply> {
+) -> (Vec<GoveeLanScanReply>, HashMap<String, GoveeLanStatus>) {
     let _guard = govee_udp_port_lock().lock().await;
-    let Ok(sock) = bind_govee_listen_socket().await else {
-        return Vec::new();
+    let Ok((listen_sock, send_sock)) = bind_govee_sockets().await else {
+        return (Vec::new(), HashMap::new());
     };
-    let payload = govee_lan_scan_payload();
+    let scan_payload = govee_lan_scan_payload();
+    let status_payload = govee_lan_status_payload();
 
-    // 1. Standard Govee multicast + LAN broadcast
+    // 1. Standard Govee multicast + LAN broadcast (from ephemeral sender + :4002 socket)
     let mcast_dest = SocketAddr::V4(SocketAddrV4::new(
         GOVEE_MULTICAST_ADDR,
         GOVEE_DISCOVERY_PORT,
     ));
     let bcast_dest = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, GOVEE_DISCOVERY_PORT));
-    let _ = sock.send_to(&payload, mcast_dest).await;
-    let _ = sock.send_to(&payload, bcast_dest).await;
+    let _ = send_sock.send_to(&scan_payload, mcast_dest).await;
+    let _ = send_sock.send_to(&scan_payload, bcast_dest).await;
+    if let Some(ref ls) = listen_sock {
+        let _ = ls.send_to(&scan_payload, mcast_dest).await;
+    }
 
-    // 2. Explicit target IPs + UniFi-observed likely Govee clients
+    // 2. Explicit target IPs + ALL live UniFi LAN/IoT clients (catches cross-VLAN Govee lights
+    //    regardless of MAC OUI or VLAN name, since Govee uses Espressif/Realtek/Telink chips).
     let mut unicast_targets: Vec<Ipv4Addr> = Vec::new();
     for ip_str in target_ips {
         if let Ok(v4) = ip_str.trim().parse::<Ipv4Addr>()
@@ -778,19 +899,27 @@ pub async fn scan_govee_lan(
         }
     }
     for cl in lan_hints {
-        if is_likely_govee_lan_client(cl)
-            && let Some(ip_str) = cl.ip.as_deref()
+        if let Some(ip_str) = cl.ip.as_deref()
             && let Ok(v4) = ip_str.trim().parse::<Ipv4Addr>()
+            && !v4.is_loopback()
             && !unicast_targets.contains(&v4)
         {
             unicast_targets.push(v4);
         }
     }
     for ip in &unicast_targets {
-        let _ = sock
+        // Send BOTH `scan` (:4001) and `devStatus` (:4003) — cross-VLAN Govee firmware ignores
+        // unicast :4001 scan packets, but DOES reply to unicast :4003 devStatus packets!
+        let _ = send_sock
             .send_to(
-                &payload,
+                &scan_payload,
                 SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_DISCOVERY_PORT)),
+            )
+            .await;
+        let _ = send_sock
+            .send_to(
+                &status_payload,
+                SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT)),
             )
             .await;
     }
@@ -800,10 +929,19 @@ pub async fn scan_govee_lan(
         let hosts = expand_slash24_hosts(cidr);
         for chunk in hosts.chunks(32) {
             for host in chunk {
-                let _ = sock
+                if unicast_targets.contains(host) {
+                    continue;
+                }
+                let _ = send_sock
                     .send_to(
-                        &payload,
+                        &scan_payload,
                         SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_DISCOVERY_PORT)),
+                    )
+                    .await;
+                let _ = send_sock
+                    .send_to(
+                        &status_payload,
+                        SocketAddr::V4(SocketAddrV4::new(*host, GOVEE_CONTROL_PORT)),
                     )
                     .await;
             }
@@ -811,12 +949,14 @@ pub async fn scan_govee_lan(
         }
     }
 
-    // Send a second multicast ping halfway through for sleepy Wi-Fi radios
+    // Send a second ping halfway through for sleepy Wi-Fi radios
     let half = listen_window / 2;
     let first_deadline = Instant::now() + half;
     let final_deadline = Instant::now() + listen_window;
-    let mut seen: BTreeMap<String, GoveeLanScanReply> = BTreeMap::new();
-    let mut buf = [0u8; 4096];
+    let mut scan_by_ip: BTreeMap<String, GoveeLanScanReply> = BTreeMap::new();
+    let mut status_by_ip: HashMap<String, GoveeLanStatus> = HashMap::new();
+    let mut buf_l = [0u8; 4096];
+    let mut buf_s = [0u8; 4096];
     let mut sent_retry = false;
 
     loop {
@@ -826,12 +966,12 @@ pub async fn scan_govee_lan(
         }
         if !sent_retry && now >= first_deadline {
             sent_retry = true;
-            let _ = sock.send_to(&payload, mcast_dest).await;
+            let _ = send_sock.send_to(&scan_payload, mcast_dest).await;
             for ip in &unicast_targets {
-                let _ = sock
+                let _ = send_sock
                     .send_to(
-                        &payload,
-                        SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_DISCOVERY_PORT)),
+                        &status_payload,
+                        SocketAddr::V4(SocketAddrV4::new(*ip, GOVEE_CONTROL_PORT)),
                     )
                     .await;
             }
@@ -842,18 +982,66 @@ pub async fn scan_govee_lan(
             final_deadline
         };
         let wait = next_stop.saturating_duration_since(now);
-        match tokio::time::timeout(wait, sock.recv_from(&mut buf)).await {
-            Ok(Ok((len, src))) => {
-                if let Some(reply) = parse_govee_scan_response(&buf[..len], src.ip()) {
-                    seen.insert(normalize_device_id(&reply.device_id), reply);
-                }
-            }
-            Ok(Err(_)) => break,
-            Err(_) => continue,
+        let Some((len, src, from_listen)) = recv_either_socket(
+            listen_sock.as_ref(),
+            &send_sock,
+            &mut buf_l,
+            &mut buf_s,
+            wait,
+        )
+        .await
+        else {
+            continue;
+        };
+        let bytes = if from_listen {
+            &buf_l[..len]
+        } else {
+            &buf_s[..len]
+        };
+        if let Some(reply) = parse_govee_scan_response(bytes, src.ip()) {
+            scan_by_ip.insert(reply.ip.clone(), reply);
+        } else if let Some(st) = parse_govee_status_response(bytes) {
+            let ip_str = src.ip().to_string();
+            status_by_ip.insert(ip_str, st);
         }
     }
 
-    seen.into_values().collect()
+    // Synthesize device entries for any cross-VLAN Govee light that replied to :4003 `devStatus`
+    // even when multicast :4001 `scan` did not cross the VLAN boundary.
+    for ip in status_by_ip.keys() {
+        if !scan_by_ip.contains_key(ip) {
+            scan_by_ip.insert(ip.clone(), synthesize_reply_from_dev_status(ip, lan_hints));
+        }
+    }
+
+    // Deduplicate by normalized device_id
+    let mut by_dev_id: BTreeMap<String, GoveeLanScanReply> = BTreeMap::new();
+    for reply in scan_by_ip.into_values() {
+        by_dev_id.insert(normalize_device_id(&reply.device_id), reply);
+    }
+
+    info!(
+        port_4002_bound = listen_sock.is_some(),
+        unicast_targets = unicast_targets.len(),
+        scan_subnets = scan_subnets.len(),
+        discovered = by_dev_id.len(),
+        status_replies = status_by_ip.len(),
+        "Completed Govee Local LAN scan"
+    );
+
+    (by_dev_id.into_values().collect(), status_by_ip)
+}
+
+/// Discovers Govee lights over Local LAN UDP (wrapper returning scan replies).
+pub async fn scan_govee_lan(
+    target_ips: &[String],
+    scan_subnets: &[String],
+    lan_hints: &[NormalizedLanClient],
+    listen_window: Duration,
+) -> Vec<GoveeLanScanReply> {
+    scan_govee_lan_with_status(target_ips, scan_subnets, lan_hints, listen_window)
+        .await
+        .0
 }
 
 #[derive(Debug, Clone)]
@@ -977,16 +1165,24 @@ async fn discover_govee_lights_with_http(
     cfg: &GoveeConfig,
     lan_hints: &[NormalizedLanClient],
 ) -> Vec<DiscoveredGoveeLight> {
-    let lan_replies = scan_govee_lan(
+    let (lan_replies, mut lan_statuses) = scan_govee_lan_with_status(
         &cfg.target_ips,
         &cfg.scan_subnets,
         lan_hints,
-        Duration::from_millis(1400),
+        Duration::from_millis(1600),
     )
     .await;
 
-    let lan_ips: Vec<String> = lan_replies.iter().map(|r| r.ip.clone()).collect();
-    let lan_statuses = query_lan_statuses(&lan_ips, Duration::from_millis(850)).await;
+    // Only follow up with `devStatus` for devices that replied to `scan` without already giving status
+    let missing_status_ips: Vec<String> = lan_replies
+        .iter()
+        .map(|r| r.ip.clone())
+        .filter(|ip| !lan_statuses.contains_key(ip))
+        .collect();
+    if !missing_status_ips.is_empty() {
+        let extra = query_lan_statuses(&missing_status_ips, Duration::from_millis(850)).await;
+        lan_statuses.extend(extra);
+    }
 
     let cloud_devices = if let Some(key) = non_empty_api_key(cfg) {
         match fetch_open_api_devices(http, key).await {
@@ -1022,16 +1218,16 @@ async fn discover_govee_lights_with_http(
         } else {
             (None, None, Some(2700), None, None, None)
         };
-        let mac = lan_hints
+        let hint = lan_hints
             .iter()
-            .find(|cl| cl.ip.as_deref() == Some(r.ip.as_str()))
-            .map(|cl| cl.mac.clone());
+            .find(|cl| cl.ip.as_deref() == Some(r.ip.as_str()));
+        let mac = hint.map(|cl| cl.mac.clone());
         merged.insert(
             key,
             DiscoveredGoveeLight {
                 device_id: r.device_id.clone(),
                 sku: r.sku.clone(),
-                name: friendly_sku_label(&r.sku),
+                name: friendly_name_from_hint_or_ip(&r.ip, &r.sku, hint),
                 ip: Some(r.ip),
                 mac,
                 lan_control: true,
@@ -1831,5 +2027,31 @@ mod tests {
 
         let (r2, g2, b2) = hsv_to_rgb(0.0, 100.0);
         assert_eq!((r2, g2, b2), (255, 0, 0));
+    }
+
+    #[test]
+    fn synthesizes_cross_vlan_govee_from_dev_status_and_unifi_hint() {
+        let hint = NormalizedLanClient {
+            mac: "a4:c1:38:11:22:33".into(),
+            ip: Some("192.168.20.44".into()),
+            hostname: Some("ihoment_H6076_4A2B".into()),
+            vendor: Some("Espressif Inc.".into()),
+            ssid: Some("IoT".into()),
+            vlan_name: Some("IoT".into()),
+            vlan_id: Some(20),
+            rssi_dbm: Some(-52),
+            wired: false,
+            ap_or_switch_id: None,
+            last_seen: chrono::Utc::now(),
+            source_provider: "unifi_network".into(),
+        };
+        let reply = synthesize_reply_from_dev_status("192.168.20.44", std::slice::from_ref(&hint));
+        assert_eq!(reply.ip, "192.168.20.44");
+        assert_eq!(reply.device_id, "A4:C1:38:11:22:33");
+        assert_eq!(reply.sku, "H6076");
+        assert_eq!(
+            friendly_name_from_hint_or_ip(&reply.ip, &reply.sku, Some(&hint)),
+            "Govee Floor Lamp (H6076)"
+        );
     }
 }

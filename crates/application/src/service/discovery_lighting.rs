@@ -232,6 +232,9 @@ impl AppService {
             }
         }
 
+        let live_clients = self.runtime.list_lan_clients();
+        self.registry.broadcast_lan_clients(&live_clients);
+
         let cfg_val =
             serde_json::to_value(&cfg).map_err(|e| DomainError::Internal(e.to_string()))?;
         let inst = if let Some(ex) = existing {
@@ -384,6 +387,9 @@ impl AppService {
                 cfg.scan_subnets.push(clean);
             }
         }
+
+        let live_clients = self.runtime.list_lan_clients();
+        self.registry.broadcast_lan_clients(&live_clients);
 
         let cfg_val =
             serde_json::to_value(&cfg).map_err(|e| DomainError::Internal(e.to_string()))?;
