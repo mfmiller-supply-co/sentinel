@@ -1,6 +1,16 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, KeyRound, Lightbulb, Loader2, Radar, Sparkles, Wifi } from "lucide-react";
+import {
+    AlertCircle,
+    Check,
+    CheckCircle2,
+    KeyRound,
+    Lightbulb,
+    Loader2,
+    Radar,
+    Sparkles,
+    Wifi,
+} from "lucide-react";
 import { api, type DiscoveredGoveeLight } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -20,6 +30,8 @@ export function GoveeSetupModal({
     const [showAdvanced, setShowAdvanced] = useState(false);
     const [scanning, setScanning] = useState(false);
     const [connecting, setConnecting] = useState(false);
+    const [statusError, setStatusError] = useState<string | null>(null);
+    const [connectedMsg, setConnectedMsg] = useState<string | null>(null);
     const [scannedOnce, setScannedOnce] = useState(false);
     const [found, setFound] = useState<DiscoveredGoveeLight[]>([]);
 
@@ -31,6 +43,8 @@ export function GoveeSetupModal({
 
     const handleScan = async () => {
         setScanning(true);
+        setStatusError(null);
+        setConnectedMsg(null);
         hapticTap("light");
         try {
             const lights = await api.discoverGoveeLights({
@@ -47,7 +61,9 @@ export function GoveeSetupModal({
                 toast.info("No Govee lights replied yet — check LAN Control in the Govee Home app");
             }
         } catch (err) {
-            toast.err(err instanceof Error ? err.message : "Govee discovery failed");
+            const msg = err instanceof Error ? err.message : "Govee discovery failed";
+            setStatusError(msg);
+            toast.err(msg);
         } finally {
             setScanning(false);
         }
@@ -55,6 +71,8 @@ export function GoveeSetupModal({
 
     const handleConnect = async () => {
         setConnecting(true);
+        setStatusError(null);
+        setConnectedMsg(null);
         hapticTap("medium");
         try {
             const targetIps = Array.from(
@@ -68,17 +86,24 @@ export function GoveeSetupModal({
                 target_ips: targetIps,
                 scan_subnets: parseCsv(scanSubnets),
             });
-            hapticTap("success");
-            toast.ok(
+            await Promise.allSettled([
+                qc.invalidateQueries({ queryKey: ["resources"] }),
+                qc.invalidateQueries({ queryKey: ["integrations"] }),
+            ]);
+            const msg =
                 found.length > 0
-                    ? `Connected ${found.length} Govee light${found.length === 1 ? "" : "s"}`
-                    : "Govee integration enabled and syncing",
-            );
-            void qc.invalidateQueries({ queryKey: ["resources"] });
-            void qc.invalidateQueries({ queryKey: ["integrations"] });
-            onOpenChange(false);
+                    ? `Added ${found.length} Govee light${found.length === 1 ? "" : "s"} to Sentinel`
+                    : "Govee integration enabled and syncing";
+            setConnectedMsg(msg);
+            hapticTap("success");
+            toast.ok(msg);
+            window.setTimeout(() => {
+                onOpenChange(false);
+            }, 900);
         } catch (err) {
-            toast.err(err instanceof Error ? err.message : "Could not connect Govee");
+            const msg = err instanceof Error ? err.message : "Could not connect Govee";
+            setStatusError(msg);
+            toast.err(msg);
         } finally {
             setConnecting(false);
         }
@@ -245,29 +270,76 @@ export function GoveeSetupModal({
                     )}
                 </div>
 
+                {/* Inline Progress, Error & Confirmation Feedback */}
+                {connecting && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex items-center gap-2.5 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 px-3.5 py-2.5 text-xs font-medium text-[var(--accent)]"
+                    >
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>
+                            Saving Govee integration and syncing{" "}
+                            {found.length > 0
+                                ? `${found.length} light${found.length === 1 ? "" : "s"}`
+                                : "lights"}
+                            …
+                        </span>
+                    </div>
+                )}
+
+                {statusError && (
+                    <div
+                        role="alert"
+                        className="flex items-start gap-2.5 rounded-2xl border border-[var(--status-err)]/40 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--status-err)]"
+                    >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{statusError}</span>
+                    </div>
+                )}
+
+                {connectedMsg && (
+                    <div
+                        role="status"
+                        className="flex items-center gap-2.5 rounded-2xl border border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--status-ok)]"
+                    >
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span>{connectedMsg}</span>
+                    </div>
+                )}
+
                 {/* Footer */}
                 <div className="flex gap-2 pt-1">
-                    <Button variant="ghost" onClick={() => onOpenChange(false)} className="min-h-[42px]">
-                        Cancel
+                    <Button
+                        variant="ghost"
+                        disabled={connecting}
+                        onClick={() => onOpenChange(false)}
+                        className="min-h-[42px]"
+                    >
+                        {connectedMsg ? "Done" : "Cancel"}
                     </Button>
                     <Button
                         variant="primary"
-                        disabled={connecting}
+                        disabled={connecting || scanning || Boolean(connectedMsg)}
                         onClick={() => void handleConnect()}
                         className="min-h-[42px] flex-1"
                     >
                         {connecting ? (
                             <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : connectedMsg ? (
+                            <CheckCircle2 className="h-4 w-4" />
                         ) : found.length > 0 ? (
                             <Check className="h-4 w-4" />
                         ) : (
                             <Sparkles className="h-4 w-4" />
                         )}
                         {connecting
-                            ? "Connecting…"
-                            : found.length > 0
-                              ? `Add ${found.length} Govee Light${found.length === 1 ? "" : "s"}`
-                              : "Enable Govee Integration"}
+                            ? "Adding & Syncing…"
+                            : connectedMsg
+                              ? "Added!"
+                              : found.length > 0
+                                ? `Add ${found.length} Govee Light${found.length === 1 ? "" : "s"}`
+                                : "Enable Govee Integration"}
                     </Button>
                 </div>
             </div>
