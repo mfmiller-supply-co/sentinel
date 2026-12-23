@@ -42,7 +42,7 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
   echo "Fetching services/sentinel-matter from $REPO_URL…"
   git clone --depth 1 --filter=blob:none --sparse "$REPO_URL" "$TMP_DIR/repo"
-  git -C "$TMP_DIR/repo" sparse-checkout set services/sentinel-matter deploy/sentinel-matter.service
+  git -C "$TMP_DIR/repo" sparse-checkout set services/sentinel-matter
   rm -rf "$INSTALL_DIR/src" "$INSTALL_DIR/dist"
   mkdir -p "$INSTALL_DIR"
   cp -R "$TMP_DIR/repo/services/sentinel-matter/package.json" \
