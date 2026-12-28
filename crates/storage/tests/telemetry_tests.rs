@@ -175,14 +175,25 @@ async fn additive_migration_and_backfill_preserves_observations_and_normalizes_m
         .await
         .unwrap();
 
-    // Revert ONLY the telemetry_points migration so we can seed pre-migration legacy house_observations.
-    db.run(|conn| {
-        conn.revert_last_migration(MIGRATIONS)
-            .map_err(|e| sentinel_storage::StorageError::Migration(e.to_string()))?;
-        Ok(())
-    })
-    .await
-    .unwrap();
+    // Revert back through the telemetry_points migration (migration 13) so we can seed pre-migration legacy house_observations.
+    let reverted_count: usize = db
+        .run(|conn| {
+            let mut count = 0usize;
+            loop {
+                let ver = conn
+                    .revert_last_migration(MIGRATIONS)
+                    .map_err(|e| sentinel_storage::StorageError::Migration(e.to_string()))?;
+                count += 1;
+                if ver.to_string().contains("20261214000013")
+                    || ver.to_string().contains("2026-12-14-000013")
+                {
+                    break;
+                }
+            }
+            Ok(count)
+        })
+        .await
+        .unwrap();
 
     let dangling_resource_id = Uuid::new_v4().to_string();
     let legacy_ts_plus = "2026-12-01T15:30:00+00:00";
@@ -207,9 +218,9 @@ async fn additive_migration_and_backfill_preserves_observations_and_normalizes_m
     .await
     .unwrap();
 
-    // Re-running migrations applies 2026-12-14-000013_telemetry_points/up.sql under PRAGMA foreign_keys = ON.
+    // Re-running migrations re-applies 2026-12-14-000013_telemetry_points/up.sql (and any newer migrations) under PRAGMA foreign_keys = ON.
     let applied = db.run_migrations_sync().unwrap();
-    assert_eq!(applied, 1);
+    assert_eq!(applied, reverted_count);
 
     let (obs_count, rows): (i64, Vec<BackfilledRow>) = db
         .run(|conn| {
@@ -313,15 +324,26 @@ async fn additive_migration_and_backfill_preserves_observations_and_normalizes_m
     assert_eq!(mirrored.len(), 1);
     assert_eq!(mirrored[0].value_num, Some(62.4));
 
-    // Revert migration 13 and re-apply again to confirm idempotent clean roundtrip.
-    db.run(|conn| {
-        conn.revert_last_migration(MIGRATIONS)
-            .map_err(|e| sentinel_storage::StorageError::Migration(e.to_string()))?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    assert_eq!(db.run_migrations_sync().unwrap(), 1);
+    // Revert back through migration 13 and re-apply again to confirm idempotent clean roundtrip.
+    let reverted_again: usize = db
+        .run(|conn| {
+            let mut count = 0usize;
+            loop {
+                let ver = conn
+                    .revert_last_migration(MIGRATIONS)
+                    .map_err(|e| sentinel_storage::StorageError::Migration(e.to_string()))?;
+                count += 1;
+                if ver.to_string().contains("20261214000013")
+                    || ver.to_string().contains("2026-12-14-000013")
+                {
+                    break;
+                }
+            }
+            Ok(count)
+        })
+        .await
+        .unwrap();
+    assert_eq!(db.run_migrations_sync().unwrap(), reverted_again);
 
     let count_after_reapply = db
         .run(|conn| {

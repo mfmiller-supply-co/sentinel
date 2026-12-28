@@ -249,20 +249,63 @@ impl AppService {
             .map(str::to_ascii_lowercase)
             .or_else(|| smart_types.first().cloned());
 
-        let allowed_smart_types: Vec<String> = if is_smart {
-            let effective_types: Vec<String> = if smart_types.is_empty() {
-                primary_smart.iter().cloned().collect()
+        let effective_types: Vec<String> = if smart_types.is_empty() {
+            primary_smart.iter().cloned().collect()
+        } else {
+            smart_types.clone()
+        };
+
+        // Run local Visual Recognition on every person / face / animal smart detection
+        // (even when generic animal alerts are off so Sentinel still builds Visual Memory
+        // and honors per-subject `always` / `quiet` / `mute` alert rules).
+        let vision_det_kind = if is_smart {
+            if effective_types.iter().any(|t| t == "person" || t == "face") {
+                Some("person")
+            } else if effective_types.iter().any(|t| t == "animal") {
+                Some("animal")
             } else {
-                smart_types.clone()
-            };
+                None
+            }
+        } else {
+            None
+        };
+        let vision_outcome = if let Some(vkind) = vision_det_kind {
+            tokio::time::timeout(
+                Duration::from_millis(1800),
+                self.recognize_camera_event(event, vkind),
+            )
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+
+        // If auto-matched to a known person/pet, apply their per-subject notification preference.
+        let vision_force_alert = if let Some(ref vo) = vision_outcome
+            && vo.status == "auto_matched"
+            && let Some(ref mode) = vo.notify_mode
+        {
+            if crate::vision_recognition::should_suppress_push_for_notify_mode(
+                mode,
+                Self::current_local_hour(),
+            ) {
+                return;
+            }
+            mode == "always"
+        } else {
+            false
+        };
+
+        let allowed_smart_types: Vec<String> = if is_smart {
             effective_types
                 .into_iter()
                 .filter(|t| match t.as_str() {
                     "alrmsmoke" | "smoke" | "alrmcmonx" | "co" => true,
-                    "person" | "face" => allow_person,
+                    "person" | "face" => allow_person || vision_force_alert,
                     "package" => allow_package,
                     "vehicle" | "licenseplate" | "license_plate" => allow_vehicle,
-                    "animal" => allow_animal,
+                    "animal" => allow_animal || vision_force_alert,
                     other if other.starts_with("alrm") || other == "speak" || other == "bark" => {
                         allow_audio
                     }
@@ -510,9 +553,24 @@ impl AppService {
             let clip_url = deep_link_url("timeline", true, None);
             let porch_url = deep_link_url("timeline", true, Some("porch_lights"));
             let snooze_url = deep_link_url("timeline", true, Some("snooze_30m"));
+            let (notif_title, notif_body) = if let Some(ref vo) = vision_outcome
+                && vo.status == "auto_matched"
+                && let Some(ref subj_name) = vo.subject_name
+            {
+                let pct = (vo.confidence * 100.0).round() as u32;
+                (
+                    format!("{subj_name} · {label}"),
+                    format!("{subj_name} spotted at {label} ({pct}% match). Tap to view clip."),
+                )
+            } else {
+                (
+                    format!("{primary_label} detected · {label}"),
+                    format!("{detail} spotted at {label}. Tap to view clip."),
+                )
+            };
             PushNotificationPayload {
-                title: format!("{primary_label} detected · {label}"),
-                body: format!("{detail} spotted at {label}. Tap to view clip."),
+                title: notif_title,
+                body: notif_body,
                 url: clip_url.clone(),
                 tag: format!("sentinel-detect-{label}-{primary_key}"),
                 badge_increment: 1,

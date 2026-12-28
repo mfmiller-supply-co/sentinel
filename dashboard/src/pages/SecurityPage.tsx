@@ -9,6 +9,7 @@ import {
     Bell,
     BellOff,
     Bookmark,
+    Brain,
     Camera,
     Check,
     Film,
@@ -30,6 +31,7 @@ import { CameraDetectionsGallery } from "../components/CameraDetectionsGallery";
 import { CameraHardwareDrawer, useCameraSnoozeMap } from "../components/CameraQuickControls";
 import { DoorbellMessageSheet, resourceSupportsMessages } from "../components/DoorbellMessageSheet";
 import { MultiCamSyncModal } from "../components/MultiCamSyncModal";
+import { VisualMemoryPanel } from "../components/VisualMemoryPanel";
 import { cameraSnapshotUrl, type CameraLens } from "../components/SmoothCameraSnapshot";
 import { CameraWallSkeleton } from "../components/StateScreens";
 import { Badge, EmptyState, SegmentedControl } from "../components/ui";
@@ -56,7 +58,7 @@ export function SecurityPage() {
     const [lensByCam, setLensByCam] = useState<Record<string, CameraLens>>({});
     const [reorderMode, setReorderMode] = useState(false);
     const [isDraggingCam, setIsDraggingCam] = useState(false);
-    const [activeView, setActiveView] = useState<"live" | "clips" | "bookmarks" | "log">("live");
+    const [activeView, setActiveView] = useState<"live" | "clips" | "memory" | "bookmarks" | "log">("live");
     const [aiSearchOpen, setAiSearchOpen] = useState(false);
     const { data: savedBookmarks = [] } = useQuery({
         queryKey: ["camera-bookmarks"],
@@ -387,7 +389,7 @@ export function SecurityPage() {
                     size="sm"
                     pill
                     scrollable={false}
-                    className="w-full md:w-[370px]"
+                    className="w-full md:w-[460px]"
                     options={[
                         {
                             value: "live",
@@ -404,6 +406,15 @@ export function SecurityPage() {
                                 <>
                                     <Film className="h-3.5 w-3.5 shrink-0" />
                                     <span>Clips</span>
+                                </>
+                            ),
+                        },
+                        {
+                            value: "memory",
+                            label: (
+                                <>
+                                    <Brain className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Memory</span>
                                 </>
                             ),
                         },
@@ -825,6 +836,8 @@ export function SecurityPage() {
                         description="Connect a camera integration to browse smart detection clips."
                     />
                 )
+            ) : activeView === "memory" ? (
+                <VisualMemoryPanel />
             ) : activeView === "bookmarks" ? (
                 savedBookmarks.length === 0 ? (
                     <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">

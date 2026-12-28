@@ -20,6 +20,7 @@ mod stats_routes;
 mod system_routes;
 mod telemetry_routes;
 mod twin_routes;
+mod vision_routes;
 mod weather_routes;
 mod ws;
 
@@ -34,7 +35,7 @@ pub(crate) use auth_helpers::{
 pub(crate) use static_assets::{serve_embedded_dashboard, serve_guest_only_assets};
 pub(crate) use {
     auth_routes::*, core_routes::*, lifx_hue_routes::*, matter_routes::*, media_routes::*,
-    system_routes::*, telemetry_routes::*,
+    system_routes::*, telemetry_routes::*, vision_routes::*,
 };
 
 use std::sync::Arc;
@@ -372,6 +373,24 @@ pub fn build_router_with_guest_info(
             get(get_matter_commission_job_api),
         )
         .route("/matter/ble-proxy", get(ws_matter_ble_proxy))
+        .route("/vision/status", get(get_vision_status_api))
+        .route(
+            "/vision/subjects",
+            get(list_vision_subjects_api).post(save_vision_subject_api),
+        )
+        .route(
+            "/vision/subjects/sync-household",
+            post(sync_household_vision_subjects_api),
+        )
+        .route("/vision/subjects/{id}", delete(delete_vision_subject_api))
+        .route(
+            "/vision/subjects/{id}/samples",
+            get(list_vision_subject_samples_api),
+        )
+        .route("/vision/samples/{id}", delete(delete_vision_sample_api))
+        .route("/vision/matches", get(list_vision_matches_api))
+        .route("/vision/events/{event_id}/tag", post(tag_vision_event_api))
+        .route("/vision/reindex", post(reindex_vision_samples_api))
         .route("/integrations/lifx/discover", post(discover_lifx_bulbs_api))
         .route("/integrations/lifx/connect", post(connect_lifx_api))
         .route(

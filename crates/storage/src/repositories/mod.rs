@@ -8,11 +8,16 @@ mod homekit_prefs;
 mod integrations_resources;
 mod models;
 pub mod telemetry;
+pub mod vision;
 
 pub use models::*;
 pub use telemetry::{
     TelemetryPointRow, TelemetrySeriesQuery, downsample_and_prune_telemetry_sync,
     insert_telemetry_batch_sync, query_telemetry_series_sync,
+};
+pub use vision::{
+    NewVisionEventMatch, NewVisionSample, NewVisionSubject, VisionEventMatchRecord,
+    VisionSampleRecord, VisionSubjectRecord,
 };
 
 use chrono::{DateTime, Utc};

@@ -1,0 +1,19 @@
+{
+  "name": "sentinel-vision",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Ultra-lean local ONNX visual embedding sidecar (DINOv2-small q8) for Sentinel Household Control Plane",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "tsc && node --test dist/test.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

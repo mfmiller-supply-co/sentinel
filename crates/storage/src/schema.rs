@@ -975,6 +975,57 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    vision_subjects (id) {
+        id -> Text,
+        name -> Text,
+        kind -> Text,
+        household_member_id -> Nullable<Text>,
+        notify_mode -> Text,
+        notes -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    vision_samples (id) {
+        id -> Text,
+        subject_id -> Text,
+        resource_id -> Nullable<Text>,
+        event_id -> Nullable<Text>,
+        detection_kind -> Text,
+        lighting -> Text,
+        embedder_id -> Text,
+        embedding_blob -> Binary,
+        crop_b64 -> Text,
+        is_negative -> Integer,
+        source -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    vision_event_matches (event_id) {
+        event_id -> Text,
+        resource_id -> Text,
+        camera_name -> Text,
+        detection_kind -> Text,
+        lighting -> Text,
+        subject_id -> Nullable<Text>,
+        subject_name -> Nullable<Text>,
+        subject_kind -> Nullable<Text>,
+        confidence -> Double,
+        status -> Text,
+        crop_b64 -> Nullable<Text>,
+        embedder_id -> Text,
+        embedding_blob -> Nullable<Binary>,
+        event_ts_ms -> BigInt,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
 diesel::joinable!(camera_bookmarks -> resources (resource_id));
 diesel::joinable!(device_enrollments -> admin_users (target_user_id));
 diesel::joinable!(access_requests -> admin_users (user_id));
@@ -982,6 +1033,8 @@ diesel::joinable!(ai_chat_messages -> ai_chat_sessions (session_id));
 diesel::joinable!(telemetry_points -> resources (resource_id));
 diesel::joinable!(telemetry_points -> house_assets (asset_id));
 diesel::joinable!(telemetry_points -> integrations (integration_instance_id));
+diesel::joinable!(vision_samples -> vision_subjects (subject_id));
+diesel::joinable!(vision_event_matches -> vision_subjects (subject_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
@@ -1042,4 +1095,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_model_profiles,
     ai_memory_modules,
     telemetry_points,
+    vision_subjects,
+    vision_samples,
+    vision_event_matches,
 );

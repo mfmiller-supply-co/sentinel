@@ -68,6 +68,11 @@ import type {
 import type {
     DiscoveredGoveeLight,
     DiscoveredLifxBulb,
+    VisionEventMatchView,
+    VisionReindexReport,
+    VisionSampleView,
+    VisionStatusResponse,
+    VisionSubjectView,
     MatterCommissionJob,
     MatterStatusResponse,
     ParsedMatterQr,
@@ -438,6 +443,73 @@ export const endpointsCore = {
         }),
     getMatterCommissionJob: (jobId: string) =>
         apiFetch<MatterCommissionJob>(`/api/v1/matter/commission/${encodeURIComponent(jobId)}`),
+
+    // ── Local Visual Recognition & Learning ("Visual Memory") ────────────────
+    getVisionStatus: () => apiFetch<VisionStatusResponse>("/api/v1/vision/status"),
+    listVisionSubjects: () => apiFetch<VisionSubjectView[]>("/api/v1/vision/subjects"),
+    saveVisionSubject: (body: {
+        id?: string | null;
+        name: string;
+        kind: string;
+        household_member_id?: string | null;
+        notify_mode: string;
+        notes?: string | null;
+    }) =>
+        apiFetch<VisionSubjectView>("/api/v1/vision/subjects", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    deleteVisionSubject: (id: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(`/api/v1/vision/subjects/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+        }),
+    syncHouseholdVisionSubjects: () =>
+        apiFetch<VisionSubjectView[]>("/api/v1/vision/subjects/sync-household", {
+            method: "POST",
+        }),
+    listVisionSubjectSamples: (subjectId: string) =>
+        apiFetch<VisionSampleView[]>(`/api/v1/vision/subjects/${encodeURIComponent(subjectId)}/samples`),
+    deleteVisionSample: (sampleId: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(`/api/v1/vision/samples/${encodeURIComponent(sampleId)}`, {
+            method: "DELETE",
+        }),
+    listVisionMatches: (params?: {
+        event_ids?: string[];
+        subject_id?: string;
+        status?: string;
+        limit?: number;
+    }) => {
+        const sp = new URLSearchParams();
+        if (params?.event_ids && params.event_ids.length > 0) {
+            sp.set("event_ids", params.event_ids.join(","));
+        }
+        if (params?.subject_id) sp.set("subject_id", params.subject_id);
+        if (params?.status) sp.set("status", params.status);
+        if (params?.limit) sp.set("limit", String(params.limit));
+        const qs = sp.toString();
+        return apiFetch<VisionEventMatchView[]>(`/api/v1/vision/matches${qs ? `?${qs}` : ""}`);
+    },
+    tagVisionEvent: (
+        eventId: string,
+        body: {
+            resource_id: string;
+            subject_id?: string | null;
+            create_subject_name?: string | null;
+            create_subject_kind?: string | null;
+            negative_subject_id?: string | null;
+            ignore?: boolean;
+            detection_kind?: string | null;
+            start_ms?: number | null;
+        },
+    ) =>
+        apiFetch<VisionEventMatchView>(`/api/v1/vision/events/${encodeURIComponent(eventId)}/tag`, {
+            method: "POST",
+            body: JSON.stringify(body),
+        }),
+    reindexVisionSamples: () =>
+        apiFetch<VisionReindexReport>("/api/v1/vision/reindex", {
+            method: "POST",
+        }),
 
     // ── Govee Local LAN & Open API Setup ─────────────────────────────────────
     discoverGoveeLights: (body?: {

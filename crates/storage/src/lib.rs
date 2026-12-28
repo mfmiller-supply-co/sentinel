@@ -28,10 +28,11 @@ pub use policy_repo::{
 pub use pool::{Database, DatabaseConfig, DatabaseDiagnostics, StorageError, StorageResult};
 pub use repositories::{
     AdminUserRecord, AuditRecord, HomeKitBridgeRecord, HomeKitPairingRecord,
-    HomeKitPublishedAccessory, LinkedDeviceRecord, PushSubscriptionRecord, SessionRecord, Store,
-    TelemetryPointRow, TelemetrySeriesQuery, UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord,
-    UserPasskeyRecord, downsample_and_prune_telemetry_sync, insert_telemetry_batch_sync,
-    query_telemetry_series_sync,
+    HomeKitPublishedAccessory, LinkedDeviceRecord, NewVisionEventMatch, NewVisionSample,
+    NewVisionSubject, PushSubscriptionRecord, SessionRecord, Store, TelemetryPointRow,
+    TelemetrySeriesQuery, UpdateLinkedDevicePatch, UpsertLinkedDeviceRecord, UserPasskeyRecord,
+    VisionEventMatchRecord, VisionSampleRecord, VisionSubjectRecord,
+    downsample_and_prune_telemetry_sync, insert_telemetry_batch_sync, query_telemetry_series_sync,
 };
 pub use stats_repo::{
     ClimateStats, DailyStatPoint, DayHighlight, HourlyRhythmPoint, HouseholdStatsReport,

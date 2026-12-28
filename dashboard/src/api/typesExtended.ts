@@ -808,3 +808,66 @@ export interface DiscoveredGoveeLight {
     wifi_version?: string | null;
     ble_version?: string | null;
 }
+
+export interface VisionStatusResponse {
+    onnx_sidecar_url: string;
+    onnx_sidecar_ready: boolean;
+    onnx_models: string[];
+    active_embedder: string;
+    subject_count: number;
+    sample_count: number;
+    needs_reindex_count: number;
+    untagged_count: number;
+}
+
+export interface VisionSubjectView {
+    id: string;
+    name: string;
+    kind: "person" | "pet" | "wildlife" | "regular" | string;
+    household_member_id?: string | null;
+    notify_mode: "always" | "normal" | "quiet" | "mute" | string;
+    notes?: string | null;
+    sample_count: number;
+    negative_count: number;
+    preview_crops: string[];
+    created_at: string;
+    updated_at: string;
+}
+
+export interface VisionSampleView {
+    id: string;
+    subject_id: string;
+    resource_id?: string | null;
+    event_id?: string | null;
+    detection_kind: string;
+    lighting: "day" | "night_ir" | string;
+    embedder_id: string;
+    crop_b64: string;
+    is_negative: boolean;
+    source: string;
+    created_at: string;
+}
+
+export interface VisionEventMatchView {
+    event_id: string;
+    resource_id: string;
+    camera_name: string;
+    detection_kind: string;
+    lighting: "day" | "night_ir" | string;
+    subject_id?: string | null;
+    subject_name?: string | null;
+    subject_kind?: string | null;
+    confidence: number;
+    status: "auto_matched" | "suggested" | "confirmed" | "unknown" | "ignored" | string;
+    crop_b64?: string | null;
+    embedder_id: string;
+    event_ts_ms: number;
+    updated_at: string;
+}
+
+export interface VisionReindexReport {
+    embedder_id: string;
+    total_samples: number;
+    reindexed: number;
+    failed: number;
+}

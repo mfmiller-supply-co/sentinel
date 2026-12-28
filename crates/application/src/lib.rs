@@ -16,6 +16,7 @@ pub mod pwa_service;
 pub mod runtime_state;
 pub mod schema_validate;
 pub mod service;
+pub mod vision_recognition;
 pub mod watchdog;
 
 pub use ai_agent::{
@@ -92,6 +93,11 @@ pub use service::{
     HouseholdMemberSummary, RoleSummary, SaveHouseholdMemberRequest, SaveRoleRequest,
     SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
     UserAccountSummary, extract_resource_telemetry_samples,
+};
+pub use vision_recognition::{
+    BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, SaveVisionSubjectRequest,
+    TagVisionEventRequest, VisionEventMatchView, VisionRecognitionOutcome, VisionReindexReport,
+    VisionSampleView, VisionStatusResponse, VisionSubjectView,
 };
 pub use watchdog::{
     WatchdogCheck, WatchdogHealActionResult, WatchdogHealRequest, WatchdogHealResponse,
