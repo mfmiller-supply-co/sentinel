@@ -1,24 +1,28 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
     Bell,
     Car,
-    Check,
     Download,
     Film,
     Loader2,
     Package,
     PawPrint,
     Play,
-    Plus,
     RefreshCw,
     Tag,
     User,
-    X,
 } from "lucide-react";
-import { api, type CameraTimelineEvent, type Resource, type VisionEventMatchView } from "../api/client";
+import {
+    api,
+    type CameraTimelineEvent,
+    type DetectedObjectBox,
+    type Resource,
+    type VisionEventMatchView,
+} from "../api/client";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { ClipTagStudioModal, type StudioClipItem } from "./ClipTagStudioModal";
 
 type ClipKind = "person" | "package" | "vehicle" | "animal" | "ring" | "motion";
 type ClipFilter = "all" | "smart" | "person" | "package" | "vehicle" | "animal" | "ring";
@@ -29,9 +33,49 @@ interface GalleryClip {
     startMs: number;
     endMs: number | null;
     hasThumbnail: boolean;
+    detectedBoxes: DetectedObjectBox[];
     kind: ClipKind;
     label: string;
     color: string;
+}
+
+function summarizeMatchesLabel(
+    matches: VisionEventMatchView[],
+    fallbackLabel: string,
+): { label: string; isConfirmed: boolean; count: number } {
+    const confirmed: string[] = [];
+    const suggested: string[] = [];
+    const seen = new Set<string>();
+    for (const m of matches) {
+        if (!m.subject_name) continue;
+        const key = m.subject_id ?? m.subject_name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (m.status === "confirmed" || m.status === "auto_matched") {
+            confirmed.push(m.subject_name);
+        } else if (m.status === "suggested") {
+            suggested.push(m.subject_name);
+        }
+    }
+    const firstConfirmed = confirmed[0];
+    if (confirmed.length === 1 && firstConfirmed) {
+        return { label: firstConfirmed, isConfirmed: true, count: 1 };
+    }
+    if (confirmed.length === 2 && firstConfirmed && confirmed[1]) {
+        return { label: `${firstConfirmed} & ${confirmed[1]}`, isConfirmed: true, count: 2 };
+    }
+    if (confirmed.length > 2 && firstConfirmed) {
+        return {
+            label: `${firstConfirmed} +${confirmed.length - 1}`,
+            isConfirmed: true,
+            count: confirmed.length,
+        };
+    }
+    const firstSuggested = suggested[0];
+    if (firstSuggested) {
+        return { label: `${firstSuggested}?`, isConfirmed: false, count: suggested.length };
+    }
+    return { label: fallbackLabel, isConfirmed: false, count: 0 };
 }
 
 function classifyEvent(ev: CameraTimelineEvent): {
@@ -103,7 +147,6 @@ export function CameraDetectionsGallery({
     cameras: Resource[];
     onSelectClip: (cam: Resource, timestampMs: number, eventId: string) => void;
 }) {
-    const qc = useQueryClient();
     const [windowHours, setWindowHours] = useState<6 | 24 | 72>(24);
     const [anchorNow, setAnchorNow] = useState<number>(() => Date.now());
     const [filter, setFilter] = useState<ClipFilter>("smart");
@@ -111,8 +154,7 @@ export function CameraDetectionsGallery({
     const [subjectFilter, setSubjectFilter] = useState<string>("all");
     const [showCount, setShowCount] = useState<number>(12);
     const [savingClipKey, setSavingClipKey] = useState<string | null>(null);
-    const [taggingClipId, setTaggingClipId] = useState<string | null>(null);
-    const [newTagName, setNewTagName] = useState("");
+    const [studioEventId, setStudioEventId] = useState<string | null>(null);
 
     const { data: visionSubjects = [] } = useQuery({
         queryKey: ["vision-subjects"],
@@ -120,37 +162,20 @@ export function CameraDetectionsGallery({
         staleTime: 30_000,
     });
     const { data: visionMatches = [] } = useQuery({
-        queryKey: ["vision-matches", "gallery"],
-        queryFn: () => api.listVisionMatches({ limit: 150 }),
+        queryKey: ["vision-gallery-matches"],
+        queryFn: () => api.listVisionMatches({ limit: 250 }),
         staleTime: 20_000,
     });
 
-    const matchByEventId = useMemo(() => {
-        const map = new Map<string, VisionEventMatchView>();
+    const matchesByEventId = useMemo(() => {
+        const map = new Map<string, VisionEventMatchView[]>();
         for (const m of visionMatches) {
-            map.set(m.event_id, m);
+            const list = map.get(m.event_id);
+            if (list) list.push(m);
+            else map.set(m.event_id, [m]);
         }
         return map;
     }, [visionMatches]);
-
-    const tagMut = useMutation({
-        mutationFn: (vars: { eventId: string; body: Parameters<typeof api.tagVisionEvent>[1] }) =>
-            api.tagVisionEvent(vars.eventId, vars.body),
-        onSuccess: (updated) => {
-            hapticTap("success");
-            toast.ok(
-                updated.status === "ignored"
-                    ? "Clip ignored"
-                    : `Tagged as ${updated.subject_name ?? "known"} — Sentinel will recognize them`,
-            );
-            setTaggingClipId(null);
-            setNewTagName("");
-            void qc.invalidateQueries({ queryKey: ["vision-matches"] });
-            void qc.invalidateQueries({ queryKey: ["vision-subjects"] });
-            void qc.invalidateQueries({ queryKey: ["vision-status"] });
-        },
-        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not tag clip"),
-    });
 
     const handleShareGalleryClip = async (clip: GalleryClip) => {
         const key = `${clip.camera.id}-${clip.id}`;
@@ -229,6 +254,7 @@ export function CameraDetectionsGallery({
                     startMs: ev.start_ms,
                     endMs: ev.end_ms ?? null,
                     hasThumbnail: ev.has_thumbnail,
+                    detectedBoxes: ev.detected_boxes ?? [],
                     kind: cls.kind,
                     label: cls.label,
                     color: cls.color,
@@ -276,12 +302,38 @@ export function CameraDetectionsGallery({
         if (subjectFilter === "__unknown__") {
             return base.filter((c) => {
                 if (c.kind !== "person" && c.kind !== "animal") return false;
-                const m = matchByEventId.get(c.id);
-                return !m || m.status === "unknown" || m.status === "suggested";
+                const ms = matchesByEventId.get(c.id) ?? [];
+                return !ms.some((m) => m.status === "confirmed" || m.status === "auto_matched");
             });
         }
-        return base.filter((c) => matchByEventId.get(c.id)?.subject_id === subjectFilter);
-    }, [clips, filter, matchByEventId, subjectFilter]);
+        return base.filter((c) =>
+            (matchesByEventId.get(c.id) ?? []).some((m) => m.subject_id === subjectFilter),
+        );
+    }, [clips, filter, matchesByEventId, subjectFilter]);
+
+    const taggableStudioClips = useMemo<StudioClipItem[]>(
+        () =>
+            filteredClips
+                .filter(
+                    (c): c is GalleryClip & { kind: "person" | "animal" } =>
+                        c.kind === "person" || c.kind === "animal",
+                )
+                .map((c) => ({
+                    eventId: c.id,
+                    resourceId: c.camera.id,
+                    cameraName: c.camera.name,
+                    startMs: c.startMs,
+                    detectionKind: c.kind,
+                    detectedBoxes: c.detectedBoxes,
+                    hasThumbnail: c.hasThumbnail,
+                })),
+        [filteredClips],
+    );
+
+    const studioInitialIndex = useMemo(() => {
+        if (!studioEventId) return -1;
+        return taggableStudioClips.findIndex((c) => c.eventId === studioEventId);
+    }, [studioEventId, taggableStudioClips]);
 
     const handleRefresh = () => {
         setAnchorNow(Date.now());
@@ -452,22 +504,9 @@ export function CameraDetectionsGallery({
                             const clipKey = `${clip.camera.id}-${clip.id}`;
                             const isSaving = savingClipKey === clipKey;
                             const isTaggable = clip.kind === "person" || clip.kind === "animal";
-                            const match = isTaggable ? matchByEventId.get(clip.id) : undefined;
-                            const isTagOpen = taggingClipId === clip.id;
-                            const relevantSubjects = visionSubjects.filter((s) =>
-                                clip.kind === "animal"
-                                    ? s.kind === "pet" || s.kind === "wildlife"
-                                    : s.kind === "person" || s.kind === "regular",
-                            );
-                            const chipList = relevantSubjects.length > 0 ? relevantSubjects : visionSubjects;
-                            const badgeLabel =
-                                match &&
-                                match.subject_name &&
-                                (match.status === "confirmed" || match.status === "auto_matched")
-                                    ? match.subject_name
-                                    : match && match.subject_name && match.status === "suggested"
-                                      ? `${match.subject_name}?`
-                                      : clip.label;
+                            const clipMatches = isTaggable ? (matchesByEventId.get(clip.id) ?? []) : [];
+                            const summary = summarizeMatchesLabel(clipMatches, clip.label);
+                            const badgeLabel = summary.label;
                             return (
                                 <div
                                     key={clipKey}
@@ -541,18 +580,18 @@ export function CameraDetectionsGallery({
                                                 type="button"
                                                 onClick={() => {
                                                     hapticTap("light");
-                                                    setTaggingClipId(isTagOpen ? null : clip.id);
-                                                    setNewTagName("");
+                                                    setStudioEventId(clip.id);
                                                 }}
-                                                aria-label={`Tag who is in ${clip.camera.name} clip`}
-                                                title="Teach Sentinel who this is"
-                                                className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 ${
-                                                    isTagOpen || match?.status === "confirmed"
-                                                        ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                aria-label={`Tag people or pets in ${clip.camera.name} clip`}
+                                                title="Open Clip Tagging Studio"
+                                                className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition active:scale-95 ${
+                                                    summary.isConfirmed
+                                                        ? "border-[var(--status-ok)]/50 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                         : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
                                                 }`}
                                             >
-                                                <Tag className="h-3.5 w-3.5" />
+                                                <Tag className="h-3 w-3" />
+                                                <span>{summary.isConfirmed ? "Edit" : "Tag"}</span>
                                             </button>
                                         )}
                                         <button
@@ -570,103 +609,6 @@ export function CameraDetectionsGallery({
                                             )}
                                         </button>
                                     </div>
-
-                                    {isTaggable && isTagOpen && (
-                                        <div className="space-y-1.5 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/80 px-2.5 py-2 text-[11px]">
-                                            <div className="flex items-center justify-between">
-                                                <span className="font-semibold text-[var(--text-secondary)]">
-                                                    Who is this?
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setTaggingClipId(null)}
-                                                    aria-label="Close tagger"
-                                                    className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                                >
-                                                    <X className="h-3 w-3" />
-                                                </button>
-                                            </div>
-                                            {match?.status === "suggested" &&
-                                                match.subject_id &&
-                                                match.subject_name && (
-                                                    <button
-                                                        type="button"
-                                                        disabled={tagMut.isPending}
-                                                        onClick={() =>
-                                                            tagMut.mutate({
-                                                                eventId: clip.id,
-                                                                body: {
-                                                                    resource_id: clip.camera.id,
-                                                                    subject_id: match.subject_id,
-                                                                    detection_kind: clip.kind,
-                                                                    start_ms: clip.startMs,
-                                                                },
-                                                            })
-                                                        }
-                                                        className="inline-flex h-7 w-full cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--accent)] px-2.5 font-semibold text-[var(--accent-fg)]"
-                                                    >
-                                                        <Check className="h-3 w-3" /> Confirm{" "}
-                                                        {match.subject_name}
-                                                    </button>
-                                                )}
-                                            <div className="flex flex-wrap gap-1">
-                                                {chipList.slice(0, 5).map((s) => (
-                                                    <button
-                                                        key={s.id}
-                                                        type="button"
-                                                        disabled={tagMut.isPending}
-                                                        onClick={() =>
-                                                            tagMut.mutate({
-                                                                eventId: clip.id,
-                                                                body: {
-                                                                    resource_id: clip.camera.id,
-                                                                    subject_id: s.id,
-                                                                    negative_subject_id:
-                                                                        match?.subject_id &&
-                                                                        match.subject_id !== s.id
-                                                                            ? match.subject_id
-                                                                            : null,
-                                                                    detection_kind: clip.kind,
-                                                                    start_ms: clip.startMs,
-                                                                },
-                                                            })
-                                                        }
-                                                        className="inline-flex h-6 cursor-pointer items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                                                    >
-                                                        {s.name}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                            <div className="flex gap-1">
-                                                <input
-                                                    value={newTagName}
-                                                    onChange={(e) => setNewTagName(e.target.value)}
-                                                    placeholder="New name…"
-                                                    className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                                                />
-                                                <button
-                                                    type="button"
-                                                    disabled={!newTagName.trim() || tagMut.isPending}
-                                                    onClick={() =>
-                                                        tagMut.mutate({
-                                                            eventId: clip.id,
-                                                            body: {
-                                                                resource_id: clip.camera.id,
-                                                                create_subject_name: newTagName.trim(),
-                                                                create_subject_kind:
-                                                                    clip.kind === "animal" ? "pet" : "person",
-                                                                detection_kind: clip.kind,
-                                                                start_ms: clip.startMs,
-                                                            },
-                                                        })
-                                                    }
-                                                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg bg-[var(--accent)] px-2 font-semibold text-[var(--accent-fg)] disabled:opacity-45"
-                                                >
-                                                    <Plus className="h-3 w-3" /> Save
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
                                 </div>
                             );
                         })}
@@ -684,6 +626,14 @@ export function CameraDetectionsGallery({
                         </div>
                     )}
                 </>
+            )}
+
+            {studioInitialIndex >= 0 && (
+                <ClipTagStudioModal
+                    clips={taggableStudioClips}
+                    initialIndex={studioInitialIndex}
+                    onClose={() => setStudioEventId(null)}
+                />
             )}
         </div>
     );

@@ -820,6 +820,13 @@ export interface VisionStatusResponse {
     untagged_count: number;
 }
 
+export interface NormalizedCropBox {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+}
+
 export interface VisionSubjectView {
     id: string;
     name: string;
@@ -828,6 +835,8 @@ export interface VisionSubjectView {
     notify_mode: "always" | "normal" | "quiet" | "mute" | string;
     notes?: string | null;
     sample_count: number;
+    day_sample_count: number;
+    night_ir_sample_count: number;
     negative_count: number;
     preview_crops: string[];
     created_at: string;
@@ -849,7 +858,13 @@ export interface VisionSampleView {
 }
 
 export interface VisionEventMatchView {
+    id: string;
     event_id: string;
+    box_index: number;
+    box_x?: number | null;
+    box_y?: number | null;
+    box_w?: number | null;
+    box_h?: number | null;
     resource_id: string;
     camera_name: string;
     detection_kind: string;

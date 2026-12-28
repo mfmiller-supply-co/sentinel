@@ -60,6 +60,14 @@ pub struct VisionStatusResponse {
     pub untagged_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct NormalizedCropBox {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionSubjectView {
     pub id: String,
@@ -69,6 +77,8 @@ pub struct VisionSubjectView {
     pub notify_mode: String,
     pub notes: Option<String>,
     pub sample_count: usize,
+    pub day_sample_count: usize,
+    pub night_ir_sample_count: usize,
     pub negative_count: usize,
     pub preview_crops: Vec<String>,
     pub created_at: String,
@@ -92,7 +102,13 @@ pub struct VisionSampleView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionEventMatchView {
+    pub id: String,
     pub event_id: String,
+    pub box_index: i32,
+    pub box_x: Option<f64>,
+    pub box_y: Option<f64>,
+    pub box_w: Option<f64>,
+    pub box_h: Option<f64>,
     pub resource_id: String,
     pub camera_name: String,
     pub detection_kind: String,
@@ -131,6 +147,10 @@ fn default_notify_mode() -> String {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TagVisionEventRequest {
     pub resource_id: ResourceId,
+    pub match_id: Option<String>,
+    pub box_index: Option<i32>,
+    pub crop_box: Option<NormalizedCropBox>,
+    pub image_source: Option<String>,
     pub subject_id: Option<String>,
     pub create_subject_name: Option<String>,
     pub create_subject_kind: Option<String>,
@@ -305,46 +325,104 @@ pub fn classify_crop_lighting(img: &DynamicImage) -> String {
     }
 }
 
-/// Decodes raw JPEG bytes, crops tightly around the best matching Protect bounding box (if present),
-/// generates a compact 160×160 JPEG preview, and classifies `day` vs `night_ir`.
-pub fn prepare_subject_crop(
-    jpeg_bytes: &[u8],
+fn crop_box_iou(a: &NormalizedCropBox, b: &NormalizedCropBox) -> f64 {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    let inter = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = (a.w * a.h).max(1e-6);
+    let area_b = (b.w * b.h).max(1e-6);
+    inter / (area_a + area_b - inter).max(1e-6)
+}
+
+/// Converts Protect `detected_boxes` into up to 6 deduplicated `(detection_kind, NormalizedCropBox)`
+/// entries covering every `person`, `face`, and `animal` in the frame.
+#[must_use]
+pub fn extract_subject_boxes(
     detected_boxes: &[DetectedObjectBox],
-    target_kind: &str,
+) -> Vec<(String, NormalizedCropBox)> {
+    let mut candidates: Vec<(String, NormalizedCropBox, f64)> = detected_boxes
+        .iter()
+        .filter_map(|b| {
+            let raw_t = b.object_type.trim().to_ascii_lowercase();
+            let norm = match raw_t.as_str() {
+                "person" => "person",
+                "face" => "face",
+                "animal" | "pet" => "animal",
+                _ => return None,
+            };
+            let bw = f64::from(b.w).clamp(0.04, 1.0);
+            let bh = f64::from(b.h).clamp(0.04, 1.0);
+            let pad_x = bw * 0.08;
+            let pad_y = bh * 0.08;
+            let left = (f64::from(b.u) - bw * 0.5 - pad_x).clamp(0.0, 0.96);
+            let top = (f64::from(b.v_bottom) - bh - pad_y).clamp(0.0, 0.96);
+            let right = (f64::from(b.u) + bw * 0.5 + pad_x).clamp(left + 0.04, 1.0);
+            let bottom = (f64::from(b.v_bottom) + pad_y).clamp(top + 0.04, 1.0);
+            let score = f64::from(b.confidence.unwrap_or(50)) + (bw * bh) * 10.0;
+            Some((
+                norm.to_string(),
+                NormalizedCropBox {
+                    x: left,
+                    y: top,
+                    w: (right - left).clamp(0.04, 1.0),
+                    h: (bottom - top).clamp(0.04, 1.0),
+                },
+                score,
+            ))
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut kept: Vec<(String, NormalizedCropBox)> = Vec::new();
+    for (kind, box_rect, _) in candidates {
+        let dup = kept.iter().any(|(k, existing)| {
+            detection_kinds_compatible(k, &kind) && crop_box_iou(existing, &box_rect) > 0.65
+        });
+        if !dup {
+            kept.push((kind, box_rect));
+            if kept.len() >= 6 {
+                break;
+            }
+        }
+    }
+    kept
+}
+
+/// Crops an already-decoded image using an optional normalized `(x, y, w, h)` box (`0..1`),
+/// generates a 160×160 JPEG preview, and classifies `day` vs `night_ir`.
+pub fn crop_image_by_box(
+    img: &DynamicImage,
+    crop_box: Option<&NormalizedCropBox>,
 ) -> Result<PreparedCrop, String> {
-    let img = image::load_from_memory(jpeg_bytes).map_err(|e| format!("decode image: {e}"))?;
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err("empty image dimensions".into());
     }
 
-    let wanted = normalize_detection_kind(target_kind);
-    let chosen_box = detected_boxes
-        .iter()
-        .find(|b| detection_kinds_compatible(&b.object_type, &wanted))
-        .or_else(|| detected_boxes.first());
-
-    let cropped = if let Some(b) = chosen_box {
-        let bw = f64::from(b.w).clamp(0.05, 1.0);
-        let bh = f64::from(b.h).clamp(0.05, 1.0);
-        let pad_x = bw * 0.12;
-        let pad_y = bh * 0.12;
-        let left = f64::from(b.u) - bw * 0.5;
-        let top = f64::from(b.v_bottom) - bh;
-        let x0 = ((left - pad_x).clamp(0.0, 0.95) * f64::from(w)).floor() as u32;
-        let y0 = ((top - pad_y).clamp(0.0, 0.95) * f64::from(h)).floor() as u32;
-        let x1 = ((left + bw + pad_x).clamp(0.05, 1.0) * f64::from(w)).ceil() as u32;
-        let y1 = ((top + bh + pad_y).clamp(0.05, 1.0) * f64::from(h)).ceil() as u32;
+    let cropped = if let Some(b) = crop_box {
+        let bx = b.x.clamp(0.0, 0.95);
+        let by = b.y.clamp(0.0, 0.95);
+        let bw = b.w.clamp(0.04, 1.0 - bx);
+        let bh = b.h.clamp(0.04, 1.0 - by);
+        let x0 = (bx * f64::from(w)).floor() as u32;
+        let y0 = (by * f64::from(h)).floor() as u32;
+        let x1 = ((bx + bw).clamp(0.04, 1.0) * f64::from(w)).ceil() as u32;
+        let y1 = ((by + bh).clamp(0.04, 1.0) * f64::from(h)).ceil() as u32;
         let cw = x1.saturating_sub(x0).max(16).min(w.saturating_sub(x0));
         let ch = y1.saturating_sub(y0).max(16).min(h.saturating_sub(y0));
         if cw >= 16 && ch >= 16 {
             img.crop_imm(x0, y0, cw, ch)
         } else {
-            img
+            img.clone()
         }
     } else {
-        // Protect thumbnails are already pre-cropped around the subject; preserve full frame.
-        img
+        img.clone()
     };
 
     let lighting = classify_crop_lighting(&cropped);
@@ -361,6 +439,24 @@ pub fn prepare_subject_crop(
         crop_b64,
         lighting,
     })
+}
+
+/// Decodes raw JPEG bytes, crops tightly around the best matching Protect bounding box (if present),
+/// generates a compact 160×160 JPEG preview, and classifies `day` vs `night_ir`.
+pub fn prepare_subject_crop(
+    jpeg_bytes: &[u8],
+    detected_boxes: &[DetectedObjectBox],
+    target_kind: &str,
+) -> Result<PreparedCrop, String> {
+    let img = image::load_from_memory(jpeg_bytes).map_err(|e| format!("decode image: {e}"))?;
+    let wanted = normalize_detection_kind(target_kind);
+    let extracted = extract_subject_boxes(detected_boxes);
+    let chosen = extracted
+        .iter()
+        .find(|(k, _)| detection_kinds_compatible(k, &wanted))
+        .or_else(|| extracted.first())
+        .map(|(_, b)| b);
+    crop_image_by_box(&img, chosen)
 }
 
 /// Pure-Rust zero-dependency 192-dim spatial color + luminance + edge-orientation descriptor.
@@ -599,6 +695,103 @@ pub fn should_suppress_push_for_notify_mode(notify_mode: &str, local_hour: u32) 
     }
 }
 
+/// Evaluates push suppression and force-alert policy across all recognized subjects in an event.
+/// - Suppresses ONLY when every detected subject in the frame is auto-matched AND muted/quiet.
+/// - Forces an alert when any auto-matched subject has `notify_mode == "always"`.
+#[must_use]
+pub fn evaluate_multi_subject_push_policy(
+    outcomes: &[VisionRecognitionOutcome],
+    local_hour: u32,
+) -> (bool, bool) {
+    if outcomes.is_empty() {
+        return (false, false);
+    }
+    let force_alert = outcomes
+        .iter()
+        .any(|o| o.status == "auto_matched" && o.notify_mode.as_deref() == Some("always"));
+    let all_suppressed = outcomes.iter().all(|o| {
+        o.status == "auto_matched"
+            && o.notify_mode
+                .as_deref()
+                .is_some_and(|m| should_suppress_push_for_notify_mode(m, local_hour))
+    });
+    (all_suppressed && !force_alert, force_alert)
+}
+
+/// Formats a clean push notification `(title, body)` for one or more recognized subjects in a clip.
+#[must_use]
+pub fn format_multi_subject_push_copy(
+    outcomes: &[VisionRecognitionOutcome],
+    camera_label: &str,
+) -> Option<(String, String)> {
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut matched: Vec<(&str, f64)> = Vec::new();
+    let mut unknown_count = 0usize;
+
+    for o in outcomes {
+        if o.status == "auto_matched"
+            && let Some(ref name) = o.subject_name
+        {
+            let key = o
+                .subject_id
+                .clone()
+                .unwrap_or_else(|| name.to_ascii_lowercase());
+            if seen_ids.insert(key) {
+                matched.push((name.as_str(), o.confidence));
+            }
+        } else {
+            unknown_count += 1;
+        }
+    }
+
+    if matched.is_empty() {
+        return None;
+    }
+
+    let names: Vec<&str> = matched.iter().map(|(n, _)| *n).collect();
+    let joined_title = match names.as_slice() {
+        [only] => (*only).to_string(),
+        [a, b] => format!("{a} & {b}"),
+        many => {
+            let head = &many[..many.len() - 1];
+            let last = many[many.len() - 1];
+            format!("{} & {last}", head.join(", "))
+        }
+    };
+
+    if unknown_count > 0 {
+        let suffix = if unknown_count == 1 {
+            "+ 1 other".to_string()
+        } else {
+            format!("+ {unknown_count} others")
+        };
+        let title = format!("{joined_title} {suffix} · {camera_label}");
+        let body = format!(
+            "{joined_title} and {unknown_count} unrecognized {} spotted at {camera_label}. Tap to view clip.",
+            if unknown_count == 1 {
+                "subject"
+            } else {
+                "subjects"
+            }
+        );
+        return Some((title, body));
+    }
+
+    if matched.len() == 1 {
+        let (only, conf) = matched[0];
+        let pct = (conf * 100.0).round() as u32;
+        return Some((
+            format!("{only} · {camera_label}"),
+            format!("{only} spotted at {camera_label} ({pct}% match). Tap to view clip."),
+        ));
+    }
+
+    Some((
+        format!("{joined_title} · {camera_label}"),
+        format!("{joined_title} spotted at {camera_label}. Tap to view clip."),
+    ))
+}
+
 fn decode_data_url_jpeg(data_url: &str) -> Option<Vec<u8>> {
     let b64 = data_url
         .split_once("base64,")
@@ -609,7 +802,13 @@ fn decode_data_url_jpeg(data_url: &str) -> Option<Vec<u8>> {
 
 fn match_record_to_view(r: VisionEventMatchRecord) -> VisionEventMatchView {
     VisionEventMatchView {
+        id: r.id,
         event_id: r.event_id,
+        box_index: r.box_index,
+        box_x: r.box_x,
+        box_y: r.box_y,
+        box_w: r.box_w,
+        box_h: r.box_h,
         resource_id: r.resource_id,
         camera_name: r.camera_name,
         detection_kind: r.detection_kind,
@@ -729,53 +928,85 @@ impl AppService {
         out
     }
 
-    /// Runs local visual recognition for a live Protect `smart.detected` (`person`/`face`/`animal`) event,
-    /// stores the match record (with crop + embedding for 1-tap learning), and returns the outcome
-    /// for push alert personalization & muting.
+    /// Runs local visual recognition for a live Protect `smart.detected` (`person`/`face`/`animal`) event.
+    /// Crops and evaluates EVERY detected person/animal bounding box independently so multi-subject
+    /// frames (e.g. a household member walking two dogs) produce separate crops, embeddings, and matches.
     pub async fn recognize_camera_event(
         &self,
         event: &DomainEvent,
-        detection_kind: &str,
-    ) -> Option<VisionRecognitionOutcome> {
-        let rid = event.resource_id?;
-        let norm_kind = normalize_detection_kind(detection_kind);
-        let event_id = event
+        fallback_kind: &str,
+    ) -> Vec<VisionRecognitionOutcome> {
+        let Some(rid) = event.resource_id else {
+            return Vec::new();
+        };
+        let norm_fallback = normalize_detection_kind(fallback_kind);
+        let Some(event_id) = event
             .payload
             .get("event_id")
             .or_else(|| event.payload.pointer("/raw/event_id"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())?
-            .to_string();
-
-        let sys = ActorContext::system("vision-recognizer");
-        let jpeg_bytes = match self
-            .fetch_camera_event_thumbnail(&sys, rid, &event_id)
-            .await
-        {
-            Ok(b) if !b.is_empty() => b,
-            _ => match self.fetch_resource_snapshot(&sys, rid, None).await {
-                Ok(b) if !b.is_empty() => b,
-                _ => return None,
-            },
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return Vec::new();
         };
 
-        let boxes: Vec<DetectedObjectBox> = event
+        let event_ts_ms = event
+            .payload
+            .get("start_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| event.timestamp.timestamp_millis());
+
+        let raw_boxes: Vec<DetectedObjectBox> = event
             .payload
             .get("detected_boxes")
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        let extracted_boxes = extract_subject_boxes(&raw_boxes);
 
-        let crop = match prepare_subject_crop(&jpeg_bytes, &boxes, &norm_kind) {
-            Ok(c) => c,
-            Err(e) => {
-                debug!(error = %e, "Failed to prepare vision crop for event {event_id}");
-                return None;
+        let sys = ActorContext::system("vision-recognizer");
+        // Full-frame snapshots align pixel-for-pixel with Protect's normalized detected_boxes;
+        // when no bounding boxes are present, prefer Protect's event thumbnail.
+        let jpeg_bytes = if !extracted_boxes.is_empty() {
+            match self
+                .fetch_resource_snapshot_at(&sys, rid, Some("main"), event_ts_ms)
+                .await
+            {
+                Ok(b) if !b.is_empty() => b,
+                _ => match self.fetch_resource_snapshot(&sys, rid, Some("main")).await {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => match self
+                        .fetch_camera_event_thumbnail(&sys, rid, &event_id)
+                        .await
+                    {
+                        Ok(b) if !b.is_empty() => b,
+                        _ => return Vec::new(),
+                    },
+                },
+            }
+        } else {
+            match self
+                .fetch_camera_event_thumbnail(&sys, rid, &event_id)
+                .await
+            {
+                Ok(b) if !b.is_empty() => b,
+                _ => match self.fetch_resource_snapshot(&sys, rid, Some("main")).await {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => return Vec::new(),
+                },
             }
         };
 
-        let (embedder_id, embedding) = self.embed_crop_best_effort(&crop, &norm_kind).await;
+        let img = match image::load_from_memory(&jpeg_bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                debug!(error = %e, "Failed to decode frame for vision event {event_id}");
+                return Vec::new();
+            }
+        };
+
         let subjects = self.store.list_vision_subjects().await.unwrap_or_default();
         let samples = self
             .store
@@ -784,16 +1015,6 @@ impl AppService {
             .unwrap_or_default();
         let active_members = self.active_home_member_ids().await;
 
-        let decision = match_embedding_against_samples(
-            &embedding,
-            &embedder_id,
-            &norm_kind,
-            &crop.lighting,
-            &subjects,
-            &samples,
-            &active_members,
-        );
-
         let camera_name = event
             .payload
             .get("resource_name")
@@ -801,45 +1022,80 @@ impl AppService {
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| "Camera".to_string());
-        let event_ts_ms = event
-            .payload
-            .get("start_ms")
-            .and_then(Value::as_i64)
-            .unwrap_or_else(|| event.timestamp.timestamp_millis());
         let now = Utc::now().to_rfc3339();
 
-        let record = NewVisionEventMatch {
-            event_id: event_id.clone(),
-            resource_id: rid.to_string(),
-            camera_name,
-            detection_kind: norm_kind,
-            lighting: crop.lighting.clone(),
-            subject_id: decision.subject_id.clone(),
-            subject_name: decision.subject_name.clone(),
-            subject_kind: decision.subject_kind.clone(),
-            confidence: decision.confidence,
-            status: decision.status.clone(),
-            crop_b64: Some(crop.crop_b64),
-            embedder_id,
-            embedding_blob: Some(pack_embedding(&embedding)),
-            event_ts_ms,
-            created_at: now.clone(),
-            updated_at: now,
+        let targets: Vec<(String, Option<NormalizedCropBox>)> = if extracted_boxes.is_empty() {
+            vec![(norm_fallback, None)]
+        } else {
+            extracted_boxes
+                .into_iter()
+                .map(|(k, b)| (k, Some(b)))
+                .collect()
         };
-        if let Err(e) = self.store.upsert_vision_event_match(record).await {
-            warn!(error = %e, "Failed to persist vision event match");
+
+        let mut outcomes = Vec::with_capacity(targets.len());
+        for (idx, (det_kind, box_opt)) in targets.into_iter().enumerate() {
+            let crop = match crop_image_by_box(&img, box_opt.as_ref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    debug!(error = %e, "Failed to crop box #{idx} for event {event_id}");
+                    continue;
+                }
+            };
+            let (embedder_id, embedding) = self.embed_crop_best_effort(&crop, &det_kind).await;
+            let decision = match_embedding_against_samples(
+                &embedding,
+                &embedder_id,
+                &det_kind,
+                &crop.lighting,
+                &subjects,
+                &samples,
+                &active_members,
+            );
+
+            let box_index = idx as i32;
+            let match_id = format!("{event_id}#{box_index}");
+            let record = NewVisionEventMatch {
+                id: match_id,
+                event_id: event_id.clone(),
+                box_index,
+                box_x: box_opt.map(|b| b.x),
+                box_y: box_opt.map(|b| b.y),
+                box_w: box_opt.map(|b| b.w),
+                box_h: box_opt.map(|b| b.h),
+                resource_id: rid.to_string(),
+                camera_name: camera_name.clone(),
+                detection_kind: det_kind,
+                lighting: crop.lighting.clone(),
+                subject_id: decision.subject_id.clone(),
+                subject_name: decision.subject_name.clone(),
+                subject_kind: decision.subject_kind.clone(),
+                confidence: decision.confidence,
+                status: decision.status.clone(),
+                crop_b64: Some(crop.crop_b64),
+                embedder_id,
+                embedding_blob: Some(pack_embedding(&embedding)),
+                event_ts_ms,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            if let Err(e) = self.store.upsert_vision_event_match(record).await {
+                warn!(error = %e, "Failed to persist vision event match");
+            }
+
+            outcomes.push(VisionRecognitionOutcome {
+                event_id: event_id.clone(),
+                subject_id: decision.subject_id,
+                subject_name: decision.subject_name,
+                subject_kind: decision.subject_kind,
+                notify_mode: decision.notify_mode,
+                confidence: decision.confidence,
+                status: decision.status,
+                lighting: crop.lighting,
+            });
         }
 
-        Some(VisionRecognitionOutcome {
-            event_id,
-            subject_id: decision.subject_id,
-            subject_name: decision.subject_name,
-            subject_kind: decision.subject_kind,
-            notify_mode: decision.notify_mode,
-            confidence: decision.confidence,
-            status: decision.status,
-            lighting: crop.lighting,
-        })
+        outcomes
     }
 
     pub async fn get_vision_status(
@@ -919,6 +1175,14 @@ impl AppService {
             .map(|subj| {
                 let list = by_subj.get(&subj.id).cloned().unwrap_or_default();
                 let pos_count = list.iter().filter(|s| s.is_negative == 0).count();
+                let day_count = list
+                    .iter()
+                    .filter(|s| s.is_negative == 0 && s.lighting != "night_ir")
+                    .count();
+                let night_ir_count = list
+                    .iter()
+                    .filter(|s| s.is_negative == 0 && s.lighting == "night_ir")
+                    .count();
                 let neg_count = list.iter().filter(|s| s.is_negative != 0).count();
                 let preview_crops: Vec<String> = list
                     .iter()
@@ -934,6 +1198,8 @@ impl AppService {
                     notify_mode: subj.notify_mode,
                     notes: subj.notes,
                     sample_count: pos_count,
+                    day_sample_count: day_count,
+                    night_ir_sample_count: night_ir_count,
                     negative_count: neg_count,
                     preview_crops,
                     created_at: subj.created_at,
@@ -1001,6 +1267,14 @@ impl AppService {
             notify_mode: saved.notify_mode,
             notes: saved.notes,
             sample_count: samples.iter().filter(|s| s.is_negative == 0).count(),
+            day_sample_count: samples
+                .iter()
+                .filter(|s| s.is_negative == 0 && s.lighting != "night_ir")
+                .count(),
+            night_ir_sample_count: samples
+                .iter()
+                .filter(|s| s.is_negative == 0 && s.lighting == "night_ir")
+                .count(),
             negative_count: samples.iter().filter(|s| s.is_negative != 0).count(),
             preview_crops: samples
                 .iter()
@@ -1125,9 +1399,24 @@ impl AppService {
         Ok(rows.into_iter().map(match_record_to_view).collect())
     }
 
-    /// 1-tap tagging, confirmation, or correction on any camera event clip.
-    /// Fetches & crops the Protect thumbnail on the fly if this event wasn't cached yet,
-    /// stores the learned embedding sample (and optional hard-negative correction), and updates the match.
+    pub async fn delete_vision_event_match(
+        &self,
+        actor: &ActorContext,
+        match_id: &str,
+    ) -> DomainResult<()> {
+        if !actor.has_scope(PermissionScope::Security) && !actor.has_scope(PermissionScope::Admin) {
+            return Err(DomainError::Forbidden(
+                "missing security/admin scope".into(),
+            ));
+        }
+        self.store
+            .delete_vision_event_match(match_id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    /// 1-tap tagging, confirmation, multi-subject crop-box tagging, or correction on any camera event clip.
+    /// Supports tagging multiple people/pets in the same clip by passing `crop_box` or `match_id` / `box_index`.
     pub async fn tag_vision_event(
         &self,
         actor: &ActorContext,
@@ -1144,11 +1433,21 @@ impl AppService {
             return Err(DomainError::Validation("event_id is required".into()));
         }
 
-        let existing_match = self
+        let event_matches = self
             .store
-            .get_vision_event_match(&clean_event_id)
+            .list_vision_event_matches_for_event(&clean_event_id)
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let existing_match = if let Some(ref mid) = req.match_id {
+            event_matches.iter().find(|m| m.id == *mid).cloned()
+        } else if let Some(bidx) = req.box_index {
+            event_matches.iter().find(|m| m.box_index == bidx).cloned()
+        } else if req.crop_box.is_none() {
+            event_matches.first().cloned()
+        } else {
+            None
+        };
 
         let det_kind = req
             .detection_kind
@@ -1157,8 +1456,38 @@ impl AppService {
             .map(normalize_detection_kind)
             .unwrap_or_else(|| "person".into());
 
-        // Resolve or compute crop + embedding
-        let (crop_b64, lighting, embedder_id, embedding_blob) = if let Some(ref em) = existing_match
+        // Determine target match row id & box index (multi-subject safe: new crop boxes get a fresh index)
+        let (target_match_id, target_box_index) = if let Some(ref em) = existing_match {
+            (em.id.clone(), em.box_index)
+        } else if let Some(bidx) = req.box_index {
+            (format!("{clean_event_id}#{bidx}"), bidx)
+        } else if req.crop_box.is_some() {
+            let next_idx = event_matches
+                .iter()
+                .map(|m| m.box_index)
+                .max()
+                .map_or(0, |max_i| max_i + 1);
+            (format!("{clean_event_id}#{next_idx}"), next_idx)
+        } else {
+            (format!("{clean_event_id}#0"), 0)
+        };
+
+        let stored_box = req.crop_box.or_else(|| {
+            existing_match.as_ref().and_then(|em| {
+                Some(NormalizedCropBox {
+                    x: em.box_x?,
+                    y: em.box_y?,
+                    w: em.box_w?,
+                    h: em.box_h?,
+                })
+            })
+        });
+
+        // Resolve or compute crop + embedding. If an explicit crop_box was passed, always re-crop from the
+        // matching source image so user-drawn / box-selected crops are pixel-accurate.
+        let reuse_cached = req.crop_box.is_none();
+        let (crop_b64, lighting, embedder_id, embedding_blob) = if reuse_cached
+            && let Some(ref em) = existing_match
             && let Some(ref crop) = em.crop_b64
             && let Some(ref blob) = em.embedding_blob
             && !blob.is_empty()
@@ -1170,13 +1499,36 @@ impl AppService {
                 blob.clone(),
             )
         } else {
-            let jpeg = self
-                .fetch_camera_event_thumbnail(actor, req.resource_id, &clean_event_id)
-                .await
-                .map_err(|_| {
-                    DomainError::IntegrationUnavailable("could not fetch clip thumbnail".into())
-                })?;
-            let prep = prepare_subject_crop(&jpeg, &[], &det_kind)
+            let prefer_snapshot_at = match req.image_source.as_deref() {
+                Some("thumbnail") => false,
+                Some("snapshot_at") => true,
+                _ => req.crop_box.is_some() && req.start_ms.is_some(),
+            };
+            let jpeg = if prefer_snapshot_at && let Some(ts) = req.start_ms {
+                match self
+                    .fetch_resource_snapshot_at(actor, req.resource_id, Some("main"), ts)
+                    .await
+                {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => self
+                        .fetch_camera_event_thumbnail(actor, req.resource_id, &clean_event_id)
+                        .await
+                        .map_err(|_| {
+                            DomainError::IntegrationUnavailable(
+                                "could not fetch clip snapshot or thumbnail".into(),
+                            )
+                        })?,
+                }
+            } else {
+                self.fetch_camera_event_thumbnail(actor, req.resource_id, &clean_event_id)
+                    .await
+                    .map_err(|_| {
+                        DomainError::IntegrationUnavailable("could not fetch clip thumbnail".into())
+                    })?
+            };
+            let img = image::load_from_memory(&jpeg)
+                .map_err(|e| DomainError::Internal(format!("decode clip image failed: {e}")))?;
+            let prep = crop_image_by_box(&img, stored_box.as_ref())
                 .map_err(|e| DomainError::Internal(format!("crop failed: {e}")))?;
             let (emb_id, vec) = self.embed_crop_best_effort(&prep, &det_kind).await;
             (prep.crop_b64, prep.lighting, emb_id, pack_embedding(&vec))
@@ -1184,6 +1536,8 @@ impl AppService {
 
         let camera_name = if let Some(ref em) = existing_match {
             em.camera_name.clone()
+        } else if let Some(first) = event_matches.first() {
+            first.camera_name.clone()
         } else {
             self.store
                 .get_resource(req.resource_id)
@@ -1194,6 +1548,7 @@ impl AppService {
         let event_ts_ms = req
             .start_ms
             .or_else(|| existing_match.as_ref().map(|m| m.event_ts_ms))
+            .or_else(|| event_matches.first().map(|m| m.event_ts_ms))
             .unwrap_or_else(|| Utc::now().timestamp_millis());
         let now = Utc::now().to_rfc3339();
 
@@ -1224,7 +1579,13 @@ impl AppService {
             let saved = self
                 .store
                 .upsert_vision_event_match(NewVisionEventMatch {
+                    id: target_match_id,
                     event_id: clean_event_id,
+                    box_index: target_box_index,
+                    box_x: stored_box.map(|b| b.x),
+                    box_y: stored_box.map(|b| b.y),
+                    box_w: stored_box.map(|b| b.w),
+                    box_h: stored_box.map(|b| b.h),
                     resource_id: req.resource_id.to_string(),
                     camera_name,
                     detection_kind: det_kind,
@@ -1309,7 +1670,13 @@ impl AppService {
         let saved = self
             .store
             .upsert_vision_event_match(NewVisionEventMatch {
+                id: target_match_id,
                 event_id: clean_event_id,
+                box_index: target_box_index,
+                box_x: stored_box.map(|b| b.x),
+                box_y: stored_box.map(|b| b.y),
+                box_w: stored_box.map(|b| b.w),
+                box_h: stored_box.map(|b| b.h),
                 resource_id: req.resource_id.to_string(),
                 camera_name,
                 detection_kind: det_kind,
@@ -1527,5 +1894,93 @@ mod tests {
         assert!(!should_suppress_push_for_notify_mode("quiet", 23));
         assert!(!should_suppress_push_for_notify_mode("normal", 14));
         assert!(!should_suppress_push_for_notify_mode("always", 14));
+    }
+
+    #[test]
+    fn extracts_multiple_subject_boxes_and_formats_multi_subject_push() {
+        let boxes = vec![
+            DetectedObjectBox {
+                object_type: "person".into(),
+                u: 0.25,
+                v_bottom: 0.85,
+                w: 0.18,
+                h: 0.55,
+                confidence: Some(95),
+            },
+            DetectedObjectBox {
+                object_type: "animal".into(),
+                u: 0.55,
+                v_bottom: 0.90,
+                w: 0.14,
+                h: 0.22,
+                confidence: Some(88),
+            },
+            DetectedObjectBox {
+                object_type: "animal".into(),
+                u: 0.78,
+                v_bottom: 0.88,
+                w: 0.15,
+                h: 0.24,
+                confidence: Some(86),
+            },
+            DetectedObjectBox {
+                object_type: "vehicle".into(),
+                u: 0.50,
+                v_bottom: 0.60,
+                w: 0.40,
+                h: 0.30,
+                confidence: Some(92),
+            },
+        ];
+        let extracted = extract_subject_boxes(&boxes);
+        assert_eq!(extracted.len(), 3);
+
+        let matt = VisionRecognitionOutcome {
+            event_id: "ev1".into(),
+            subject_id: Some("s-matt".into()),
+            subject_name: Some("Matt".into()),
+            subject_kind: Some("person".into()),
+            notify_mode: Some("normal".into()),
+            confidence: 0.91,
+            status: "auto_matched".into(),
+            lighting: "day".into(),
+        };
+        let dog1 = VisionRecognitionOutcome {
+            event_id: "ev1".into(),
+            subject_id: Some("s-d1".into()),
+            subject_name: Some("Milo".into()),
+            subject_kind: Some("pet".into()),
+            notify_mode: Some("mute".into()),
+            confidence: 0.88,
+            status: "auto_matched".into(),
+            lighting: "day".into(),
+        };
+        let dog2 = VisionRecognitionOutcome {
+            event_id: "ev1".into(),
+            subject_id: Some("s-d2".into()),
+            subject_name: Some("Bella".into()),
+            subject_kind: Some("pet".into()),
+            notify_mode: Some("mute".into()),
+            confidence: 0.85,
+            status: "auto_matched".into(),
+            lighting: "day".into(),
+        };
+
+        // Two muted dogs alone -> suppressed
+        let (suppress_dogs, _) =
+            evaluate_multi_subject_push_policy(&[dog1.clone(), dog2.clone()], 14);
+        assert!(suppress_dogs);
+
+        // Matt (normal) + two muted dogs -> NOT suppressed, title names all three!
+        let all_three = vec![matt, dog1, dog2];
+        let (suppress_all, force_all) = evaluate_multi_subject_push_policy(&all_three, 14);
+        assert!(!suppress_all);
+        assert!(!force_all);
+
+        let Some((title, body)) = format_multi_subject_push_copy(&all_three, "Back Door") else {
+            panic!("expected multi-subject push copy");
+        };
+        assert_eq!(title, "Matt, Milo & Bella · Back Door");
+        assert!(body.contains("Matt, Milo & Bella spotted at Back Door"));
     }
 }

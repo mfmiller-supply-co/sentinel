@@ -95,7 +95,7 @@ pub use service::{
     UserAccountSummary, extract_resource_telemetry_samples,
 };
 pub use vision_recognition::{
-    BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, SaveVisionSubjectRequest,
+    BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, NormalizedCropBox, SaveVisionSubjectRequest,
     TagVisionEventRequest, VisionEventMatchView, VisionRecognitionOutcome, VisionReindexReport,
     VisionSampleView, VisionStatusResponse, VisionSubjectView,
 };

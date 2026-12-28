@@ -2,6 +2,15 @@
 // typed system relationships, manuals/PDF search, maintenance, verification questions,
 // storage root health, and read-only telemetry observations.
 
+export interface DetectedObjectBox {
+    object_type: string;
+    u: number;
+    v_bottom: number;
+    w: number;
+    h: number;
+    confidence?: number | null;
+}
+
 export interface CameraTimelineEvent {
     id: string;
     event_type: string;
@@ -10,6 +19,7 @@ export interface CameraTimelineEvent {
     score?: number | null;
     smart_detect_types: string[];
     has_thumbnail: boolean;
+    detected_boxes?: DetectedObjectBox[];
 }
 
 export interface HouseSystem {

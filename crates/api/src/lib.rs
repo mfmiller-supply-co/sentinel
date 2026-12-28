@@ -389,6 +389,7 @@ pub fn build_router_with_guest_info(
         )
         .route("/vision/samples/{id}", delete(delete_vision_sample_api))
         .route("/vision/matches", get(list_vision_matches_api))
+        .route("/vision/matches/{id}", delete(delete_vision_match_api))
         .route("/vision/events/{event_id}/tag", post(tag_vision_event_api))
         .route("/vision/reindex", post(reindex_vision_samples_api))
         .route("/integrations/lifx/discover", post(discover_lifx_bulbs_api))

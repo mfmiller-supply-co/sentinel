@@ -837,7 +837,7 @@ export function SecurityPage() {
                     />
                 )
             ) : activeView === "memory" ? (
-                <VisualMemoryPanel />
+                <VisualMemoryPanel cameras={cameras} />
             ) : activeView === "bookmarks" ? (
                 savedBookmarks.length === 0 ? (
                     <div className="sentinel-surface-card rounded-2xl px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">

@@ -68,6 +68,7 @@ import type {
 import type {
     DiscoveredGoveeLight,
     DiscoveredLifxBulb,
+    NormalizedCropBox,
     VisionEventMatchView,
     VisionReindexReport,
     VisionSampleView,
@@ -489,10 +490,18 @@ export const endpointsCore = {
         const qs = sp.toString();
         return apiFetch<VisionEventMatchView[]>(`/api/v1/vision/matches${qs ? `?${qs}` : ""}`);
     },
+    deleteVisionMatch: (matchId: string) =>
+        apiFetch<{ deleted: boolean; id: string }>(`/api/v1/vision/matches/${encodeURIComponent(matchId)}`, {
+            method: "DELETE",
+        }),
     tagVisionEvent: (
         eventId: string,
         body: {
             resource_id: string;
+            match_id?: string | null;
+            box_index?: number | null;
+            crop_box?: NormalizedCropBox | null;
+            image_source?: "snapshot_at" | "thumbnail" | null;
             subject_id?: string | null;
             create_subject_name?: string | null;
             create_subject_kind?: string | null;

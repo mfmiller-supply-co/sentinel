@@ -73,7 +73,13 @@ pub struct NewVisionSample {
 #[diesel(table_name = vision_event_matches)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 pub struct VisionEventMatchRecord {
+    pub id: String,
     pub event_id: String,
+    pub box_index: i32,
+    pub box_x: Option<f64>,
+    pub box_y: Option<f64>,
+    pub box_w: Option<f64>,
+    pub box_h: Option<f64>,
     pub resource_id: String,
     pub camera_name: String,
     pub detection_kind: String,
@@ -94,7 +100,13 @@ pub struct VisionEventMatchRecord {
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = vision_event_matches)]
 pub struct NewVisionEventMatch {
+    pub id: String,
     pub event_id: String,
+    pub box_index: i32,
+    pub box_x: Option<f64>,
+    pub box_y: Option<f64>,
+    pub box_w: Option<f64>,
+    pub box_h: Option<f64>,
     pub resource_id: String,
     pub camera_name: String,
     pub detection_kind: String,
@@ -257,9 +269,14 @@ impl Store {
                 let now = fmt_dt(Utc::now());
                 diesel::insert_into(vision_event_matches::table)
                     .values(&row)
-                    .on_conflict(vision_event_matches::event_id)
+                    .on_conflict(vision_event_matches::id)
                     .do_update()
                     .set((
+                        vision_event_matches::box_index.eq(row.box_index),
+                        vision_event_matches::box_x.eq(row.box_x),
+                        vision_event_matches::box_y.eq(row.box_y),
+                        vision_event_matches::box_w.eq(row.box_w),
+                        vision_event_matches::box_h.eq(row.box_h),
                         vision_event_matches::subject_id.eq(&row.subject_id),
                         vision_event_matches::subject_name.eq(&row.subject_name),
                         vision_event_matches::subject_kind.eq(&row.subject_kind),
@@ -273,7 +290,7 @@ impl Store {
                     ))
                     .execute(conn)?;
                 let out = vision_event_matches::table
-                    .filter(vision_event_matches::event_id.eq(&row.event_id))
+                    .filter(vision_event_matches::id.eq(&row.id))
                     .select(VisionEventMatchRecord::as_select())
                     .first(conn)?;
                 Ok(out)
@@ -281,19 +298,49 @@ impl Store {
             .await
     }
 
-    pub async fn get_vision_event_match(
+    pub async fn get_vision_event_match_by_id(
         &self,
-        event_id: &str,
+        id: &str,
     ) -> StorageResult<Option<VisionEventMatchRecord>> {
-        let event_id = event_id.to_string();
+        let id = id.to_string();
         self.db
             .run(move |conn| {
                 let row = vision_event_matches::table
-                    .filter(vision_event_matches::event_id.eq(&event_id))
+                    .filter(vision_event_matches::id.eq(&id))
                     .select(VisionEventMatchRecord::as_select())
                     .first(conn)
                     .optional()?;
                 Ok(row)
+            })
+            .await
+    }
+
+    pub async fn list_vision_event_matches_for_event(
+        &self,
+        event_id: &str,
+    ) -> StorageResult<Vec<VisionEventMatchRecord>> {
+        let event_id = event_id.to_string();
+        self.db
+            .run(move |conn| {
+                let rows = vision_event_matches::table
+                    .filter(vision_event_matches::event_id.eq(&event_id))
+                    .order(vision_event_matches::box_index.asc())
+                    .select(VisionEventMatchRecord::as_select())
+                    .load(conn)?;
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn delete_vision_event_match(&self, id: &str) -> StorageResult<()> {
+        let id = id.to_string();
+        self.db
+            .run(move |conn| {
+                diesel::delete(
+                    vision_event_matches::table.filter(vision_event_matches::id.eq(&id)),
+                )
+                .execute(conn)?;
+                Ok(())
             })
             .await
     }
@@ -305,7 +352,7 @@ impl Store {
         status: Option<String>,
         limit: i64,
     ) -> StorageResult<Vec<VisionEventMatchRecord>> {
-        let capped = limit.clamp(1, 200);
+        let capped = limit.clamp(1, 300);
         self.db
             .run(move |conn| {
                 let mut query = vision_event_matches::table.into_boxed();
@@ -321,7 +368,10 @@ impl Store {
                     query = query.filter(vision_event_matches::status.eq(st));
                 }
                 let rows = query
-                    .order(vision_event_matches::event_ts_ms.desc())
+                    .order((
+                        vision_event_matches::event_ts_ms.desc(),
+                        vision_event_matches::box_index.asc(),
+                    ))
                     .limit(capped)
                     .select(VisionEventMatchRecord::as_select())
                     .load(conn)?;

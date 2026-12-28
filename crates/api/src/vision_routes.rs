@@ -166,6 +166,21 @@ pub(crate) async fn tag_vision_event_api(
     Ok(Json(updated))
 }
 
+pub(crate) async fn delete_vision_match_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    state
+        .app
+        .delete_vision_event_match(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 pub(crate) async fn reindex_vision_samples_api(
     State(state): State<ApiState>,
     headers: HeaderMap,

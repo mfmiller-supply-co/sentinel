@@ -269,33 +269,28 @@ impl AppService {
         } else {
             None
         };
-        let vision_outcome = if let Some(vkind) = vision_det_kind {
+        let vision_outcomes = if let Some(vkind) = vision_det_kind {
             tokio::time::timeout(
-                Duration::from_millis(1800),
+                Duration::from_millis(2800),
                 self.recognize_camera_event(event, vkind),
             )
             .await
             .ok()
-            .flatten()
+            .unwrap_or_default()
         } else {
-            None
+            Vec::new()
         };
 
-        // If auto-matched to a known person/pet, apply their per-subject notification preference.
-        let vision_force_alert = if let Some(ref vo) = vision_outcome
-            && vo.status == "auto_matched"
-            && let Some(ref mode) = vo.notify_mode
-        {
-            if crate::vision_recognition::should_suppress_push_for_notify_mode(
-                mode,
+        // Apply multi-subject push policy: only suppress if EVERY detected subject is auto-matched
+        // and muted/quiet; force through if ANY auto-matched subject is set to `always`.
+        let (vision_suppress, vision_force_alert) =
+            crate::vision_recognition::evaluate_multi_subject_push_policy(
+                &vision_outcomes,
                 Self::current_local_hour(),
-            ) {
-                return;
-            }
-            mode == "always"
-        } else {
-            false
-        };
+            );
+        if vision_suppress {
+            return;
+        }
 
         let allowed_smart_types: Vec<String> = if is_smart {
             effective_types
@@ -553,21 +548,14 @@ impl AppService {
             let clip_url = deep_link_url("timeline", true, None);
             let porch_url = deep_link_url("timeline", true, Some("porch_lights"));
             let snooze_url = deep_link_url("timeline", true, Some("snooze_30m"));
-            let (notif_title, notif_body) = if let Some(ref vo) = vision_outcome
-                && vo.status == "auto_matched"
-                && let Some(ref subj_name) = vo.subject_name
-            {
-                let pct = (vo.confidence * 100.0).round() as u32;
-                (
-                    format!("{subj_name} · {label}"),
-                    format!("{subj_name} spotted at {label} ({pct}% match). Tap to view clip."),
-                )
-            } else {
-                (
-                    format!("{primary_label} detected · {label}"),
-                    format!("{detail} spotted at {label}. Tap to view clip."),
-                )
-            };
+            let (notif_title, notif_body) =
+                crate::vision_recognition::format_multi_subject_push_copy(&vision_outcomes, &label)
+                    .unwrap_or_else(|| {
+                        (
+                            format!("{primary_label} detected · {label}"),
+                            format!("{detail} spotted at {label}. Tap to view clip."),
+                        )
+                    });
             PushNotificationPayload {
                 title: notif_title,
                 body: notif_body,

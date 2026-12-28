@@ -1006,8 +1006,14 @@ diesel::table! {
 }
 
 diesel::table! {
-    vision_event_matches (event_id) {
+    vision_event_matches (id) {
+        id -> Text,
         event_id -> Text,
+        box_index -> Integer,
+        box_x -> Nullable<Double>,
+        box_y -> Nullable<Double>,
+        box_w -> Nullable<Double>,
+        box_h -> Nullable<Double>,
         resource_id -> Text,
         camera_name -> Text,
         detection_kind -> Text,
