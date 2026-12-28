@@ -144,8 +144,9 @@ function ClipTagStudioBody({
 }) {
     const qc = useQueryClient();
 
-    const [imageSource, setImageSource] = useState<"snapshot_at" | "thumbnail">("snapshot_at");
+    const [frameMode, setFrameMode] = useState<"thumbnail" | "offset_2s" | "offset_5s">("thumbnail");
     const [imageLoaded, setImageLoaded] = useState(false);
+    const [imageError, setImageError] = useState(false);
     // null = auto-select first untagged detected box; object = explicit user choice (box: null = full frame)
     const [manualSelection, setManualSelection] = useState<ManualSelection | null>(null);
     const [kindOverride, setKindOverride] = useState<"person" | "animal" | null>(null);
@@ -250,6 +251,14 @@ function ClipTagStudioBody({
         kindOverride ?? manualSelection?.kind ?? autoCandidate?.kind ?? clip.detectionKind;
     const activeBox = draftBox ?? selectedBox;
 
+    const imageSource: "snapshot_at" | "thumbnail" = frameMode === "thumbnail" ? "thumbnail" : "snapshot_at";
+    const activeFrameTsMs =
+        frameMode === "offset_2s"
+            ? clip.startMs + 2_000
+            : frameMode === "offset_5s"
+              ? clip.startMs + 5_000
+              : clip.startMs;
+
     // Sync live zoomed 1:1 preview onto the <canvas> DOM node (no setState in effect)
     useEffect(() => {
         const canvas = previewCanvasRef.current;
@@ -258,7 +267,8 @@ function ClipTagStudioBody({
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (!imageLoaded || !imgEl || imgEl.naturalWidth === 0 || imgEl.naturalHeight === 0) {
+        const ready = imageLoaded || Boolean(imgEl?.complete && imgEl.naturalWidth > 0);
+        if (!ready || !imgEl || imgEl.naturalWidth === 0 || imgEl.naturalHeight === 0) {
             return;
         }
         const nw = imgEl.naturalWidth;
@@ -305,7 +315,7 @@ function ClipTagStudioBody({
                 create_subject_kind: createKind ?? null,
                 negative_subject_id: negativeSubjectId ?? null,
                 detection_kind: activeKind,
-                start_ms: clip.startMs,
+                start_ms: activeFrameTsMs,
             }),
         onSuccess: (res) => {
             hapticTap("success");
@@ -375,9 +385,9 @@ function ClipTagStudioBody({
     };
 
     const frameUrl =
-        imageSource === "snapshot_at"
-            ? `/api/v1/resources/${encodeURIComponent(clip.resourceId)}/snapshot-at?ts=${encodeURIComponent(String(clip.startMs))}&lens=main`
-            : `/api/v1/resources/${encodeURIComponent(clip.resourceId)}/events/${encodeURIComponent(clip.eventId)}/thumbnail`;
+        frameMode === "thumbnail"
+            ? `/api/v1/resources/${encodeURIComponent(clip.resourceId)}/events/${encodeURIComponent(clip.eventId)}/thumbnail`
+            : `/api/v1/resources/${encodeURIComponent(clip.resourceId)}/snapshot-at?ts=${encodeURIComponent(String(activeFrameTsMs))}&lens=main`;
 
     const confirmedMatches: VisionEventMatchView[] = eventMatches.filter(
         (m) =>
@@ -479,15 +489,48 @@ function ClipTagStudioBody({
                             src={frameUrl}
                             alt={`${clip.cameraName} detection frame`}
                             draggable={false}
-                            onLoad={() => setImageLoaded(true)}
+                            onLoad={() => {
+                                setImageError(false);
+                                setImageLoaded(true);
+                            }}
                             onError={() => {
-                                if (imageSource === "snapshot_at") {
+                                if (frameMode === "thumbnail") {
                                     setImageLoaded(false);
-                                    setImageSource("thumbnail");
+                                    setFrameMode("offset_2s");
+                                } else {
+                                    setImageError(true);
                                 }
                             }}
                             className="h-full w-full object-fill"
                         />
+
+                        {!imageLoaded && !imageError && (
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-xs font-medium text-white">
+                                <span className="inline-flex items-center gap-2 rounded-full bg-black/70 px-3 py-1.5">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    Loading frame…
+                                </span>
+                            </div>
+                        )}
+
+                        {imageError && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 px-4 text-center text-xs text-white/90">
+                                <span>Frame unavailable at this offset</span>
+                                {frameMode !== "thumbnail" && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setImageError(false);
+                                            setImageLoaded(false);
+                                            setFrameMode("thumbnail");
+                                        }}
+                                        className="cursor-pointer rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-fg)]"
+                                    >
+                                        Use Event Still
+                                    </button>
+                                )}
+                            </div>
+                        )}
 
                         {/* Clickable Detected / Matched Box Overlays */}
                         {boxCandidates.map((cand) => {
@@ -568,21 +611,50 @@ function ClipTagStudioBody({
                             <Crop className="h-3.5 w-3.5 text-[var(--accent)]" />
                             Tap a box or drag on the photo to isolate one person or pet
                         </span>
-                        {selectedBox && (
-                            <button
-                                type="button"
-                                onClick={() =>
-                                    setManualSelection({
-                                        box: null,
-                                        matchId: null,
-                                        boxIndex: null,
-                                    })
-                                }
-                                className="inline-flex cursor-pointer items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
-                            >
-                                <RotateCcw className="h-3 w-3" /> Full frame
-                            </button>
-                        )}
+                        <div className="flex items-center gap-2">
+                            <div className="inline-flex h-6 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
+                                {(
+                                    [
+                                        { id: "thumbnail", label: "Key Still" },
+                                        { id: "offset_2s", label: "+2s" },
+                                        { id: "offset_5s", label: "+5s" },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                            if (frameMode === opt.id) return;
+                                            setImageError(false);
+                                            setImageLoaded(false);
+                                            setFrameMode(opt.id);
+                                        }}
+                                        className={`h-full cursor-pointer rounded-full px-2 font-semibold transition ${
+                                            frameMode === opt.id
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                            {selectedBox && (
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setManualSelection({
+                                            box: null,
+                                            matchId: null,
+                                            boxIndex: null,
+                                        })
+                                    }
+                                    className="inline-flex cursor-pointer items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
+                                >
+                                    <RotateCcw className="h-3 w-3" /> Full frame
+                                </button>
+                            )}
+                        </div>
                     </div>
                 </div>
 

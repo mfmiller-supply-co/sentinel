@@ -988,7 +988,7 @@ impl ProtectClient {
                 "event thumbnails require a local UniFi OS session".into(),
             ));
         }
-        let url = self.local_api_url(&format!("events/{event_id}/thumbnail?w=360&h=202"));
+        let url = self.local_api_url(&format!("events/{event_id}/thumbnail?w=640&h=360"));
         let resp = self
             .http
             .get(url)

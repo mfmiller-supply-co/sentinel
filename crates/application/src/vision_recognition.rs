@@ -967,28 +967,16 @@ impl AppService {
         let extracted_boxes = extract_subject_boxes(&raw_boxes);
 
         let sys = ActorContext::system("vision-recognizer");
-        // Full-frame snapshots align pixel-for-pixel with Protect's normalized detected_boxes;
-        // when no bounding boxes are present, prefer Protect's event thumbnail.
-        let jpeg_bytes = if !extracted_boxes.is_empty() {
-            match self
+        // Protect's event thumbnail is the exact 16:9 detection keyframe aligned with
+        // detected_boxes and returns in <50ms without triggering an MP4 export; fall back
+        // to snapshot-at or live snapshot if unavailable.
+        let jpeg_bytes = match self
+            .fetch_camera_event_thumbnail(&sys, rid, &event_id)
+            .await
+        {
+            Ok(b) if !b.is_empty() => b,
+            _ => match self
                 .fetch_resource_snapshot_at(&sys, rid, Some("main"), event_ts_ms)
-                .await
-            {
-                Ok(b) if !b.is_empty() => b,
-                _ => match self.fetch_resource_snapshot(&sys, rid, Some("main")).await {
-                    Ok(b) if !b.is_empty() => b,
-                    _ => match self
-                        .fetch_camera_event_thumbnail(&sys, rid, &event_id)
-                        .await
-                    {
-                        Ok(b) if !b.is_empty() => b,
-                        _ => return Vec::new(),
-                    },
-                },
-            }
-        } else {
-            match self
-                .fetch_camera_event_thumbnail(&sys, rid, &event_id)
                 .await
             {
                 Ok(b) if !b.is_empty() => b,
@@ -996,7 +984,7 @@ impl AppService {
                     Ok(b) if !b.is_empty() => b,
                     _ => return Vec::new(),
                 },
-            }
+            },
         };
 
         let img = match image::load_from_memory(&jpeg_bytes) {
@@ -1499,11 +1487,8 @@ impl AppService {
                 blob.clone(),
             )
         } else {
-            let prefer_snapshot_at = match req.image_source.as_deref() {
-                Some("thumbnail") => false,
-                Some("snapshot_at") => true,
-                _ => req.crop_box.is_some() && req.start_ms.is_some(),
-            };
+            let prefer_snapshot_at = matches!(req.image_source.as_deref(), Some("snapshot_at"))
+                && req.start_ms.is_some();
             let jpeg = if prefer_snapshot_at && let Some(ts) = req.start_ms {
                 match self
                     .fetch_resource_snapshot_at(actor, req.resource_id, Some("main"), ts)
@@ -1520,11 +1505,32 @@ impl AppService {
                         })?,
                 }
             } else {
-                self.fetch_camera_event_thumbnail(actor, req.resource_id, &clean_event_id)
+                match self
+                    .fetch_camera_event_thumbnail(actor, req.resource_id, &clean_event_id)
                     .await
-                    .map_err(|_| {
-                        DomainError::IntegrationUnavailable("could not fetch clip thumbnail".into())
-                    })?
+                {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => {
+                        if let Some(ts) = req.start_ms {
+                            self.fetch_resource_snapshot_at(
+                                actor,
+                                req.resource_id,
+                                Some("main"),
+                                ts,
+                            )
+                            .await
+                            .map_err(|_| {
+                                DomainError::IntegrationUnavailable(
+                                    "could not fetch clip thumbnail or snapshot".into(),
+                                )
+                            })?
+                        } else {
+                            return Err(DomainError::IntegrationUnavailable(
+                                "could not fetch clip thumbnail".into(),
+                            ));
+                        }
+                    }
+                }
             };
             let img = image::load_from_memory(&jpeg)
                 .map_err(|e| DomainError::Internal(format!("decode clip image failed: {e}")))?;
