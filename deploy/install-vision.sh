@@ -44,7 +44,6 @@ else
   rm -rf "$INSTALL_DIR/src" "$INSTALL_DIR/dist"
   mkdir -p "$INSTALL_DIR"
   cp -R "$TMP_DIR/repo/services/sentinel-vision/package.json" \
-        "$TMP_DIR/repo/services/sentinel-vision/pnpm-workspace.yaml" \
         "$TMP_DIR/repo/services/sentinel-vision/tsconfig.json" \
         "$TMP_DIR/repo/services/sentinel-vision/src" \
         "$INSTALL_DIR/"
