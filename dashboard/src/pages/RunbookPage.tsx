@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -671,8 +672,8 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
         document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
 
-    const renderSidebarContent = () => (
-        <div className="flex h-full flex-col gap-3.5">
+    const renderSidebarHeaderAndSearch = () => (
+        <div className="shrink-0 space-y-3">
             {/* Sidebar Header */}
             <div className="flex items-center justify-between gap-2 px-1">
                 <div className="flex items-center gap-2">
@@ -691,10 +692,13 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     <button
                         type="button"
                         disabled={!listData?.available}
-                        onClick={() => setNewPageOpen(true)}
+                        onClick={() => {
+                            setMobileDrawerOpen(false);
+                            setNewPageOpen(true);
+                        }}
                         title="New Runbook page"
                         aria-label="New Runbook page"
-                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2 text-[11.5px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-40"
+                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-40"
                     >
                         <FilePlus2 className="h-3.5 w-3.5" />
                         <span>New</span>
@@ -705,22 +709,10 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                         onClick={() => mdUploadRef.current?.click()}
                         title="Upload Markdown (.md) files"
                         aria-label="Upload Markdown files"
-                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)] disabled:opacity-40"
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)] disabled:opacity-40"
                     >
                         <Upload className="h-3.5 w-3.5" />
                     </button>
-                    <input
-                        ref={mdUploadRef}
-                        type="file"
-                        multiple
-                        accept=".md,text/markdown"
-                        className="hidden"
-                        onChange={(e) => {
-                            const files = Array.from(e.target.files ?? []);
-                            e.target.value = "";
-                            if (files.length > 0) void handleUploadFiles(files);
-                        }}
-                    />
                 </div>
             </div>
 
@@ -733,75 +725,100 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Filter pages or search…"
                     aria-label="Search runbook pages"
-                    className="h-8.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 pr-7 pl-8 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
+                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 pr-7 pl-8 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
                 />
                 {searchInput && (
                     <button
                         type="button"
                         aria-label="Clear search"
                         onClick={() => setSearchInput("")}
-                        className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        className="absolute top-1/2 right-2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     >
-                        <X className="h-3 w-3" />
+                        <X className="h-3.5 w-3.5" />
                     </button>
                 )}
             </div>
+        </div>
+    );
 
-            {/* Categorized Docs Tree with Clean Left Accent Bar */}
-            <nav aria-label="Runbook pages" className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-                {listData?.categories.map((group) => (
-                    <div key={group.category} className="space-y-1">
-                        <div className="px-2 pb-0.5 text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]/90">
-                            {group.category}
-                        </div>
-                        <div className="space-y-0.5 border-l border-[var(--border-subtle)]/65 pl-2">
-                            {group.pages.map((item: RunbookPageSummary) => {
-                                const isActive = item.slug === activeSlug;
-                                return (
-                                    <button
-                                        key={item.slug}
-                                        type="button"
-                                        onClick={() => selectSlug(item.slug)}
-                                        className={`relative -ml-[9px] w-[calc(100%+9px)] cursor-pointer rounded-r-lg border-l-2 py-1.5 pr-2.5 pl-3 text-left transition ${
-                                            isActive
-                                                ? "border-l-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--text-primary)]"
-                                                : "border-l-transparent text-[var(--text-secondary)] hover:border-l-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]"
+    const renderSidebarNavList = (mobile = false) => (
+        <nav
+            aria-label="Runbook pages"
+            className={`min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pr-1 ${
+                mobile ? "pb-[max(2.5rem,env(safe-area-inset-bottom,0px))]" : ""
+            }`}
+        >
+            {listData?.categories.map((group) => (
+                <div key={group.category} className="space-y-1">
+                    <div className="px-2 pb-0.5 text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]/90">
+                        {group.category}
+                    </div>
+                    <div className="space-y-0.5 border-l border-[var(--border-subtle)]/65 pl-2">
+                        {group.pages.map((item: RunbookPageSummary) => {
+                            const isActive = item.slug === activeSlug;
+                            return (
+                                <button
+                                    key={item.slug}
+                                    type="button"
+                                    onClick={() => selectSlug(item.slug)}
+                                    className={`relative -ml-[9px] w-[calc(100%+9px)] cursor-pointer rounded-r-lg border-l-2 pr-2.5 pl-3 text-left transition ${
+                                        mobile ? "min-h-[42px] py-2" : "py-1.5"
+                                    } ${
+                                        isActive
+                                            ? "border-l-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--text-primary)]"
+                                            : "border-l-transparent text-[var(--text-secondary)] hover:border-l-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <div
+                                        className={`leading-[1.35] ${mobile ? "text-[14px]" : "text-[13px]"} ${
+                                            isActive ? "font-semibold text-[var(--accent)]" : "font-medium"
                                         }`}
                                     >
-                                        <div
-                                            className={`text-[13px] leading-[1.35] ${
-                                                isActive
-                                                    ? "font-semibold text-[var(--accent)]"
-                                                    : "font-medium"
-                                            }`}
-                                        >
-                                            {item.title}
+                                        {item.title}
+                                    </div>
+                                    {item.snippet && (
+                                        <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+                                            {item.snippet}
                                         </div>
-                                        {item.snippet && (
-                                            <div className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
-                                                {item.snippet}
-                                            </div>
-                                        )}
-                                    </button>
-                                );
-                            })}
-                        </div>
+                                    )}
+                                </button>
+                            );
+                        })}
                     </div>
-                ))}
+                </div>
+            ))}
 
-                {listData?.available && listData.pages.length === 0 && (
-                    <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-[12px] text-[var(--text-muted)]">
-                        {debouncedQuery
-                            ? `No pages matched “${debouncedQuery}”.`
-                            : "No Markdown files found yet."}
-                    </div>
-                )}
-            </nav>
+            {listData?.available && listData.pages.length === 0 && (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-[12px] text-[var(--text-muted)]">
+                    {debouncedQuery
+                        ? `No pages matched “${debouncedQuery}”.`
+                        : "No Markdown files found yet."}
+                </div>
+            )}
+        </nav>
+    );
+
+    const renderSidebarContent = () => (
+        <div className="flex min-h-0 flex-1 flex-col gap-3.5">
+            {renderSidebarHeaderAndSearch()}
+            {renderSidebarNavList(false)}
         </div>
     );
 
     return (
         <div className="mx-auto w-full max-w-[1440px] min-w-0 space-y-4">
+            <input
+                ref={mdUploadRef}
+                type="file"
+                multiple
+                accept=".md,text/markdown"
+                className="hidden"
+                onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    if (files.length > 0) void handleUploadFiles(files);
+                }}
+            />
             {/* Graceful Degraded Banner if NAS mount is temporarily unreachable */}
             {listData && !listData.available && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-4 py-3 text-[13px]">
@@ -866,7 +883,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
 
                 {/* Collapsible Mobile/Tablet TOC Panel */}
                 {!editMode && mobileTocOpen && tocHeadings.length > 0 && (
-                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                    <div className="max-h-[50dvh] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
                         <nav
                             aria-label="On this page"
                             className="space-y-1 border-l border-[var(--border-subtle)] pl-3"
@@ -1153,32 +1170,51 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                 </aside>
             </div>
 
-            {/* Mobile Pages Navigation Drawer */}
-            {mobileDrawerOpen && (
-                <div
-                    className="fixed inset-0 z-50 flex bg-black/55 lg:hidden"
-                    onClick={(e) => {
-                        if (e.target === e.currentTarget) setMobileDrawerOpen(false);
-                    }}
-                >
-                    <div className="flex h-full w-[86vw] max-w-[320px] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-2xl">
-                        <div className="mb-3 flex items-center justify-between border-b border-[var(--border-subtle)]/70 pb-2.5">
-                            <span className="text-[14px] font-semibold text-[var(--text-primary)]">
-                                Infrastructure Runbook
-                            </span>
-                            <button
-                                type="button"
-                                aria-label="Close runbook drawer"
-                                onClick={() => setMobileDrawerOpen(false)}
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-                            >
-                                <X className="h-4 w-4" />
-                            </button>
+            {/* Mobile Pages Bottom Sheet (portaled above bottom dock & iOS safe areas, full touch scroll) */}
+            <Dialog.Root open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
+                <Dialog.Portal>
+                    <Dialog.Backdrop className="fixed inset-0 z-[70] bg-black/55 lg:hidden" />
+                    <Dialog.Popup
+                        initialFocus={(openType) => {
+                            const isCoarse =
+                                openType === "touch" ||
+                                (typeof window !== "undefined" &&
+                                    window.matchMedia("(pointer: coarse)").matches);
+                            return isCoarse ? false : undefined;
+                        }}
+                        className="fixed inset-x-0 bottom-0 z-[71] flex max-h-[86dvh] flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl lg:hidden"
+                    >
+                        <div className="shrink-0 px-4 pt-3 pb-3">
+                            <div className="mb-2.5 flex justify-center" aria-hidden="true">
+                                <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
+                            </div>
+                            <div className="mb-3 flex items-center justify-between border-b border-[var(--border-subtle)]/70 pb-2.5">
+                                <div>
+                                    <Dialog.Title className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
+                                        Runbook Pages
+                                    </Dialog.Title>
+                                    <Dialog.Description className="text-[11.5px] text-[var(--text-muted)]">
+                                        {listData?.total ?? 0} Markdown pages synced from NAS
+                                    </Dialog.Description>
+                                </div>
+                                <button
+                                    type="button"
+                                    aria-label="Close runbook pages menu"
+                                    onClick={() => setMobileDrawerOpen(false)}
+                                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                                >
+                                    <X className="h-5 w-5" />
+                                </button>
+                            </div>
+                            {renderSidebarHeaderAndSearch()}
                         </div>
-                        <div className="min-h-0 flex-1">{renderSidebarContent()}</div>
-                    </div>
-                </div>
-            )}
+
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-1">
+                            {renderSidebarNavList(true)}
+                        </div>
+                    </Dialog.Popup>
+                </Dialog.Portal>
+            </Dialog.Root>
 
             {/* New Page Modal */}
             <ModalDialog
