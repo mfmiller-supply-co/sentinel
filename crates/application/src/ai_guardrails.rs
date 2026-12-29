@@ -267,6 +267,7 @@ pub fn audit_reply_against_traces(reply_text: &str, traces: &[Value]) -> Groundi
             || tool == "provider_fallback"
             || tool == "guardrail_audit"
             || tool == "task_loop_summary"
+            || tool == "thinking_summary"
         {
             continue;
         }

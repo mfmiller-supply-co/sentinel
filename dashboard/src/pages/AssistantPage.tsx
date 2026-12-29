@@ -49,6 +49,11 @@ import {
     ModelSettingsAndProfilesModal,
     PROVIDER_PRESETS,
 } from "../components/AssistantMemoryAndProfiles";
+import {
+    AgentThoughtTimeline,
+    SmoothStreamingReply,
+    extractThinkingSummary,
+} from "../components/AgentThoughtTimeline";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
@@ -137,6 +142,9 @@ interface LiveStreamState {
     sessionId: string | null;
     userText: string;
     status: string;
+    startedAtMs: number;
+    thinkingMs: number | null;
+    thoughts: string[];
     loadedModules: LoadedModuleBadge[];
     activeTool: { tool: string; label: string } | null;
     completedTraces: AiToolTrace[];
@@ -380,7 +388,11 @@ function LoadedModulesStrip({
 function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
     const guardrailAudit = traces.find((t) => t.tool === "guardrail_audit");
     const actionTraces = traces.filter(
-        (t) => t.tool !== "memory_modules" && t.tool !== "guardrail_audit" && t.tool !== "task_loop_summary",
+        (t) =>
+            t.tool !== "memory_modules" &&
+            t.tool !== "guardrail_audit" &&
+            t.tool !== "task_loop_summary" &&
+            t.tool !== "thinking_summary",
     );
     const needsAttention = actionTraces.some((t) => t.status === "pending_approval" || t.status === "error");
     const [expanded, setExpanded] = useState(needsAttention);
@@ -684,6 +696,9 @@ export function AssistantPage() {
                 sessionId: effectiveSessionId,
                 userText: text,
                 status: "Thinking…",
+                startedAtMs: Date.now(),
+                thinkingMs: null,
+                thoughts: [],
                 loadedModules: [],
                 activeTool: null,
                 completedTraces: [],
@@ -712,6 +727,15 @@ export function AssistantPage() {
                     (ev) => {
                         if (ev.type === "status") {
                             setLiveStream((prev) => (prev ? { ...prev, status: ev.message } : prev));
+                        } else if (ev.type === "thinking") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          thoughts: [...prev.thoughts, ev.text],
+                                      }
+                                    : prev,
+                            );
                         } else if (ev.type === "modules_loaded") {
                             setLiveStream((prev) => (prev ? { ...prev, loadedModules: ev.modules } : prev));
                         } else if (ev.type === "tool_start") {
@@ -746,7 +770,14 @@ export function AssistantPage() {
                             void qc.invalidateQueries({ queryKey: ["ai-memories"] });
                         } else if (ev.type === "delta") {
                             setLiveStream((prev) =>
-                                prev ? { ...prev, partialText: prev.partialText + ev.text } : prev,
+                                prev
+                                    ? {
+                                          ...prev,
+                                          thinkingMs:
+                                              prev.thinkingMs ?? Math.max(150, Date.now() - prev.startedAtMs),
+                                          partialText: prev.partialText + ev.text,
+                                      }
+                                    : prev,
                             );
                         } else if (ev.type === "done") {
                             const res = ev.response;
@@ -1522,6 +1553,7 @@ export function AssistantPage() {
                                         );
                                     }
                                     const loadedMods = extractLoadedModules(m.tool_calls);
+                                    const thinkingSummary = extractThinkingSummary(m.tool_calls);
                                     return (
                                         <div key={m.id} className="flex items-start gap-2.5">
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -1531,6 +1563,11 @@ export function AssistantPage() {
                                                 <LoadedModulesStrip
                                                     modules={loadedMods}
                                                     onOpenMemory={() => setMemoryOpen(true)}
+                                                />
+                                                <AgentThoughtTimeline
+                                                    thoughts={thinkingSummary.thoughts}
+                                                    thinkingMs={thinkingSummary.thinkingMs}
+                                                    completedTraces={m.tool_calls ?? []}
                                                 />
                                                 {renderFormattedText(m.content)}
                                                 {m.tool_calls && m.tool_calls.length > 0 && (
@@ -1572,8 +1609,24 @@ export function AssistantPage() {
                                                     modules={liveStream.loadedModules}
                                                     onOpenMemory={() => setMemoryOpen(true)}
                                                 />
-                                                {liveStream.partialText &&
-                                                    renderFormattedText(liveStream.partialText)}
+
+                                                <AgentThoughtTimeline
+                                                    isLive
+                                                    hasReplyStarted={liveStream.partialText.length > 0}
+                                                    startedAtMs={liveStream.startedAtMs}
+                                                    thinkingMs={liveStream.thinkingMs}
+                                                    status={liveStream.status}
+                                                    thoughts={liveStream.thoughts}
+                                                    activeTool={liveStream.activeTool}
+                                                    completedTraces={liveStream.completedTraces}
+                                                />
+
+                                                {liveStream.partialText && (
+                                                    <SmoothStreamingReply
+                                                        text={liveStream.partialText}
+                                                        render={renderFormattedText}
+                                                    />
+                                                )}
 
                                                 {liveStream.completedTraces.length > 0 && (
                                                     <AssistantRichCards
@@ -1595,18 +1648,6 @@ export function AssistantPage() {
                                                         </span>
                                                     </button>
                                                 ))}
-
-                                                {liveStream.activeTool ? (
-                                                    <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/30 px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)]">
-                                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                                        <span>{liveStream.activeTool.label}…</span>
-                                                    </div>
-                                                ) : !liveStream.partialText ? (
-                                                    <div className="inline-flex items-center gap-2 py-1 text-[13px] text-[var(--text-muted)]">
-                                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                                        <span>{liveStream.status}</span>
-                                                    </div>
-                                                ) : null}
                                             </div>
                                         </div>
                                     </>

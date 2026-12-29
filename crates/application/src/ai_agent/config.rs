@@ -27,7 +27,7 @@ pub(crate) fn default_chat_model(provider: &str) -> &'static str {
         "ollama" => "qwen2.5:7b",
         "openai" => "gpt-4o-mini",
         "anthropic" => "claude-sonnet-4-20250514",
-        "gemini" => "gemini-2.5-flash",
+        "gemini" => "gemini-3.5-flash-lite",
         _ => "sentinel-local-v2",
     }
 }
@@ -37,9 +37,22 @@ pub(crate) fn default_vision_model(provider: &str) -> &'static str {
         "ollama" => "llava",
         "openai" => "gpt-4o-mini",
         "anthropic" => "claude-sonnet-4-20250514",
-        "gemini" => "gemini-2.5-flash",
+        "gemini" => "gemini-3.5-flash-lite",
         _ => "sentinel-local-heuristic",
     }
+}
+
+pub(crate) fn migrate_retired_model(provider: &str, model: &str) -> String {
+    let trimmed = model.trim();
+    if provider == "gemini"
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "gemini-2.5-flash" | "gemini-2.0-flash" | "gemini-1.5-flash"
+        )
+    {
+        return default_chat_model("gemini").to_string();
+    }
+    trimmed.to_string()
 }
 
 pub(crate) fn normalize_provider(raw: &str) -> String {
@@ -75,12 +88,12 @@ impl AppService {
             chat_model: if cfg.chat_model.trim().is_empty() {
                 default_chat_model(&provider).to_string()
             } else {
-                cfg.chat_model
+                migrate_retired_model(&provider, &cfg.chat_model)
             },
             vision_model: if cfg.vision_model.trim().is_empty() {
                 default_vision_model(&provider).to_string()
             } else {
-                cfg.vision_model
+                migrate_retired_model(&provider, &cfg.vision_model)
             },
             has_api_key: cfg
                 .api_key_encrypted
@@ -128,12 +141,12 @@ impl AppService {
                 chat_model: if prof.chat_model.trim().is_empty() {
                     default_chat_model(&provider).to_string()
                 } else {
-                    prof.chat_model
+                    migrate_retired_model(&provider, &prof.chat_model)
                 },
                 vision_model: if prof.vision_model.trim().is_empty() {
                     default_vision_model(&provider).to_string()
                 } else {
-                    prof.vision_model
+                    migrate_retired_model(&provider, &prof.vision_model)
                 },
                 api_key: self
                     .decrypt_secret_opt(prof.api_key_encrypted.as_deref())
@@ -156,12 +169,12 @@ impl AppService {
             chat_model: if base_cfg.chat_model.trim().is_empty() {
                 default_chat_model(&provider).to_string()
             } else {
-                base_cfg.chat_model
+                migrate_retired_model(&provider, &base_cfg.chat_model)
             },
             vision_model: if base_cfg.vision_model.trim().is_empty() {
                 default_vision_model(&provider).to_string()
             } else {
-                base_cfg.vision_model
+                migrate_retired_model(&provider, &base_cfg.vision_model)
             },
             api_key: self.decrypt_secret_opt(base_cfg.api_key_encrypted.as_deref()),
             system_prompt_extra: base_cfg.custom_instructions,

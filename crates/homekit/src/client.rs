@@ -4,6 +4,8 @@
 //! — including the Ecobee Smart Thermostat Premium and HomeKit smart outlets — 100% locally
 //! on the LAN with zero cloud dependency and zero vendor API keys.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -24,6 +26,84 @@ use crate::crypto::{
 use crate::tlv8;
 
 const HAP_IO_TIMEOUT: Duration = Duration::from_secs(12);
+
+static HAP_ENDPOINT_CACHE: OnceLock<Mutex<HashMap<String, (String, u16)>>> = OnceLock::new();
+
+fn hap_cache_key(accessory_id: &str) -> String {
+    accessory_id.trim().to_ascii_uppercase()
+}
+
+fn get_cached_hap_endpoint(accessory_id: &str) -> Option<(String, u16)> {
+    let key = hap_cache_key(accessory_id);
+    if key.is_empty() {
+        return None;
+    }
+    HAP_ENDPOINT_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).cloned())
+}
+
+fn cache_hap_endpoint(accessory_id: &str, host: String, port: u16) {
+    let key = hap_cache_key(accessory_id);
+    if key.is_empty() || host.trim().is_empty() || port == 0 {
+        return;
+    }
+    if let Ok(mut map) = HAP_ENDPOINT_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.insert(key, (host, port));
+    }
+}
+
+/// Resolves a HAP-IP accessory's live `(host, port)` via mDNS `_hap._tcp.local.` matching
+/// its immutable HomeKit `id` TXT record (handles Ecobee ephemeral TCP port rotation after reboots).
+async fn resolve_hap_endpoint_via_mdns(
+    accessory_id: &str,
+    fallback_host: &str,
+) -> Option<(String, u16)> {
+    let target_id = hap_cache_key(accessory_id);
+    if target_id.is_empty() {
+        return None;
+    }
+    let fallback = fallback_host.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let daemon = mdns_sd::ServiceDaemon::new().ok()?;
+        let receiver = daemon.browse("_hap._tcp.local.").ok()?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(2400);
+        let mut found: Option<(String, u16)> = None;
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(300))) {
+                Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                    let txt_id = info
+                        .get_property_val_str("id")
+                        .map(hap_cache_key)
+                        .unwrap_or_default();
+                    if txt_id == target_id && info.get_port() > 0 {
+                        let resolved_ip = info
+                            .get_addresses_v4()
+                            .into_iter()
+                            .find(|ip| !ip.is_loopback() && !ip.is_link_local())
+                            .map(|ip| ip.to_string())
+                            .unwrap_or_else(|| fallback.clone());
+                        found = Some((resolved_ip, info.get_port()));
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => continue,
+            }
+        }
+        let _ = daemon.shutdown();
+        found
+    })
+    .await
+    .ok()
+    .flatten()
+}
 
 #[derive(Debug, Error)]
 pub enum HapClientError {
@@ -263,14 +343,47 @@ impl HapVerifiedSession {
             HapClientError::InvalidCredentials("invalid accessory Ed25519 key".into())
         })?;
 
-        let addr = format!("{}:{}", creds.host, creds.port);
-        let mut stream = tokio::time::timeout(HAP_IO_TIMEOUT, TcpStream::connect(&addr))
-            .await
-            .map_err(|_| HapClientError::Timeout)?
-            .map_err(|source| HapClientError::Connect {
-                addr: addr.clone(),
-                source,
-            })?;
+        let (initial_host, initial_port) = get_cached_hap_endpoint(&creds.accessory_id)
+            .unwrap_or_else(|| (creds.host.clone(), creds.port));
+        let mut addr = format!("{initial_host}:{initial_port}");
+        let mut stream = match tokio::time::timeout(HAP_IO_TIMEOUT, TcpStream::connect(&addr)).await
+        {
+            Ok(Ok(s)) => s,
+            first_err => {
+                // Accessories like Ecobee rotate ephemeral HAP-IP ports on Wi-Fi reconnect/reboot.
+                // Auto-heal via mDNS `_hap._tcp.local.` lookup keyed by immutable `accessory_id`.
+                if let Some((healed_host, healed_port)) =
+                    resolve_hap_endpoint_via_mdns(&creds.accessory_id, &creds.host).await
+                {
+                    let healed_addr = format!("{healed_host}:{healed_port}");
+                    if let Ok(Ok(s)) =
+                        tokio::time::timeout(HAP_IO_TIMEOUT, TcpStream::connect(&healed_addr)).await
+                    {
+                        tracing::info!(
+                            accessory_id = %creds.accessory_id,
+                            old_addr = %addr,
+                            new_addr = %healed_addr,
+                            "Auto-healed HAP-IP accessory endpoint via mDNS"
+                        );
+                        cache_hap_endpoint(&creds.accessory_id, healed_host, healed_port);
+                        addr = healed_addr;
+                        s
+                    } else {
+                        return match first_err {
+                            Ok(Err(source)) => Err(HapClientError::Connect { addr, source }),
+                            Err(_) => Err(HapClientError::Timeout),
+                            Ok(Ok(_)) => unreachable!(),
+                        };
+                    }
+                } else {
+                    return match first_err {
+                        Ok(Err(source)) => Err(HapClientError::Connect { addr, source }),
+                        Err(_) => Err(HapClientError::Timeout),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                }
+            }
+        };
         let _ = stream.set_nodelay(true);
 
         // M1: Ephemeral X25519 keypair

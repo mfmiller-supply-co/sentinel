@@ -196,6 +196,7 @@ export interface LoadedModuleBadge {
 
 export type AgentStreamEvent =
     | { type: "status"; message: string }
+    | { type: "thinking"; text: string; elapsed_ms: number }
     | { type: "modules_loaded"; modules: LoadedModuleBadge[]; total_tokens: number }
     | { type: "tool_start"; tool: string; label: string }
     | {

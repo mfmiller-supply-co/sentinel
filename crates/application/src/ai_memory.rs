@@ -89,6 +89,10 @@ pub enum AgentStreamEvent {
     Status {
         message: String,
     },
+    Thinking {
+        text: String,
+        elapsed_ms: u64,
+    },
     ModulesLoaded {
         modules: Vec<crate::ai_memory_modules::LoadedModuleBadge>,
         total_tokens: i32,

@@ -124,11 +124,14 @@ impl AppService {
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
+        let turn_started = Instant::now();
+        let mut thought_log: Vec<String> = Vec::new();
+
         // Refresh learned behavioral habits lazily (15m throttle) and load all persistent memories
         emit_stream(
             &stream_tx,
             AgentStreamEvent::Status {
-                message: "Loading household memory & state…".into(),
+                message: "Reviewing household context & memory…".into(),
             },
         );
         self.maybe_refresh_behavioral_habits(actor).await;
@@ -156,6 +159,12 @@ impl AppService {
         let rt = self.resolve_runtime(profile_id).await;
 
         let (reply_text, mut tool_traces) = if rt.provider == "local" {
+            emit_thinking_note(
+                &stream_tx,
+                &mut thought_log,
+                turn_started,
+                "Planning deterministic local tool steps for your request…".into(),
+            );
             self.run_local_zero_key_agent(
                 actor,
                 &rt,
@@ -175,6 +184,8 @@ impl AppService {
                     &history,
                     trimmed,
                     task_mode,
+                    turn_started,
+                    &mut thought_log,
                     &stream_tx,
                 )
                 .await
@@ -185,6 +196,15 @@ impl AppService {
                         provider = %rt.provider,
                         error = %err,
                         "LLM agent call failed; falling back to Sentinel Local Agent"
+                    );
+                    emit_thinking_note(
+                        &stream_tx,
+                        &mut thought_log,
+                        turn_started,
+                        format!(
+                            "Model provider ({}) returned an error; switching smoothly to Sentinel Local Agent.",
+                            rt.provider
+                        ),
                     );
                     let (fallback_text, mut traces) = self
                         .run_local_zero_key_agent(
@@ -209,6 +229,8 @@ impl AppService {
             }
         };
 
+        let thinking_ms = turn_started.elapsed().as_millis() as u64;
+
         // Attach a deterministic Task Workflow Summary card whenever Task Mode is active
         // or multiple tool steps ran in sequence!
         let has_task_summary = tool_traces
@@ -225,6 +247,7 @@ impl AppService {
                             | "provider_fallback"
                             | "guardrail_audit"
                             | "task_loop_summary"
+                            | "thinking_summary"
                     )
                 })
                 .enumerate()
@@ -292,19 +315,26 @@ impl AppService {
             );
         }
 
-        // Stream reply smoothly in small chunks so the UI renders responsive live typing
+        if !thought_log.is_empty() || thinking_ms >= 250 {
+            tool_traces.insert(
+                0,
+                json!({
+                    "tool": "thinking_summary",
+                    "status": "ok",
+                    "duration_ms": thinking_ms,
+                    "summary": format!("Thought for {:.1}s", (thinking_ms as f64 / 1000.0).max(0.2)),
+                    "result": {
+                        "thinking_ms": thinking_ms,
+                        "model": rt.chat_model,
+                        "thoughts": thought_log,
+                    }
+                }),
+            );
+        }
+
+        // Stream reply smoothly with calm, conversational pacing and natural sentence pauses
         if stream_tx.is_some() && !reply_text.is_empty() {
-            let words: Vec<&str> = reply_text.split_inclusive(char::is_whitespace).collect();
-            let chunk_size = if words.len() > 80 { 4 } else { 2 };
-            for chunk in words.chunks(chunk_size) {
-                emit_stream(
-                    &stream_tx,
-                    AgentStreamEvent::Delta {
-                        text: chunk.concat(),
-                    },
-                );
-                tokio::time::sleep(Duration::from_millis(12)).await;
-            }
+            stream_reply_naturally(&stream_tx, &reply_text).await;
         }
 
         let assistant_msg = self
@@ -362,6 +392,8 @@ impl AppService {
         history: &[AiChatMessageRecord],
         user_text: &str,
         task_mode: bool,
+        turn_started: Instant,
+        thought_log: &mut Vec<String>,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Result<(String, Vec<Value>), String> {
         let client = ai_http_client();
@@ -490,6 +522,16 @@ impl AppService {
                             .unwrap_or(Value::Null)
                     };
 
+                    if let Some(reasoning) = msg
+                        .get("reasoning_content")
+                        .or_else(|| msg.get("reasoning"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        stream_thinking_text(stream_tx, thought_log, turn_started, reasoning).await;
+                    }
+
                     let tool_calls = msg
                         .get("tool_calls")
                         .and_then(Value::as_array)
@@ -497,16 +539,47 @@ impl AppService {
                         .unwrap_or_default();
 
                     if tool_calls.is_empty() {
-                        let content = msg
+                        let raw_content = msg
                             .get("content")
                             .and_then(Value::as_str)
                             .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        if content.is_empty() {
+                            .trim();
+                        let (extracted_think, clean_content) = extract_think_tags(raw_content);
+                        if let Some(t) = extracted_think {
+                            stream_thinking_text(stream_tx, thought_log, turn_started, &t).await;
+                        }
+                        if clean_content.is_empty() {
                             return Err("empty assistant response".into());
                         }
-                        return Ok((content, traces));
+                        return Ok((clean_content, traces));
+                    }
+
+                    if let Some(pre_note) = msg
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let (think_part, rest) = extract_think_tags(pre_note);
+                        if let Some(t) = think_part {
+                            stream_thinking_text(stream_tx, thought_log, turn_started, &t).await;
+                        } else if !rest.is_empty() {
+                            emit_thinking_note(stream_tx, thought_log, turn_started, rest);
+                        }
+                    } else {
+                        let planned: Vec<&str> = tool_calls
+                            .iter()
+                            .filter_map(|tc| tc.pointer("/function/name").and_then(Value::as_str))
+                            .map(human_tool_label)
+                            .collect();
+                        if !planned.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Step {}: {}", round + 1, planned.join(" → ")),
+                            );
+                        }
                     }
 
                     messages.push(msg.clone());
@@ -650,6 +723,19 @@ impl AppService {
                         .cloned()
                         .unwrap_or_default();
 
+                    for b in &blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("thinking")
+                            && let Some(t) = b
+                                .get("thinking")
+                                .or_else(|| b.get("text"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                        }
+                    }
+
                     let tool_uses: Vec<&Value> = blocks
                         .iter()
                         .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
@@ -673,6 +759,37 @@ impl AppService {
                             return Err("empty Anthropic response".into());
                         }
                         return Ok((text, traces));
+                    }
+
+                    let pre_text: String = blocks
+                        .iter()
+                        .filter_map(|b| {
+                            if b.get("type").and_then(Value::as_str) == Some("text") {
+                                b.get("text").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .trim()
+                        .to_string();
+                    if !pre_text.is_empty() {
+                        emit_thinking_note(stream_tx, thought_log, turn_started, pre_text);
+                    } else {
+                        let planned: Vec<&str> = tool_uses
+                            .iter()
+                            .filter_map(|tu| tu.get("name").and_then(Value::as_str))
+                            .map(human_tool_label)
+                            .collect();
+                        if !planned.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Step {}: {}", round + 1, planned.join(" → ")),
+                            );
+                        }
                     }
 
                     messages.push(json!({ "role": "assistant", "content": blocks }));
@@ -773,6 +890,7 @@ impl AppService {
                     })
                     .collect();
 
+                let mut use_thinking_cfg = true;
                 for round in 0..max_rounds {
                     emit_stream(
                         stream_tx,
@@ -780,25 +898,50 @@ impl AppService {
                             message: if round == 0 {
                                 format!("Thinking with {}…", rt.chat_model)
                             } else {
-                                "Synthesizing results…".into()
+                                "Reasoning through tool results…".into()
                             },
                         },
                     );
-                    let body = json!({
-                        "system_instruction": { "parts": [{ "text": system_prompt }] },
-                        "generationConfig": { "temperature": rt.temperature },
-                        "contents": contents,
-                        "tools": [{ "function_declarations": gemini_decls }],
-                    });
-                    let resp = client
-                        .post(format!(
-                            "{}/models/{}:generateContent?key={key}",
-                            rt.base_url, rt.chat_model
-                        ))
-                        .json(&body)
+                    let gemini_url = format!(
+                        "{}/models/{}:generateContent?key={key}",
+                        rt.base_url, rt.chat_model
+                    );
+                    let build_body = |with_thinking: bool| {
+                        let gen_cfg = if with_thinking {
+                            json!({
+                                "temperature": rt.temperature,
+                                "thinkingConfig": {
+                                    "includeThoughts": true,
+                                    "thinkingBudget": 1024,
+                                }
+                            })
+                        } else {
+                            json!({ "temperature": rt.temperature })
+                        };
+                        json!({
+                            "system_instruction": { "parts": [{ "text": system_prompt }] },
+                            "generationConfig": gen_cfg,
+                            "contents": contents,
+                            "tools": [{ "function_declarations": gemini_decls }],
+                        })
+                    };
+
+                    let mut resp = client
+                        .post(&gemini_url)
+                        .json(&build_body(use_thinking_cfg))
                         .send()
                         .await
                         .map_err(|e| e.to_string())?;
+                    if use_thinking_cfg && resp.status() == reqwest::StatusCode::BAD_REQUEST {
+                        // Gracefully fall back if a specific Gemini model doesn't accept thinkingConfig
+                        use_thinking_cfg = false;
+                        resp = client
+                            .post(&gemini_url)
+                            .json(&build_body(false))
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
                     if !resp.status().is_success() {
                         let status = resp.status();
                         let err_body = resp.text().await.unwrap_or_default();
@@ -814,6 +957,18 @@ impl AppService {
                         .cloned()
                         .unwrap_or_default();
 
+                    for p in &parts {
+                        if p.get("thought").and_then(Value::as_bool) == Some(true)
+                            && let Some(t) = p
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                        }
+                    }
+
                     let fn_calls: Vec<&Value> = parts
                         .iter()
                         .filter(|p| p.get("functionCall").is_some())
@@ -822,6 +977,7 @@ impl AppService {
                     if fn_calls.is_empty() {
                         let text: String = parts
                             .iter()
+                            .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
                             .filter_map(|p| p.get("text").and_then(Value::as_str))
                             .collect::<Vec<_>>()
                             .join("\n")
@@ -831,6 +987,28 @@ impl AppService {
                             return Err("empty Gemini response".into());
                         }
                         return Ok((text, traces));
+                    }
+
+                    // Emit concise plan note if Gemini didn't include a native thought block this round
+                    let had_native_thought = parts
+                        .iter()
+                        .any(|p| p.get("thought").and_then(Value::as_bool) == Some(true));
+                    if !had_native_thought {
+                        let planned: Vec<&str> = fn_calls
+                            .iter()
+                            .filter_map(|fc| {
+                                fc.pointer("/functionCall/name").and_then(Value::as_str)
+                            })
+                            .map(human_tool_label)
+                            .collect();
+                        if !planned.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Step {}: {}", round + 1, planned.join(" → ")),
+                            );
+                        }
                     }
 
                     contents.push(json!({ "role": "model", "parts": parts }));
@@ -957,13 +1135,15 @@ fn build_agent_system_prompt(
 ) -> String {
     let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
     let mut p = format!(
-        "You are Sentinel, the intelligent, private, self-hosted household control brain running on the homeowner's local server. Current local time: {now_str}.\n\
-        You have direct agentic tools over the entire house: Philips Hue & LIFX lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats, UniFi Protect cameras & AI Vision, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, Automations, RSS Reader, and persistent Household Memory.\n\n\
-        Core behavioral rules:\n\
-        1. Act directly and decisively when the user asks you to control something (e.g., 'turn off my bedroom lights' -> call `control_lights(query='bedroom', on=false)` immediately, without asking unnecessary clarifying questions).\n\
-        2. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
-        3. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night', 'our car is a silver SUV'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it forever across every future chat.\n\
-        4. DETERMINISTIC GROUNDING RULE: NEVER claim you turned off a device, adjusted a thermostat, logged maintenance, sent a push, or saved memory unless you ACTUALLY called the tool in this turn and received `ok: true`. Never invent device names, temperatures, camera sightings, client IPs, or manual specs—always call a tool to read live state first. When a high-impact tool returns `pending_approval: true`, explicitly tell the homeowner to tap **Approve & Run**."
+        "You are Sentinel, a thoughtful, calm, deeply capable personal AI agent running privately on the homeowner's local server. Current local time: {now_str}.\n\
+        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, Automations, RSS Reader, and persistent Household Memory.\n\n\
+        How you think and communicate (agentic partner style):\n\
+        1. Investigate before answering: for diagnostic, multi-system, or open-ended questions (e.g., 'why is upstairs cold?', 'how is the house doing?', 'check my cameras and network'), proactively call multiple read-only tools across rounds to gather complete live facts, correlate them, and give a clear, insightful synthesis rather than a shallow 1-line guess.\n\
+        2. Act decisively and verify: when asked to control something (e.g., 'turn off my bedroom lights' or 'set up bedtime'), execute the needed steps in sequence without unnecessary filler, and confirm the actual verified result.\n\
+        3. Sound natural and human: write calmly, clearly, and directly like a sharp engineering partner — concise prose with clean bullets or short sections when helpful, zero robotic boilerplate, zero SaaS hype, and honest about what you checked or couldn't verify.\n\
+        4. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
+        5. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it across future chats.\n\
+        6. DETERMINISTIC GROUNDING RULE: NEVER claim you turned off a device, adjusted a thermostat, logged maintenance, sent a push, or saved memory unless you ACTUALLY called the tool in this turn and received `ok: true`. Never invent device names, temperatures, camera sightings, client IPs, or manual specs—always call a tool to read live state first. When a high-impact tool returns `pending_approval: true`, explicitly tell the homeowner to tap **Approve & Run**."
     );
 
     if !memories.is_empty() {
@@ -1309,4 +1489,107 @@ fn build_agent_tool_definitions() -> Vec<Value> {
     ];
     defs.extend(crate::ai_tools_ext::extended_tool_definitions());
     defs
+}
+
+fn emit_thinking_note(
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+    note: String,
+) {
+    let clean = note.trim().to_string();
+    if clean.is_empty() {
+        return;
+    }
+    thought_log.push(clean.clone());
+    emit_stream(
+        stream_tx,
+        AgentStreamEvent::Thinking {
+            text: clean,
+            elapsed_ms: turn_started.elapsed().as_millis() as u64,
+        },
+    );
+}
+
+async fn stream_thinking_text(
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+    raw_thought: &str,
+) {
+    let lines: Vec<String> = raw_thought
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    for line in lines.into_iter().take(16) {
+        emit_thinking_note(stream_tx, thought_log, turn_started, line);
+        if stream_tx.is_some() {
+            tokio::time::sleep(Duration::from_millis(45)).await;
+        }
+    }
+}
+
+fn extract_think_tags(raw: &str) -> (Option<String>, String) {
+    if let Some(start) = raw.find("<think>")
+        && let Some(end_rel) = raw[start + 7..].find("</think>")
+    {
+        let thought = raw[start + 7..start + 7 + end_rel].trim().to_string();
+        let before = raw[..start].trim();
+        let after = raw[start + 7 + end_rel + 8..].trim();
+        let combined = match (before.is_empty(), after.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => after.to_string(),
+            (false, true) => before.to_string(),
+            (false, false) => format!("{before}\n\n{after}"),
+        };
+        return (
+            if thought.is_empty() {
+                None
+            } else {
+                Some(thought)
+            },
+            combined,
+        );
+    }
+    (None, raw.trim().to_string())
+}
+
+/// Streams the assistant reply at a calm, natural conversational reading pace (~24–30 words/sec)
+/// with gentle breath pauses at commas, sentence endings, and paragraph breaks.
+async fn stream_reply_naturally(
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    reply_text: &str,
+) {
+    let words: Vec<&str> = reply_text.split_inclusive(char::is_whitespace).collect();
+    let total = words.len();
+    // Base per-word cadence: unhurried ~38ms/word for conversational answers, gently faster on long reports
+    let base_ms: u64 = if total > 200 {
+        18
+    } else if total > 110 {
+        26
+    } else {
+        38
+    };
+
+    for word in words {
+        emit_stream(
+            stream_tx,
+            AgentStreamEvent::Delta {
+                text: word.to_string(),
+            },
+        );
+        let trimmed = word.trim_end();
+        let extra_ms: u64 = if word.contains('\n') {
+            115
+        } else if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
+            95
+        } else if trimmed.ends_with(',') || trimmed.ends_with(':') || trimmed.ends_with(';') {
+            45
+        } else {
+            0
+        };
+        tokio::time::sleep(Duration::from_millis(base_ms + extra_ms)).await;
+    }
 }
