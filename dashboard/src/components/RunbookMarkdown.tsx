@@ -31,6 +31,17 @@ export function slugifyHeading(text: string): string {
     return clean || "section";
 }
 
+/** Strips inline Markdown punctuation (backticks, bold/italic markers) for clean TOC labels. */
+export function cleanHeadingLabel(raw: string): string {
+    return raw
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/~~([^~]+)~~/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .trim();
+}
+
 function isRelativeMarkdownHref(href: string): boolean {
     if (!href || /^(https?:|mailto:|tel:|\/|#)/i.test(href)) return false;
     const [pathPart] = href.split("#");
@@ -43,7 +54,6 @@ function highlightCodeLine(line: string, lang: string): ReactNode {
         return <span className="text-[var(--syntax-comment)]">{line}</span>;
     }
 
-    // Lightweight token pass using Sentinel semantic syntax tokens (no unsafe HTML)
     const tokenRegex =
         /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:sudo|systemctl|nginx|ssh|curl|cat|grep|rg|mkdir|chmod|chown|pacman|apt|docker|tailscale|sysctl|zfs|mount|umount|true|false|null|server|location|listen|allow|deny|proxy_pass|proxy_set_header|return|if|then|fi|for|in|do|done|export|SELECT|FROM|WHERE)\b|\b\d+(?:\.\d+)*(?:\/\d+)?\b|--?[a-zA-Z0-9-]+)/g;
 
@@ -64,7 +74,7 @@ function highlightCodeLine(line: string, lang: string): ReactNode {
         } else if (/^\d/.test(tok)) {
             cls = "text-[var(--syntax-number)]";
         } else {
-            cls = "text-[var(--syntax-keyword)] font-medium";
+            cls = "font-medium text-[var(--syntax-keyword)]";
         }
         parts.push(
             <span key={`m-${idx++}`} className={cls}>
@@ -93,15 +103,15 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     const lines = code.replace(/\n$/, "").split("\n");
 
     return (
-        <div className="my-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)]">
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 px-3 py-1.5">
-                <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                    {lang || "text"}
+        <div className="my-5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)]">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/40 px-3.5 py-2">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    {lang || "code"}
                 </span>
                 <button
                     type="button"
                     onClick={handleCopy}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                 >
                     {copied ? (
                         <>
@@ -116,10 +126,10 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
                     )}
                 </button>
             </div>
-            <pre className="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-[1.6] text-[var(--text-primary)]">
+            <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-[1.65] text-[var(--text-primary)]">
                 <code>
                     {lines.map((line, idx) => (
-                        <div key={idx} className="min-h-[1.2em]">
+                        <div key={idx} className="min-h-[1.25em]">
                             {highlightCodeLine(line, lang)}
                         </div>
                     ))}
@@ -135,9 +145,9 @@ function renderInline(
     keyPrefix = "in",
 ): ReactNode[] {
     const out: ReactNode[] = [];
-    // Matches: ![alt](src), [label](href), `code`, **bold**, ~~strike~~, *italic*
+    // Matches: ![alt](src), [label](href), `code`, **bold**, ~~strike~~, *italic*, bare https:// URLs
     const regex =
-        /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g;
+        /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'])/g;
     let last = 0;
     let m: RegExpExecArray | null = regex.exec(text);
     let idx = 0;
@@ -162,16 +172,16 @@ function renderInline(
                 out.push(
                     <figure
                         key={k}
-                        className="my-3 block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        className="my-4 block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                     >
                         <img
                             src={safeSrc}
                             alt={alt}
                             loading="lazy"
-                            className="max-h-[480px] w-full object-contain bg-[var(--bg-canvas)]/50"
+                            className="max-h-[500px] w-full bg-[var(--bg-canvas)]/50 object-contain"
                         />
                         {alt && alt !== "Runbook attachment" && (
-                            <figcaption className="border-t border-[var(--border-subtle)]/70 px-3 py-1.5 text-[11.5px] text-[var(--text-muted)]">
+                            <figcaption className="border-t border-[var(--border-subtle)]/70 px-3.5 py-2 text-[12px] text-[var(--text-muted)]">
                                 {alt}
                             </figcaption>
                         )}
@@ -189,9 +199,9 @@ function renderInline(
                         key={k}
                         type="button"
                         onClick={() => onNavigatePage(cleanTarget, anchor)}
-                        className="inline cursor-pointer font-medium text-[var(--accent)] underline decoration-[var(--accent)]/45 underline-offset-2 transition hover:decoration-[var(--accent)]"
+                        className="inline cursor-pointer text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-[3px] transition hover:decoration-[var(--accent)]"
                     >
-                        {label}
+                        {renderInline(label, onNavigatePage, `${k}-lbl`)}
                     </button>,
                 );
             } else if (href.startsWith("#")) {
@@ -199,7 +209,7 @@ function renderInline(
                     <a
                         key={k}
                         href={href}
-                        className="font-medium text-[var(--accent)] underline decoration-[var(--accent)]/45 underline-offset-2 hover:decoration-[var(--accent)]"
+                        className="font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-[3px] hover:decoration-[var(--accent)]"
                     >
                         {label}
                     </a>,
@@ -211,7 +221,7 @@ function renderInline(
                         href={href}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline decoration-[var(--accent)]/45 underline-offset-2 hover:decoration-[var(--accent)]"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-[3px] hover:decoration-[var(--accent)]"
                     >
                         <FileText className="h-3.5 w-3.5 shrink-0" />
                         <span>{label}</span>
@@ -224,10 +234,10 @@ function renderInline(
                         href={href}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] underline decoration-[var(--accent)]/45 underline-offset-2 hover:decoration-[var(--accent)]"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-[3px] hover:decoration-[var(--accent)]"
                     >
-                        <span>{label}</span>
-                        <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                        <span>{renderInline(label, onNavigatePage, `${k}-ext`)}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
                     </a>,
                 );
             } else {
@@ -241,7 +251,7 @@ function renderInline(
             out.push(
                 <code
                     key={k}
-                    className="rounded-md border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/85 px-1.5 py-0.5 font-mono text-[12px] text-[var(--accent)]"
+                    className="rounded-md border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/80 px-1.5 py-[1px] font-mono text-[0.87em] font-medium text-[var(--text-primary)]"
                 >
                     {m[5]}
                 </code>,
@@ -261,8 +271,23 @@ function renderInline(
         } else if (m[8] !== undefined) {
             out.push(
                 <em key={k} className="italic text-[var(--text-primary)]">
-                    {m[8]}
+                    {renderInline(m[8], onNavigatePage, `${k}-i`)}
                 </em>,
+            );
+        } else if (m[9] !== undefined) {
+            const url = m[9];
+            const displayUrl = url.replace(/^https?:\/\//, "");
+            out.push(
+                <a
+                    key={k}
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-mono text-[0.88em] font-medium text-[var(--accent)] underline decoration-[var(--accent)]/35 underline-offset-[3px] transition hover:decoration-[var(--accent)]"
+                >
+                    <span>{displayUrl}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+                </a>,
             );
         }
 
@@ -297,6 +322,7 @@ function renderCallout(
     lines: string[],
     onNavigatePage: (target: string, anchor?: string) => void,
     key: string,
+    customLabel?: string,
 ): ReactNode {
     const meta: Record<
         CalloutKind,
@@ -304,36 +330,36 @@ function renderCallout(
     > = {
         NOTE: {
             label: "Note",
-            border: "border-[var(--status-info)]/45",
-            bg: "bg-[var(--status-info-bg)]",
+            border: "border-[var(--status-info)]/35",
+            bg: "bg-[var(--status-info-bg)]/80",
             ink: "text-[var(--status-info)]",
             Icon: Info,
         },
         TIP: {
             label: "Tip",
-            border: "border-[var(--status-ok)]/45",
-            bg: "bg-[var(--status-ok-bg)]",
+            border: "border-[var(--status-ok)]/35",
+            bg: "bg-[var(--status-ok-bg)]/80",
             ink: "text-[var(--status-ok)]",
             Icon: Lightbulb,
         },
         IMPORTANT: {
             label: "Important",
-            border: "border-[var(--accent)]/45",
-            bg: "bg-[var(--accent-soft)]",
+            border: "border-[var(--accent)]/35",
+            bg: "bg-[var(--accent-soft)]/70",
             ink: "text-[var(--accent)]",
             Icon: Info,
         },
         WARNING: {
             label: "Warning",
-            border: "border-[var(--status-warn)]/45",
-            bg: "bg-[var(--status-warn-bg)]",
+            border: "border-[var(--status-warn)]/35",
+            bg: "bg-[var(--status-warn-bg)]/80",
             ink: "text-[var(--status-warn)]",
             Icon: AlertTriangle,
         },
         CAUTION: {
             label: "Caution",
-            border: "border-[var(--status-err)]/45",
-            bg: "bg-[var(--status-err-bg)]",
+            border: "border-[var(--status-err)]/35",
+            bg: "bg-[var(--status-err-bg)]/80",
             ink: "text-[var(--status-err)]",
             Icon: ShieldAlert,
         },
@@ -343,13 +369,13 @@ function renderCallout(
     return (
         <div
             key={key}
-            className={`my-4 rounded-xl border ${cfg.border} ${cfg.bg} px-4 py-3 text-[13.5px] leading-relaxed`}
+            className={`my-5 rounded-xl border ${cfg.border} ${cfg.bg} px-4 py-3.5 text-[13.5px] leading-[1.65]`}
         >
             <div
-                className={`mb-1 flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wider ${cfg.ink}`}
+                className={`mb-1.5 flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-[0.08em] ${cfg.ink}`}
             >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{cfg.label}</span>
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{customLabel || cfg.label}</span>
             </div>
             <div className="space-y-1.5 text-[var(--text-primary)]">
                 {lines.map((l, i) => (
@@ -362,11 +388,20 @@ function renderCallout(
     );
 }
 
+interface ParsedListItem {
+    indent: number;
+    checked: boolean | null;
+    text: string;
+}
+
 export function RunbookMarkdown({
     markdown,
+    pageTitle,
     onNavigatePage,
 }: {
     markdown: string;
+    /** When provided, omits a redundant leading `# Title` matching the article header title. */
+    pageTitle?: string;
     onNavigatePage: (target: string, anchor?: string) => void;
 }) {
     const blocks = useMemo(() => {
@@ -376,6 +411,15 @@ export function RunbookMarkdown({
 
         let i = 0;
         let blockIdx = 0;
+        let skippedLeadingTitle = false;
+
+        const peekNextNonEmpty = (startIdx: number): string => {
+            for (let j = startIdx; j < lines.length; j += 1) {
+                const t = (lines[j] ?? "").trim();
+                if (t) return t;
+            }
+            return "";
+        };
 
         while (i < lines.length) {
             const line = lines[i] ?? "";
@@ -401,14 +445,17 @@ export function RunbookMarkdown({
                 continue;
             }
 
-            // Horizontal rule
+            // Horizontal rule — skip redundant `---` directly before an `## H2` (since H2 has its own clean chapter divider)
             if (/^([-*_])\1{2,}$/.test(trimmed)) {
-                nodes.push(
-                    <hr
-                        key={`hr-${blockIdx++}`}
-                        className="my-6 border-0 border-t border-[var(--border-subtle)]"
-                    />,
-                );
+                const nextLine = peekNextNonEmpty(i + 1);
+                if (!/^##\s+/.test(nextLine)) {
+                    nodes.push(
+                        <hr
+                            key={`hr-${blockIdx++}`}
+                            className="my-7 border-0 border-t border-[var(--border-subtle)]/75"
+                        />,
+                    );
+                }
                 i += 1;
                 continue;
             }
@@ -422,24 +469,37 @@ export function RunbookMarkdown({
                 const count = seenHeadings.get(base) ?? 0;
                 const id = count === 0 ? base : `${base}-${count}`;
                 seenHeadings.set(base, count + 1);
-                const key = `h-${blockIdx++}`;
 
+                // Omit duplicate leading H1 when the article header already renders the identical title
+                if (
+                    level === 1 &&
+                    !skippedLeadingTitle &&
+                    nodes.length === 0 &&
+                    pageTitle &&
+                    cleanHeadingLabel(text).toLowerCase() === pageTitle.trim().toLowerCase()
+                ) {
+                    skippedLeadingTitle = true;
+                    i += 1;
+                    continue;
+                }
+
+                const key = `h-${blockIdx++}`;
                 const cls =
                     level === 1
-                        ? "mt-2 mb-4 scroll-mt-20 border-b border-[var(--border-subtle)]/75 pb-2.5 text-[24px] font-bold tracking-tight text-[var(--text-primary)]"
+                        ? "mt-2 mb-5 scroll-mt-24 border-b border-[var(--border-subtle)]/70 pb-3 text-[24px] font-bold tracking-tight text-[var(--text-primary)]"
                         : level === 2
-                          ? "mt-7 mb-3 scroll-mt-20 text-[18px] font-semibold tracking-tight text-[var(--text-primary)]"
+                          ? "mt-10 mb-4 scroll-mt-24 border-b border-[var(--border-subtle)]/55 pb-2.5 text-[19px] font-semibold tracking-tight text-[var(--text-primary)] first:mt-0"
                           : level === 3
-                            ? "mt-5 mb-2 scroll-mt-20 text-[15px] font-semibold text-[var(--text-primary)]"
-                            : "mt-4 mb-1.5 scroll-mt-20 text-[13.5px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]";
+                            ? "mt-7 mb-2.5 scroll-mt-24 text-[15.5px] font-semibold tracking-tight text-[var(--text-primary)]"
+                            : "mt-5 mb-2 scroll-mt-24 text-[13px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]";
 
                 const inner = (
-                    <span className="group inline-flex items-center gap-1.5">
+                    <span className="group inline-flex items-center gap-2">
                         <span>{renderInline(text, onNavigatePage, key)}</span>
                         <a
                             href={`#${id}`}
-                            aria-label={`Link to ${text}`}
-                            className="text-[var(--text-muted)] opacity-0 transition group-hover:opacity-80 hover:text-[var(--accent)]"
+                            aria-label={`Copy anchor to ${cleanHeadingLabel(text)}`}
+                            className="text-[var(--text-muted)] opacity-0 transition group-hover:opacity-75 hover:text-[var(--accent)]"
                         >
                             <Link2 className="h-3.5 w-3.5" />
                         </a>
@@ -475,7 +535,7 @@ export function RunbookMarkdown({
                 continue;
             }
 
-            // GFM Table
+            // GFM Table (breathes to full article width so multi-column VLAN/port maps stay crisp!)
             if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1] ?? "")) {
                 const headers = splitTableRow(line);
                 const alignments = splitTableRow(lines[i + 1] ?? "").map((cell) => {
@@ -493,36 +553,50 @@ export function RunbookMarkdown({
                 nodes.push(
                     <div
                         key={key}
-                        className="my-4 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        className="my-5 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45"
                     >
-                        <table className="w-full border-collapse text-[13px]">
+                        <table className="w-full border-collapse text-[13px] leading-[1.55]">
                             <thead>
-                                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65">
+                                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/75">
                                     {headers.map((h, ci) => (
                                         <th
                                             key={ci}
-                                            className={`px-3 py-2 text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] ${alignments[ci] ?? "text-left"}`}
+                                            className={`whitespace-nowrap px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--text-muted)] ${alignments[ci] ?? "text-left"}`}
                                         >
                                             {renderInline(h, onNavigatePage, `${key}-th-${ci}`)}
                                         </th>
                                     ))}
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-[var(--border-subtle)]/65">
+                            <tbody className="divide-y divide-[var(--border-subtle)]/55">
                                 {rows.map((row, ri) => (
-                                    <tr key={ri} className="transition-colors hover:bg-[var(--bg-subtle)]/35">
-                                        {headers.map((_, ci) => (
-                                            <td
-                                                key={ci}
-                                                className={`px-3 py-2 align-top text-[var(--text-primary)] ${alignments[ci] ?? "text-left"}`}
-                                            >
-                                                {renderInline(
-                                                    row[ci] ?? "",
-                                                    onNavigatePage,
-                                                    `${key}-td-${ri}-${ci}`,
-                                                )}
-                                            </td>
-                                        ))}
+                                    <tr
+                                        key={ri}
+                                        className={`transition-colors hover:bg-[var(--bg-subtle)]/45 ${
+                                            ri % 2 === 1 ? "bg-[var(--bg-subtle)]/18" : ""
+                                        }`}
+                                    >
+                                        {headers.map((_, ci) => {
+                                            const rawCell = row[ci] ?? "";
+                                            const isShortToken =
+                                                rawCell.length <= 22 &&
+                                                (/^`[^`]+`$/.test(rawCell) ||
+                                                    /^\d{1,3}(?:\.\d{1,3}){3}/.test(rawCell));
+                                            return (
+                                                <td
+                                                    key={ci}
+                                                    className={`px-3.5 py-2.5 align-top text-[var(--text-secondary)] ${
+                                                        isShortToken ? "whitespace-nowrap" : ""
+                                                    } ${alignments[ci] ?? "text-left"}`}
+                                                >
+                                                    {renderInline(
+                                                        rawCell,
+                                                        onNavigatePage,
+                                                        `${key}-td-${ri}-${ci}`,
+                                                    )}
+                                                </td>
+                                            );
+                                        })}
                                     </tr>
                                 ))}
                             </tbody>
@@ -532,7 +606,7 @@ export function RunbookMarkdown({
                 continue;
             }
 
-            // Blockquote / GitHub Callout
+            // Blockquote / GitHub Callout / Bold-Prefix Security/Note Callout
             if (trimmed.startsWith(">")) {
                 const quoteLines: string[] = [];
                 while (i < lines.length && (lines[i] ?? "").trim().startsWith(">")) {
@@ -541,6 +615,7 @@ export function RunbookMarkdown({
                 }
                 const first = quoteLines[0] ?? "";
                 const calloutMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(first);
+                const boldPrefixMatch = /^\*\*([A-Za-z][A-Za-z0-9\s/-]{1,28}):\*\*\s*(.+)$/.exec(first);
                 const key = `bq-${blockIdx++}`;
                 if (calloutMatch) {
                     const kind = (calloutMatch[1] ?? "NOTE").toUpperCase() as CalloutKind;
@@ -550,11 +625,27 @@ export function RunbookMarkdown({
                         ...quoteLines.slice(1).filter((l) => l.trim().length > 0),
                     ];
                     nodes.push(renderCallout(kind, content, onNavigatePage, key));
+                } else if (boldPrefixMatch) {
+                    const heading = (boldPrefixMatch[1] ?? "Note").trim();
+                    const lower = heading.toLowerCase();
+                    const kind: CalloutKind =
+                        lower.includes("security") || lower.includes("caution") || lower.includes("danger")
+                            ? "CAUTION"
+                            : lower.includes("warn") || lower.includes("important")
+                              ? "WARNING"
+                              : lower.includes("tip")
+                                ? "TIP"
+                                : "NOTE";
+                    const content = [
+                        boldPrefixMatch[2] ?? "",
+                        ...quoteLines.slice(1).filter((l) => l.trim().length > 0),
+                    ];
+                    nodes.push(renderCallout(kind, content, onNavigatePage, key, heading));
                 } else {
                     nodes.push(
                         <blockquote
                             key={key}
-                            className="my-4 space-y-1.5 border-l-3 border-[var(--accent)]/70 bg-[var(--bg-subtle)]/40 py-2.5 pr-4 pl-4 text-[13.5px] leading-relaxed text-[var(--text-secondary)]"
+                            className="my-5 max-w-[72ch] space-y-1.5 rounded-r-xl border-l-2 border-[var(--accent)] bg-[var(--bg-subtle)]/40 py-3 pr-4 pl-4 text-[14px] leading-[1.7] text-[var(--text-secondary)]"
                         >
                             {quoteLines.map((ql, qi) => (
                                 <p key={qi} className="m-0">
@@ -567,19 +658,22 @@ export function RunbookMarkdown({
                 continue;
             }
 
-            // Unordered / Task List
+            // Unordered / Task List (preserves nested indentation cleanly)
             if (/^[-*+]\s+/.test(trimmed)) {
-                const items: Array<{ checked: boolean | null; text: string }> = [];
-                while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? "").trim())) {
-                    const rawItem = (lines[i] ?? "").trim().replace(/^[-*+]\s+/, "");
+                const items: ParsedListItem[] = [];
+                while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i] ?? "")) {
+                    const rawLine = lines[i] ?? "";
+                    const indent = rawLine.length - rawLine.trimStart().length;
+                    const rawItem = rawLine.trim().replace(/^[-*+]\s+/, "");
                     const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(rawItem);
                     if (taskMatch) {
                         items.push({
+                            indent,
                             checked: (taskMatch[1] ?? "").toLowerCase() === "x",
                             text: taskMatch[2] ?? "",
                         });
                     } else {
-                        items.push({ checked: null, text: rawItem });
+                        items.push({ indent, checked: null, text: rawItem });
                     }
                     i += 1;
                 }
@@ -588,17 +682,19 @@ export function RunbookMarkdown({
                 nodes.push(
                     <ul
                         key={key}
-                        className={`my-3 space-y-1.5 text-[14px] leading-[1.68] text-[var(--text-secondary)] ${
-                            hasTasks ? "list-none pl-1" : "list-disc pl-5"
+                        className={`my-3.5 max-w-[72ch] space-y-2 text-[14.5px] leading-[1.7] text-[var(--text-secondary)] ${
+                            hasTasks ? "list-none pl-0.5" : "list-none pl-0"
                         }`}
                     >
-                        {items.map((it, li) => (
-                            <li key={li} className="pl-0.5">
-                                {it.checked !== null ? (
-                                    <span className="inline-flex items-start gap-2">
+                        {items.map((it, li) => {
+                            const depth = Math.min(2, Math.floor(it.indent / 2));
+                            const padCls = depth === 0 ? "" : depth === 1 ? "pl-5" : "pl-9";
+                            return (
+                                <li key={li} className={`flex items-start gap-2.5 ${padCls}`}>
+                                    {it.checked !== null ? (
                                         <span
                                             aria-hidden="true"
-                                            className={`mt-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
+                                            className={`mt-[5px] inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                                                 it.checked
                                                     ? "border-[var(--status-ok)] bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                                     : "border-[var(--border-strong)] bg-[var(--bg-surface)]"
@@ -606,19 +702,26 @@ export function RunbookMarkdown({
                                         >
                                             {it.checked ? <Check className="h-3 w-3" /> : null}
                                         </span>
+                                    ) : (
                                         <span
-                                            className={
-                                                it.checked ? "text-[var(--text-muted)] line-through" : ""
-                                            }
-                                        >
-                                            {renderInline(it.text, onNavigatePage, `${key}-${li}`)}
-                                        </span>
+                                            aria-hidden="true"
+                                            className={`mt-[10px] shrink-0 rounded-full ${
+                                                depth === 0
+                                                    ? "h-1.5 w-1.5 bg-[var(--accent)]/75"
+                                                    : "h-1 w-1 bg-[var(--text-muted)]/75"
+                                            }`}
+                                        />
+                                    )}
+                                    <span
+                                        className={`min-w-0 flex-1 ${
+                                            it.checked ? "text-[var(--text-muted)] line-through" : ""
+                                        }`}
+                                    >
+                                        {renderInline(it.text, onNavigatePage, `${key}-${li}`)}
                                     </span>
-                                ) : (
-                                    renderInline(it.text, onNavigatePage, `${key}-${li}`)
-                                )}
-                            </li>
-                        ))}
+                                </li>
+                            );
+                        })}
                     </ul>,
                 );
                 continue;
@@ -626,20 +729,28 @@ export function RunbookMarkdown({
 
             // Ordered List
             if (/^\d+\.\s+/.test(trimmed)) {
-                const items: string[] = [];
-                while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? "").trim())) {
-                    items.push((lines[i] ?? "").trim().replace(/^\d+\.\s+/, ""));
+                const items: Array<{ num: string; text: string }> = [];
+                while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i] ?? "")) {
+                    const match = /^\s*(\d+)\.\s+(.*)$/.exec(lines[i] ?? "");
+                    if (match) {
+                        items.push({ num: match[1] ?? "1", text: match[2] ?? "" });
+                    }
                     i += 1;
                 }
                 const key = `ol-${blockIdx++}`;
                 nodes.push(
                     <ol
                         key={key}
-                        className="my-3 list-decimal space-y-1.5 pl-5 text-[14px] leading-[1.68] text-[var(--text-secondary)]"
+                        className="my-3.5 max-w-[72ch] list-none space-y-2 pl-0 text-[14.5px] leading-[1.7] text-[var(--text-secondary)]"
                     >
                         {items.map((it, li) => (
-                            <li key={li} className="pl-0.5">
-                                {renderInline(it, onNavigatePage, `${key}-${li}`)}
+                            <li key={li} className="flex items-start gap-2.5">
+                                <span className="mt-[2px] inline-flex min-w-[22px] shrink-0 justify-end font-mono text-[12px] font-semibold tabular-nums text-[var(--accent)]/85">
+                                    {it.num}.
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    {renderInline(it.text, onNavigatePage, `${key}-${li}`)}
+                                </span>
                             </li>
                         ))}
                     </ol>,
@@ -656,8 +767,8 @@ export function RunbookMarkdown({
                 !(lines[i] ?? "").trim().startsWith("```") &&
                 !(lines[i] ?? "").trim().startsWith("~~~") &&
                 !(lines[i] ?? "").trim().startsWith(">") &&
-                !/^[-*+]\s+/.test((lines[i] ?? "").trim()) &&
-                !/^\d+\.\s+/.test((lines[i] ?? "").trim()) &&
+                !/^\s*[-*+]\s+/.test(lines[i] ?? "") &&
+                !/^\s*\d+\.\s+/.test(lines[i] ?? "") &&
                 !/^([-*_])\1{2,}$/.test((lines[i] ?? "").trim())
             ) {
                 paraLines.push(lines[i] ?? "");
@@ -665,14 +776,17 @@ export function RunbookMarkdown({
             }
             const key = `p-${blockIdx++}`;
             nodes.push(
-                <p key={key} className="my-3 text-[14.5px] leading-[1.72] text-[var(--text-secondary)]">
+                <p
+                    key={key}
+                    className="my-3.5 max-w-[72ch] text-[14.5px] leading-[1.76] text-[var(--text-secondary)]"
+                >
                     {renderInline(paraLines.join(" "), onNavigatePage, key)}
                 </p>,
             );
         }
 
         return nodes;
-    }, [markdown, onNavigatePage]);
+    }, [markdown, pageTitle, onNavigatePage]);
 
     return <div className="min-w-0 break-words">{blocks}</div>;
 }
