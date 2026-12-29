@@ -16,24 +16,15 @@ import {
     Columns,
     Copy,
     EyeOff,
-    Flame,
     GripVertical,
-    Lightbulb,
-    MoonStar,
-    Network,
     Pencil,
-    Plane,
     Plus,
     Radar,
     Redo2,
     Settings2,
     SlidersHorizontal,
-    Sun,
-    Thermometer,
     Trash2,
     Undo2,
-    Video,
-    Workflow,
 } from "lucide-react";
 import {
     SentinelApiError,
@@ -44,9 +35,9 @@ import {
     type Workspace,
     type WorkspaceSection,
 } from "../api/client";
-import { UnifiedScenesStrip } from "../components/AdaptiveAndScenesPanel";
 import { DailyBriefingCard } from "../components/DailyBriefingCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
+import { HomeCommandBento } from "../components/HomeCommandBento";
 import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
 import { RouteSkeleton } from "../components/StateScreens";
 import { UpcomingMaintenanceCard } from "../components/house/UpcomingMaintenanceCard";
@@ -531,7 +522,6 @@ export function WorkspacePage() {
     const [draftHeroItems, setDraftHeroItems] = useState<HeroWidgetItem[] | null>(null);
     const { data: discoveredDevices = [] } = useQuery(sentinelQueries.discoveredDevices());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
-    const { data: automations = [] } = useQuery(sentinelQueries.automations());
     const { data: heroWidgetsPref } = useQuery({
         queryKey: ["preference", "workspace_hero_widgets"],
         queryFn: () => api.getPreference("workspace_hero_widgets"),
@@ -832,43 +822,11 @@ export function WorkspacePage() {
     const visibleHeroItems = heroItems.filter((item) => !item.hidden);
     const hiddenHeroItems = heroItems.filter((item) => item.hidden);
 
-    // Compact live telemetry strip metrics
+    // Whole-home scenes operate across all thermostats and lights/light groups
     const thermostats = resources.filter((r) => (r.kind as string) === "thermostat");
     const lights = resources.filter(
         (r) => (r.kind as string) === "light" || (r.kind as string) === "floodlight",
     );
-    const cameras = resources.filter((r) => r.kind === "camera" || (r.kind as string) === "doorbell");
-    const netDevices = resources.filter((r) => (r.kind as string) === "network_device");
-    const activeFlows = automations.filter((a) => a.enabled).length;
-
-    const litLightsCount = lights.filter((l) => {
-        const st =
-            typeof l.state === "object" && l.state !== null ? (l.state as Record<string, unknown>) : {};
-        return st.on === true && st.reachable !== false && l.health !== "unreachable";
-    }).length;
-    const offlineLightsCount = lights.filter((l) => {
-        const st =
-            typeof l.state === "object" && l.state !== null ? (l.state as Record<string, unknown>) : {};
-        return st.reachable === false || l.health === "unreachable";
-    }).length;
-    const thermoTemps = thermostats
-        .map((t) => {
-            const st =
-                typeof t.state === "object" && t.state !== null ? (t.state as Record<string, unknown>) : {};
-            return typeof st.current_temp_f === "number" ? `${st.current_temp_f.toFixed(0)}°` : null;
-        })
-        .filter((v): v is string => v !== null);
-    const totalClients = netDevices.reduce((acc, d) => {
-        const st =
-            typeof d.state === "object" && d.state !== null ? (d.state as Record<string, unknown>) : {};
-        return acc + (typeof st.connected_clients === "number" ? st.connected_clients : 0);
-    }, 0);
-    const totalPoe = netDevices.reduce((acc, d) => {
-        const st =
-            typeof d.state === "object" && d.state !== null ? (d.state as Record<string, unknown>) : {};
-        return acc + (typeof st.poe_watts === "number" ? st.poe_watts : 0);
-    }, 0);
-    const healthyCameras = cameras.filter((c) => c.health === "healthy").length;
     const lightGroups = resources.filter((r) => (r.kind as string) === "light_group");
 
     const runWholeHomeScene = async (mode: "morning" | "cozy" | "goodnight" | "away") => {
@@ -1098,8 +1056,8 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Calm Architectural Header: Desktop Workspace Tabs/Actions + All-Viewport Customizable Hero Widget Trio */}
-            <div className="space-y-2.5 md:space-y-3">
+            {/* Calm Architectural Header: Visible on Desktop in Edit Mode only (default Desktop uses HomeCommandBento) */}
+            <div className={editMode ? "space-y-2.5 md:space-y-3" : "hidden"}>
                 <div className="hidden flex-wrap items-center justify-between gap-3 md:flex">
                     {showWorkspaceTabs ? (
                         <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none]">
@@ -1313,7 +1271,7 @@ export function WorkspacePage() {
                 )}
             </div>
 
-            {/* Thumb-First Mobile Control Plane (1-tap rooms/lights, inline climate +/-, live cameras, modes) */}
+            {/* Thumb-First Mobile Control Plane (1-tap rooms/lights, slide-to-dim, inline climate arc, Hatch, live cameras, agent, modes) */}
             {!editMode && (
                 <MobileThumbControlPlane
                     workspaceName={activeWorkspace.name}
@@ -1325,137 +1283,30 @@ export function WorkspacePage() {
                 />
             )}
 
-            {/* Desktop Live Household Telemetry Strip + 1-Tap Whole-Home Modes */}
-            {!editMode &&
-                (thermostats.length > 0 ||
-                    lights.length > 0 ||
-                    cameras.length > 0 ||
-                    netDevices.length > 0 ||
-                    automations.length > 0) && (
-                    <div className="hidden flex-wrap items-center justify-between gap-2 md:flex">
-                        {/* Desktop: Sleek Single-Line Telemetry Pills */}
-                        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5">
-                            {thermostats.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/climate" })}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span className="font-medium text-[var(--text-muted)]">Climate</span>
-                                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {thermoTemps.length > 0 ? thermoTemps.join(" / ") : "Live"}
-                                    </span>
-                                </button>
-                            )}
-                            {lights.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/lights" })}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <Lightbulb className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-                                    <span className="font-medium text-[var(--text-muted)]">Lights</span>
-                                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {litLightsCount}/{lights.length} On
-                                    </span>
-                                    {offlineLightsCount > 0 && (
-                                        <span className="rounded-full bg-[var(--status-warn-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-warn)]">
-                                            {offlineLightsCount} off-grid
-                                        </span>
-                                    )}
-                                </button>
-                            )}
-                            {cameras.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/security" })}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <Video className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                    <span className="font-medium text-[var(--text-muted)]">Cameras</span>
-                                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {healthyCameras}/{cameras.length}
-                                    </span>
-                                </button>
-                            )}
-                            {netDevices.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => void navigate({ to: "/network" })}
-                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <Network className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                    <span className="font-medium text-[var(--text-muted)]">Network</span>
-                                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        {totalClients} online
-                                        {totalPoe > 0 ? ` · ${totalPoe.toFixed(0)}W` : ""}
-                                    </span>
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={() => void navigate({ to: "/automations" })}
-                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            >
-                                <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                <span className="font-medium text-[var(--text-muted)]">Automations</span>
-                                <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                    {activeFlows}
-                                </span>
-                            </button>
-                        </div>
-
-                        {(thermostats.length > 0 || lights.length > 0) && (
-                            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--bg-subtle)]/80 p-1 sm:grid-cols-4 md:flex md:items-center md:gap-1.5 md:rounded-full">
-                                {(
-                                    [
-                                        {
-                                            id: "morning",
-                                            label: "Morning",
-                                            tip: "Porch Off · Thermostats 70°F",
-                                            Icon: Sun,
-                                        },
-                                        {
-                                            id: "cozy",
-                                            label: "Cozy",
-                                            tip: "Warm 2400K at 45%",
-                                            Icon: Flame,
-                                        },
-                                        {
-                                            id: "goodnight",
-                                            label: "Goodnight",
-                                            tip: "All Lights Off · Thermostats 66°F",
-                                            Icon: MoonStar,
-                                        },
-                                        {
-                                            id: "away",
-                                            label: "Away",
-                                            tip: "All Lights Off · Eco Temp",
-                                            Icon: Plane,
-                                        },
-                                    ] as const
-                                ).map(({ id, label, tip, Icon }) => (
-                                    <button
-                                        key={id}
-                                        type="button"
-                                        title={tip}
-                                        disabled={sceneBusy !== null}
-                                        onClick={() => void runWholeHomeScene(id)}
-                                        className={`inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl px-1.5 text-[11.5px] font-semibold transition active:scale-95 disabled:opacity-50 md:h-8 md:gap-1.5 md:rounded-full md:px-3 md:text-[12px] ${
-                                            sceneBusy === id
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        <Icon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                        {label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                )}
+            {/* Desktop Calm Architectural Bento (replaces legacy 4-row header bloat with live above-the-fold home control) */}
+            {!editMode && (
+                <HomeCommandBento
+                    workspace={activeWorkspace}
+                    workspaces={workspaces}
+                    brandConfig={
+                        heroItems.find((h) => h.widget.widget_type === "workspace_brand")?.widget.config
+                    }
+                    weatherConfig={heroItems.find((h) => h.widget.widget_type === "weather")?.widget.config}
+                    newLanDevicesCount={newLanDevices.length}
+                    sceneBusy={sceneBusy}
+                    onRunWholeHomeScene={(mode) => void runWholeHomeScene(mode)}
+                    onOpenAddApp={() => {
+                        setQuickAddError(null);
+                        setQuickAddApp(createEmptyLauncherApp());
+                    }}
+                    onEnterEditMode={toggleEditMode}
+                    onCreateWorkspace={() => setNewWsOpen(true)}
+                    onSelectWorkspace={(slug) => {
+                        setDraftWorkspace(null);
+                        void navigate({ to: "/", search: { ws: slug } });
+                    }}
+                />
+            )}
 
             {notice && (
                 <div className="rounded-[var(--radius-sm)] bg-[var(--status-warn-bg)] px-3.5 py-2 text-xs text-[var(--status-warn)]">
@@ -1463,20 +1314,14 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {!editMode && (
-                <div className="hidden md:block">
-                    <UnifiedScenesStrip compact />
-                </div>
-            )}
-
-            {/* Mobile Collapsible Drawer Trigger for Full Workspace Widgets (keeps Mobile Home calm & thumb-focused) */}
+            {/* Collapsible Drawer Trigger for Custom Workspace Widgets (keeps both Desktop & Mobile Home calm & focused) */}
             {!editMode && activeWorkspace.sections.length > 0 && (
-                <div className="md:hidden">
+                <div>
                     <button
                         type="button"
                         onClick={() => setMobileWidgetsOpen((v) => !v)}
                         aria-expanded={mobileWidgetsOpen}
-                        className="sentinel-surface-card flex h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-3.5 text-[13px] font-semibold text-[var(--text-secondary)] transition active:scale-[0.99]"
+                        className="sentinel-surface-card flex h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-3.5 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] active:scale-[0.99]"
                     >
                         <span>Workspace Widgets</span>
                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
@@ -1492,8 +1337,8 @@ export function WorkspacePage() {
                 </div>
             )}
 
-            {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid (always visible on Desktop & Edit mode; expandable on Mobile) */}
-            <div className={editMode || mobileWidgetsOpen ? "block" : "hidden md:block"}>
+            {/* Modern @dnd-kit/react Drag-and-Drop Workspace Grid (always visible in Edit mode; expandable on Home) */}
+            <div className={editMode || mobileWidgetsOpen ? "block" : "hidden"}>
                 <DragDropProvider
                     sensors={WORKSPACE_DND_SENSORS}
                     onDragOver={(event) => {

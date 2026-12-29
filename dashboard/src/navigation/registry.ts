@@ -211,6 +211,17 @@ export const NAV_ITEMS: NavItem[] = [
         dockable: true,
     },
     {
+        id: "runbook",
+        path: "/runbook",
+        label: "Runbook",
+        shortLabel: "Runbook",
+        group: "house_network",
+        icon: BookOpen,
+        description: "Live Markdown infrastructure runbook, wiki editor, and NAS-backed diagrams",
+        mobilePrimary: true,
+        dockable: true,
+    },
+    {
         id: "house-electrical",
         path: "/house/electrical",
         label: "Electrical Panel",

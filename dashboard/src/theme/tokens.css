@@ -1894,6 +1894,21 @@ select:focus-visible {
     );
 }
 
+@keyframes sentinel-eq-bar {
+    0%,
+    100% {
+        transform: scaleY(0.35);
+    }
+    50% {
+        transform: scaleY(1);
+    }
+}
+
+.sentinel-eq-bar {
+    transform-origin: bottom;
+    animation: sentinel-eq-bar 0.9s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

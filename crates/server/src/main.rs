@@ -69,6 +69,8 @@ struct ServerSection {
     /// Optional explicit port override in config.toml (when set, replaces the port in `bind_addr`).
     port: Option<u16>,
     data_dir: PathBuf,
+    /// Directory storing live Markdown infrastructure runbook pages (defaults to `/mnt/nas/runbook`).
+    runbook_dir: Option<PathBuf>,
     log_format: String,
     log_level: String,
 }
@@ -131,6 +133,7 @@ impl Default for ServerSection {
             bind_addr: "127.0.0.1:8443".into(),
             port: None,
             data_dir: PathBuf::from("./data"),
+            runbook_dir: None,
             log_format: "human".into(),
             log_level: "info".into(),
         }
@@ -228,6 +231,9 @@ impl SentinelConfig {
         }
         if let Some(v) = env_non_empty("SENTINEL_DATA_DIR") {
             self.server.data_dir = PathBuf::from(v);
+        }
+        if let Some(v) = env_non_empty("SENTINEL_RUNBOOK_DIR") {
+            self.server.runbook_dir = Some(PathBuf::from(v));
         }
         if let Some(v) = env_non_empty("SENTINEL_LOG_FORMAT") {
             self.server.log_format = v;
@@ -431,13 +437,17 @@ fn compose_app(cfg: &SentinelConfig) -> anyhow::Result<AppService> {
         cfg.homekit.ffmpeg_path.clone(),
     );
 
-    Ok(AppService::new(
+    let mut app = AppService::new(
         store,
         Arc::new(registry),
         homekit,
         cfg.security.session_ttl_hours,
     )
-    .with_house_storage(cfg.house_storage_config()))
+    .with_house_storage(cfg.house_storage_config());
+    if let Some(runbook_dir) = &cfg.server.runbook_dir {
+        app = app.with_runbook_dir(runbook_dir.clone());
+    }
+    Ok(app)
 }
 
 #[tokio::main]

@@ -55,6 +55,8 @@ export const CompactRoomTile = memo(function CompactRoomTile({
     const [isOn, setOptOn] = useOptimisticValue<boolean>(serverOn, 2500);
     const [brightness, setOptBri] = useOptimisticValue<number>(serverBri, 2500);
     const [dragPct, setDragPct] = useState<number | null>(null);
+    const orbLongPressRef = useRef<number | null>(null);
+    const orbLongPressTriggeredRef = useRef(false);
 
     const tileRef = useRef<HTMLDivElement | null>(null);
     const dragRef = useRef<{
@@ -160,6 +162,8 @@ export const CompactRoomTile = memo(function CompactRoomTile({
     return (
         <div
             ref={tileRef}
+            data-light-tile={unified.primaryRoom.id}
+            data-light-rgb={`${r},${g},${b}`}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={(e) => finishDrag(e, false)}
@@ -192,9 +196,40 @@ export const CompactRoomTile = memo(function CompactRoomTile({
                 <button
                     type="button"
                     data-room-orb="true"
+                    aria-pressed={effectiveOn}
                     disabled={allOffline}
+                    onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (allOffline) return;
+                        orbLongPressTriggeredRef.current = false;
+                        if (orbLongPressRef.current !== null) {
+                            window.clearTimeout(orbLongPressRef.current);
+                        }
+                        orbLongPressRef.current = window.setTimeout(() => {
+                            orbLongPressRef.current = null;
+                            orbLongPressTriggeredRef.current = true;
+                            hapticTap("medium");
+                            onOpenSheet();
+                        }, 400);
+                    }}
+                    onPointerUp={() => {
+                        if (orbLongPressRef.current !== null) {
+                            window.clearTimeout(orbLongPressRef.current);
+                            orbLongPressRef.current = null;
+                        }
+                    }}
+                    onPointerCancel={() => {
+                        if (orbLongPressRef.current !== null) {
+                            window.clearTimeout(orbLongPressRef.current);
+                            orbLongPressRef.current = null;
+                        }
+                    }}
                     onClick={(e) => {
                         e.stopPropagation();
+                        if (orbLongPressTriggeredRef.current) {
+                            orbLongPressTriggeredRef.current = false;
+                            return;
+                        }
                         if (allOffline) return;
                         const next = !effectiveOn;
                         hapticTap("light");
@@ -245,7 +280,7 @@ export const CompactRoomTile = memo(function CompactRoomTile({
                     hapticTap("light");
                     onOpenSheet();
                 }}
-                aria-label={`Open ${unified.name} controls`}
+                aria-label={`Adjust ${unified.name}`}
                 className="relative z-10 mt-2.5 flex w-full cursor-pointer items-end justify-between gap-1 text-left focus:outline-none"
             >
                 <div className="min-w-0">

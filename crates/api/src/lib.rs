@@ -15,6 +15,7 @@ mod matter_routes;
 mod media_cache;
 mod media_routes;
 mod policy_routes;
+mod runbook_routes;
 mod static_assets;
 mod stats_routes;
 mod system_routes;
@@ -690,8 +691,16 @@ pub fn build_router_with_guest_info(
                 demo_sandbox_guard,
             ));
 
+    let runbook_api = runbook_routes::runbook_router()
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            demo_sandbox_guard,
+        ));
+
     let mut router = Router::new()
         .route("/skill.md", get(get_agent_skill_md))
+        .nest("/api/runbook", runbook_api)
         .nest("/api/v1", nested_api);
     if mcp_http_enabled && !state.demo_mode {
         router = router.merge(

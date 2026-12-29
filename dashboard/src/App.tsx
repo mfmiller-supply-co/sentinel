@@ -72,6 +72,7 @@ const AssistantPage = lazyRoute(() =>
     import("./pages/AssistantPage").then((m) => ({ default: m.AssistantPage })),
 );
 const ReaderPage = lazyRoute(() => import("./pages/ReaderPage").then((m) => ({ default: m.ReaderPage })));
+const RunbookPage = lazyRoute(() => import("./pages/RunbookPage").then((m) => ({ default: m.RunbookPage })));
 const ThemesPage = lazyRoute(() => import("./pages/ThemesPage").then((m) => ({ default: m.ThemesPage })));
 const OverviewPage = lazyRoute(() =>
     import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
@@ -513,6 +514,19 @@ function buildRouter(onLogout: () => void) {
         path: "/house/twin",
         component: HouseTwinPage,
     });
+    const runbookIndexRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/runbook",
+        component: () => <RunbookPage />,
+    });
+    const runbookPageRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/runbook/$slug",
+        component: () => {
+            const { slug } = runbookPageRoute.useParams();
+            return <RunbookPage initialSlug={slug} />;
+        },
+    });
     const statsRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/stats",
@@ -550,6 +564,8 @@ function buildRouter(onLogout: () => void) {
         houseManualsRoute,
         houseBinderRoute,
         houseTwinRoute,
+        runbookIndexRoute,
+        runbookPageRoute,
         statsRoute,
         overviewRoute,
         resourcesRoute,

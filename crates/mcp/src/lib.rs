@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 
 use sentinel_application::{
     AppService, CreateMaintenanceEntryInput, RecordObservationInput, ResolveQuestionInput,
-    UpdateHouseAssetInput, UpsertHouseSpecInput,
+    UpdateHouseAssetInput, UpsertHouseSpecInput, UpsertRunbookPageRequest,
 };
 use sentinel_core::{
     ActorContext, CommandRequest, CorrelationId, CustomThemeRecord, DomainError, LauncherApp,
@@ -238,6 +239,79 @@ pub struct HouseUpsertSpecArgs {
     pub evidence_status: String,
     #[schemars(description = "Optional source citation (photo filename, manual/page).")]
     pub source_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunbookSearchArgs {
+    #[schemars(
+        description = "Search query matched against titles, tags, summaries, and Markdown body."
+    )]
+    pub query: String,
+    #[schemars(
+        description = "Optional category filter (e.g. 'Networking', 'Security', 'Storage')."
+    )]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunbookReadArgs {
+    #[schemars(
+        description = "Runbook page slug (e.g. 'home', 'network-and-vlans') or filename (e.g. 'README.md')."
+    )]
+    pub slug: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunbookUpsertArgs {
+    #[schemars(description = "Target page slug (e.g. 'home' or 'proxmox-cluster').")]
+    pub slug: Option<String>,
+    #[schemars(
+        description = "Optional explicit .md filename inside the runbook root (e.g. '09-backups.md')."
+    )]
+    pub filename: Option<String>,
+    #[schemars(description = "Page display title in YAML frontmatter.")]
+    pub title: Option<String>,
+    #[schemars(
+        description = "Category (e.g. Overview, Networking, Security, Storage, Compute, Media, Operations, Planning)."
+    )]
+    pub category: Option<String>,
+    #[schemars(description = "Numeric sort order within category (0 for home/README).")]
+    pub order: Option<i32>,
+    #[schemars(description = "Short 1-line summary for sidebar and search previews.")]
+    pub summary: Option<String>,
+    #[schemars(description = "List of tags for filtering and search.")]
+    pub tags: Option<Vec<String>>,
+    #[schemars(
+        description = "Markdown body content (without YAML frontmatter; frontmatter is generated/updated automatically with today's updated date)."
+    )]
+    pub body: Option<String>,
+    #[schemars(
+        description = "Alternative full raw Markdown including YAML frontmatter (updated date is still refreshed automatically)."
+    )]
+    pub markdown: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunbookUploadAssetArgs {
+    #[schemars(
+        description = "Filename with allowed extension (.png, .jpg, .jpeg, .webp, .svg, .pdf)."
+    )]
+    pub filename: String,
+    #[schemars(
+        description = "Base64-encoded binary content of the asset (standard base64, no data: prefix required)."
+    )]
+    pub content_base64: String,
+    #[schemars(description = "Optional MIME type hint (e.g. 'image/png', 'application/pdf').")]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunbookDeleteArgs {
+    #[schemars(description = "Runbook page slug or filename to delete.")]
+    pub slug: String,
+    #[schemars(description = "Must be true to delete the home/README.md page; defaults to false.")]
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1340,6 +1414,127 @@ impl SentinelMcpServer {
             "warnings": warnings,
         }))
     }
+
+    #[tool(
+        name = "runbook_list",
+        description = "List all live Markdown infrastructure runbook pages grouped by category and sorted by order (with README/home pinned first)."
+    )]
+    async fn runbook_list(&self) -> Result<CallToolResult, McpError> {
+        let res = self
+            .app
+            .runbook_list_pages(&self.actor, None, None)
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&res)
+    }
+
+    #[tool(
+        name = "runbook_search",
+        description = "Search across infrastructure runbook titles, tags, summaries, and full Markdown content."
+    )]
+    async fn runbook_search(
+        &self,
+        Parameters(args): Parameters<RunbookSearchArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let res = self
+            .app
+            .runbook_list_pages(&self.actor, Some(&args.query), args.category.as_deref())
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&res)
+    }
+
+    #[tool(
+        name = "runbook_read",
+        description = "Read a specific infrastructure runbook page by slug or filename, returning parsed YAML frontmatter, headings, and full Markdown content."
+    )]
+    async fn runbook_read(
+        &self,
+        Parameters(args): Parameters<RunbookReadArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let page = self
+            .app
+            .runbook_get_page(&self.actor, &args.slug)
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&page)
+    }
+
+    #[tool(
+        name = "runbook_upsert",
+        description = "Create or update a Markdown infrastructure runbook page atomically on the NAS, automatically stamping updated: YYYY-MM-DD in YAML frontmatter."
+    )]
+    async fn runbook_upsert(
+        &self,
+        Parameters(args): Parameters<RunbookUpsertArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let req = UpsertRunbookPageRequest {
+            slug: args.slug.clone(),
+            filename: args.filename,
+            title: args.title,
+            category: args.category,
+            order: args.order,
+            summary: args.summary,
+            tags: args.tags,
+            body: args.body,
+            raw_markdown: args.markdown,
+        };
+        let page = self
+            .app
+            .runbook_upsert_page(&self.actor, args.slug.as_deref(), req)
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&page)
+    }
+
+    #[tool(
+        name = "runbook_upload_asset",
+        description = "Upload an image, diagram, or PDF (.png, .jpg, .jpeg, .webp, .svg, .pdf) as base64 into the runbook _assets directory and return its /api/runbook/assets/<filename> URL and Markdown embed syntax."
+    )]
+    async fn runbook_upload_asset(
+        &self,
+        Parameters(args): Parameters<RunbookUploadAssetArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let raw_b64 = args
+            .content_base64
+            .trim()
+            .split_once(";base64,")
+            .map_or(args.content_base64.trim(), |(_, rest)| rest);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| McpError::invalid_params(format!("invalid base64 payload: {e}"), None))?;
+        let uploaded = self
+            .app
+            .runbook_upload_asset(
+                &self.actor,
+                &args.filename,
+                bytes,
+                args.mime_type.as_deref(),
+            )
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&uploaded)
+    }
+
+    #[tool(
+        name = "runbook_delete",
+        description = "Delete an infrastructure runbook page by slug. Refuses to delete home/README.md unless force=true."
+    )]
+    async fn runbook_delete(
+        &self,
+        Parameters(args): Parameters<RunbookDeleteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let filename = self
+            .app
+            .runbook_delete_page(&self.actor, &args.slug, args.force)
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&json!({
+            "deleted": true,
+            "slug": args.slug,
+            "filename": filename,
+        }))
+    }
 }
 
 #[tool_handler]
@@ -1395,6 +1590,9 @@ impl ServerHandler for SentinelMcpServer {
                 .with_mime_type("application/json"),
             McpResource::new("sentinel://house/documents", "House Manuals & References")
                 .with_description("All archived PDF manuals and external reference links with revision and applicability metadata.")
+                .with_mime_type("application/json"),
+            McpResource::new("sentinel://runbook", "Infrastructure Runbook Index")
+                .with_description("Live Markdown infrastructure runbook pages grouped by category and sorted by order.")
                 .with_mime_type("application/json"),
         ];
         Ok(ListResourcesResult {
@@ -1479,6 +1677,13 @@ impl ServerHandler for SentinelMcpServer {
                 &self
                     .app
                     .list_house_documents(&self.actor)
+                    .await
+                    .map_err(domain_to_mcp)?,
+            ),
+            "sentinel://runbook" => serde_json::to_string_pretty(
+                &self
+                    .app
+                    .runbook_list_pages(&self.actor, None, None)
                     .await
                     .map_err(domain_to_mcp)?,
             ),

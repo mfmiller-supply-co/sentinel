@@ -14,6 +14,7 @@ pub use integration_sync::extract_resource_telemetry_samples;
 pub use types::*;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,7 @@ pub struct AppService {
     pub(super) started_at: Instant,
     pub(super) session_ttl_hours: i64,
     pub(super) house_storage: Arc<crate::house_files::HouseStorageConfig>,
+    pub(super) runbook_dir: Arc<PathBuf>,
     pub(super) webauthn_challenges: Arc<WebAuthnChallengeStore>,
     pub(super) push_http: reqwest::Client,
     pub(super) weather: Arc<WeatherProvider>,
@@ -116,6 +118,7 @@ impl AppService {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let weather = Arc::new(WeatherProvider::new());
+        let runbook_dir = Arc::new(crate::runbook::resolve_default_runbook_dir());
         Self {
             store,
             registry,
@@ -128,6 +131,7 @@ impl AppService {
             started_at: Instant::now(),
             session_ttl_hours: session_ttl_hours.max(1),
             house_storage,
+            runbook_dir,
             webauthn_challenges: Arc::new(WebAuthnChallengeStore::default()),
             push_http,
             weather,
@@ -141,6 +145,17 @@ impl AppService {
     ) -> Self {
         self.house_storage = Arc::new(house_storage);
         self
+    }
+
+    #[must_use]
+    pub fn with_runbook_dir(mut self, runbook_dir: PathBuf) -> Self {
+        self.runbook_dir = Arc::new(runbook_dir);
+        self
+    }
+
+    #[must_use]
+    pub fn runbook_dir(&self) -> PathBuf {
+        (*self.runbook_dir).clone()
     }
 
     #[must_use]

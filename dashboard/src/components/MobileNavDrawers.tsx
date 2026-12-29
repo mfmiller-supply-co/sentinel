@@ -356,7 +356,7 @@ export function MobileNavDrawers({
             if (canAccessSection("network")) {
                 items.push({
                     id: "home-wifi",
-                    label: "Guest Wi-Fi QR Pass",
+                    label: "Wi-Fi QR Pass",
                     subtitle: "Instant scannable QR code for visitors",
                     icon: QrCode,
                     onRun: () => {
@@ -614,7 +614,7 @@ export function MobileNavDrawers({
                                 <ArrowRight className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                             </button>
 
-                            {/* Quick Action Tiles: Guest Wi-Fi, Wall View, iPhone Shortcuts, Install */}
+                            {/* Quick Action Tiles: Wi-Fi, Wall View, iPhone Shortcuts, Install */}
                             <div className="grid grid-cols-2 gap-2">
                                 {canAccessSection("network") && (
                                     <button
@@ -626,7 +626,7 @@ export function MobileNavDrawers({
                                         className="flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-3 text-[13px] font-semibold text-[var(--text-primary)] transition active:scale-95 hover:border-[var(--accent)]/50"
                                     >
                                         <QrCode className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                                        <span className="truncate">Guest Wi-Fi</span>
+                                        <span className="truncate">Wi-Fi</span>
                                     </button>
                                 )}
                                 <button

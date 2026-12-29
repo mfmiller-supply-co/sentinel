@@ -13,6 +13,7 @@ pub mod lighting_engine;
 pub mod nas_backup;
 pub mod policy_engine;
 pub mod pwa_service;
+pub mod runbook;
 pub mod runtime_state;
 pub mod schema_validate;
 pub mod service;
@@ -72,6 +73,11 @@ pub use pwa_service::{
     PasskeySummary, PushDispatchReport, PushNotificationAction, PushNotificationPayload,
     PushSubscriptionSummary, StartPasskeyLoginRequest, SubscribePushRequest,
     VapidPublicKeyResponse,
+};
+pub use runbook::{
+    DEFAULT_RUNBOOK_DIR, RunbookCategoryGroup, RunbookHeading, RunbookListResponse,
+    RunbookPageDetail, RunbookPageSummary, RunbookUploadItem, RunbookUploadResponse,
+    RunbookUploadedAsset, UpsertRunbookPageRequest, resolve_default_runbook_dir,
 };
 pub use runtime_state::{
     AggregatedLiveDevice, ArchitectureBusLane, ArchitectureConsumerNode, ArchitectureEdge,

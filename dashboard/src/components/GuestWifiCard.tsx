@@ -171,7 +171,7 @@ export function WifiQrSvg({ value, sizeClass = "h-48 w-48" }: { value: string; s
                 className={sizeClass}
                 shapeRendering="crispEdges"
                 role="img"
-                aria-label="Guest Wi-Fi QR code"
+                aria-label="Wi-Fi QR code"
             >
                 <rect width={qr.size} height={qr.size} fill="#ffffff" />
                 <path d={qr.path} fill="#111111" />
@@ -489,7 +489,9 @@ export function GuestWifiPassModal({
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },
         onError: (err) => {
-            toast.err(err instanceof Error ? err.message : "Could not update Guest Wi-Fi timer");
+            toast.err(
+                err instanceof Error ? err.message : `Could not update ${activeWlan?.name ?? "Wi-Fi"} timer`,
+            );
         },
     });
 
@@ -503,7 +505,7 @@ export function GuestWifiPassModal({
             });
         },
         onSuccess: (_res, nextEnabled) => {
-            toast.ok(`${activeWlan?.name ?? "Guest Wi-Fi"} turned ${nextEnabled ? "on" : "off"}`);
+            toast.ok(`${activeWlan?.name ?? "Wi-Fi"} turned ${nextEnabled ? "on" : "off"}`);
             void refetch();
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },
@@ -525,7 +527,7 @@ export function GuestWifiPassModal({
             setEditingPass(false);
             setCustomPass("");
             setShowPass(true);
-            toast.ok("Guest Wi-Fi password updated — QR code refreshed!");
+            toast.ok(`${activeWlan?.name ?? "Wi-Fi"} password updated — QR code refreshed!`);
             void refetch();
         },
         onError: (err) => {
@@ -603,8 +605,18 @@ export function GuestWifiPassModal({
         <ModalDialog
             open={open}
             onOpenChange={onOpenChange}
-            title="Guest Wi-Fi Pass"
-            description="Point any iPhone or Android camera at the QR code to join automatically."
+            title={
+                activeWlan
+                    ? activeWlan.is_guest
+                        ? `${activeWlan.name} · Guest Wi-Fi`
+                        : `${activeWlan.name} · Wi-Fi`
+                    : "Wi-Fi"
+            }
+            description={
+                activeWlan
+                    ? `Point any iPhone or Android camera at the QR code to join ${activeWlan.name} automatically.`
+                    : "Point any iPhone or Android camera at the QR code to join automatically."
+            }
             size="md"
         >
             {isLoading ? (
@@ -617,8 +629,8 @@ export function GuestWifiPassModal({
                     <WifiOff className="mx-auto h-8 w-8 opacity-60" />
                     <p>
                         {isDemoMode || !canQueryLiveWlans
-                            ? "Live Guest Wi-Fi QR and WLAN management are disabled in read-only Demo Mode."
-                            : "No Guest Wi-Fi networks found. Make sure your network gateway is synced."}
+                            ? "Live Wi-Fi QR and WLAN management are disabled in read-only Demo Mode."
+                            : "No Wi-Fi networks found. Make sure your network gateway is synced."}
                     </p>
                 </div>
             ) : (
@@ -694,23 +706,28 @@ export function GuestWifiPassModal({
                                     disabled={toggleMut.isPending}
                                     onClick={() => toggleMut.mutate(true)}
                                 >
-                                    Turn On Guest Wi-Fi
+                                    Turn On {activeWlan.name}
                                 </Button>
                             </div>
                         )}
 
                         <p className="mt-3 text-[12.5px] text-[var(--text-muted)]">
-                            Open your guest&apos;s Camera app and point it at the code — instant join, no
-                            typing.
+                            {activeWlan.is_guest
+                                ? `Open your guest's Camera app and point it at the code to join ${activeWlan.name} — no typing.`
+                                : `Point any iPhone or Android Camera app at the code to join ${activeWlan.name} — no typing.`}
                         </p>
                     </div>
 
-                    {/* Timed Guest Pass Presets */}
+                    {/* Timed Access Presets */}
                     <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/40 p-3.5">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
                                 <Timer className="h-4 w-4 text-[var(--accent)]" />
-                                <span>Timed Guest Pass</span>
+                                <span>
+                                    {activeWlan.is_guest
+                                        ? "Timed Guest Pass"
+                                        : `Timed Access · ${activeWlan.name}`}
+                                </span>
                             </div>
                             {activeTimerMs && (
                                 <button
@@ -765,7 +782,7 @@ export function GuestWifiPassModal({
                                     onChange={(next) =>
                                         scheduleMut.mutate({ preset: "keep", nextRotate: next })
                                     }
-                                    ariaLabel="Auto-rotate Guest Wi-Fi password on expiry"
+                                    ariaLabel={`Auto-rotate ${activeWlan.name} password on expiry`}
                                 />
                             </div>
                         )}
@@ -861,7 +878,9 @@ export function GuestWifiPassModal({
                                     Broadcast {activeWlan.name}
                                 </div>
                                 <div className="text-[12px] text-[var(--text-muted)]">
-                                    Turn Guest Wi-Fi on when visitors arrive and off anytime.
+                                    {activeWlan.is_guest
+                                        ? `Turn ${activeWlan.name} on when visitors arrive and off anytime.`
+                                        : `Turn ${activeWlan.name} broadcast on or off anytime.`}
                                 </div>
                             </div>
                             <IosSwitch
@@ -1016,7 +1035,7 @@ export function GuestWifiCard() {
             });
         },
         onSuccess: (_res, nextEnabled) => {
-            toast.ok(`${activeWlan?.name ?? "Guest Wi-Fi"} turned ${nextEnabled ? "on" : "off"}`);
+            toast.ok(`${activeWlan?.name ?? "Wi-Fi"} turned ${nextEnabled ? "on" : "off"}`);
             void refetch();
             void qc.invalidateQueries({ queryKey: ["resources"] });
         },
@@ -1039,13 +1058,23 @@ export function GuestWifiCard() {
     return (
         <>
             <Section
-                title="Guest Wi-Fi Access"
-                subtitle="Let guests scan a QR code to join your Guest Wi-Fi in one tap."
+                title={
+                    activeWlan
+                        ? activeWlan.is_guest
+                            ? "Guest Wi-Fi Access"
+                            : `${activeWlan.name} Wi-Fi`
+                        : "Wi-Fi Access"
+                }
+                subtitle={
+                    activeWlan
+                        ? `Scan a QR code to join ${activeWlan.name} in one tap, or switch networks.`
+                        : "Scan a QR code to join your Wi-Fi in one tap."
+                }
                 actions={
                     activeWlan ? (
                         <Button variant="primary" size="sm" onClick={() => setPassOpen(true)}>
                             <Maximize2 className="h-3.5 w-3.5" />
-                            Show Guest Pass
+                            {activeWlan.is_guest ? "Show Guest Pass" : "Show Wi-Fi Pass"}
                         </Button>
                     ) : null
                 }
@@ -1077,7 +1106,7 @@ export function GuestWifiCard() {
                         <button
                             type="button"
                             onClick={() => setPassOpen(true)}
-                            aria-label="Open full-screen Guest Wi-Fi QR code"
+                            aria-label={`Open full-screen ${activeWlan.name} QR code`}
                             className="mx-auto shrink-0 cursor-pointer transition-transform active:scale-95 hover:scale-[1.02] sm:mx-0"
                         >
                             {activeWlan.enabled ? (
@@ -1108,8 +1137,12 @@ export function GuestWifiCard() {
                                         <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                                         <span>
                                             {activeWlan.client_count === 1
-                                                ? "1 guest connected"
-                                                : `${activeWlan.client_count} guests connected`}
+                                                ? activeWlan.is_guest
+                                                    ? "1 guest connected"
+                                                    : "1 device connected"
+                                                : activeWlan.is_guest
+                                                  ? `${activeWlan.client_count} guests connected`
+                                                  : `${activeWlan.client_count} devices connected`}
                                         </span>
                                     </div>
                                 </div>

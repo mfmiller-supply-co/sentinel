@@ -165,6 +165,9 @@ export function routeRequirement(pathname: string): {
     if (p.startsWith("/house")) {
         return { section: "house", scope: "observe", label: "House Registry & Manuals" };
     }
+    if (p.startsWith("/runbook")) {
+        return { section: "house", scope: "observe", label: "Infrastructure Runbook" };
+    }
     if (p.startsWith("/network")) {
         return { section: "network", scope: "observe", label: "Network" };
     }
