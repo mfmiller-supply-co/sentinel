@@ -40,15 +40,33 @@ function HomeKitQrCode({ value }: { value: string }) {
     }, [value]);
 
     return (
-        <svg
-            viewBox={`-3 -3 ${qr.size + 6} ${qr.size + 6}`}
-            className="mx-auto h-40 w-40"
-            role="img"
-            aria-label={`Apple HomeKit pairing QR code ${value}`}
+        <div
+            className="mx-auto inline-flex flex-col items-center rounded-[20px] border bg-[var(--bg-surface-solid)] p-2.5 shadow-[var(--shadow-md)]"
+            style={{
+                borderColor: "color-mix(in srgb, var(--accent) 30%, var(--border-subtle))",
+            }}
         >
-            <rect x={-3} y={-3} width={qr.size + 6} height={qr.size + 6} fill="#ffffff" />
-            <path d={qr.path} fill="#000000" />
-        </svg>
+            <div
+                className="overflow-hidden rounded-xl border"
+                style={{
+                    backgroundColor: "var(--qr-plate)",
+                    borderColor: "color-mix(in srgb, var(--qr-ink) 14%, transparent)",
+                }}
+            >
+                <svg
+                    viewBox={`-3 -3 ${qr.size + 6} ${qr.size + 6}`}
+                    className="block h-40 w-40"
+                    role="img"
+                    aria-label={`Apple HomeKit pairing QR code ${value}`}
+                >
+                    <rect x={-3} y={-3} width={qr.size + 6} height={qr.size + 6} fill="var(--qr-plate)" />
+                    <path d={qr.path} fill="var(--qr-ink)" />
+                </svg>
+            </div>
+            <div className="mt-2 font-mono text-[9.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">
+                SENTINEL · HOMEKIT
+            </div>
+        </div>
     );
 }
 

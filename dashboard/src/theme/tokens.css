@@ -57,6 +57,10 @@
     --font-size-base: 13.5px;
     --line-height-base: 1.48;
     --backdrop-blur: 0px;
+    --qr-plate: color-mix(in srgb, var(--text-primary) 92%, white);
+    --qr-ink: var(--bg-terminal);
+    --qr-finder: color-mix(in srgb, var(--accent) 72%, var(--bg-terminal));
+    --qr-badge-bg: var(--bg-terminal);
 }
 
 [data-theme="light"] {
@@ -85,6 +89,10 @@
     --status-err-bg: rgba(157, 0, 6, 0.12);
     --status-info: #076678;
     --status-info-bg: rgba(7, 102, 120, 0.12);
+    --qr-plate: var(--bg-elevated);
+    --qr-ink: var(--text-primary);
+    --qr-finder: color-mix(in srgb, var(--accent) 78%, var(--text-primary));
+    --qr-badge-bg: var(--text-primary);
 }
 
 * {

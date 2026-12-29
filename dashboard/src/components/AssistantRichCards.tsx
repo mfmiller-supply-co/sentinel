@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import QRCode from "qrcode";
+import { SentinelQrCode } from "./SentinelQrCode";
 import {
     Activity,
     BookOpen,
@@ -413,26 +413,8 @@ function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
     const clients = typeof data.connected_clients === "number" ? data.connected_clients : 0;
     const configured = data.configured === true && Boolean(qrPayload);
 
-    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
     const [showPass, setShowPass] = useState(false);
     const [copied, setCopied] = useState(false);
-
-    useEffect(() => {
-        if (!qrPayload) return;
-        let alive = true;
-        void QRCode.toDataURL(qrPayload, {
-            width: 220,
-            margin: 2,
-            color: { dark: "#111318", light: "#ffffff" },
-        })
-            .then((url) => {
-                if (alive) setQrDataUrl(url);
-            })
-            .catch(() => {});
-        return () => {
-            alive = false;
-        };
-    }, [qrPayload]);
 
     if (!configured) return null;
 
@@ -475,15 +457,14 @@ function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
             </div>
 
             <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center">
-                {qrDataUrl && (
-                    <div className="shrink-0 rounded-2xl bg-white p-2.5 shadow-sm">
-                        <img
-                            src={qrDataUrl}
-                            alt={`QR code for ${ssid} Wi-Fi`}
-                            className="h-36 w-36 rounded-lg sm:h-32 sm:w-32"
-                        />
-                    </div>
-                )}
+                <div className="shrink-0">
+                    <SentinelQrCode
+                        value={qrPayload}
+                        sizeClass="h-36 w-36 sm:h-32 sm:w-32"
+                        ariaLabel={`QR code for ${ssid} Wi-Fi`}
+                        compact
+                    />
+                </div>
 
                 <div className="w-full min-w-0 flex-1 space-y-2 text-center sm:text-left">
                     <div>

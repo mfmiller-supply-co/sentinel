@@ -13,12 +13,12 @@ import {
     Shield,
     Trash2,
 } from "lucide-react";
-import QRCode from "qrcode";
 import { api, sentinelQueries, type GuestPortalConfig, type Resource } from "../api/client";
 import { toast } from "../store/toastStore";
 import { BabysitterModePanel } from "./BabysitterModePanel";
 import { GuestPassesManager } from "./GuestPassesManager";
 import { GuestPortalBuilder } from "./GuestPortalBuilder";
+import { SentinelQrCode } from "./SentinelQrCode";
 import { Badge, Button, IosSwitch, Section } from "./ui";
 
 const GUEST_SAFE_KINDS = new Set(["light", "floodlight", "switch", "outlet", "thermostat", "climate"]);
@@ -34,7 +34,6 @@ function GuestPortalEditorForm({
 }) {
     const qc = useQueryClient();
     const [cfg, setCfg] = useState<GuestPortalConfig>(initial);
-    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
     const [copiedUrl, setCopiedUrl] = useState(false);
     const [lastSavedJson, setLastSavedJson] = useState<string>(() => JSON.stringify(initial));
     const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
@@ -55,18 +54,6 @@ function GuestPortalEditorForm({
         }
         return base;
     }, [cfg.access_mode, cfg.pass_token, cfg.public_url, origin]);
-
-    useEffect(() => {
-        let cancelled = false;
-        void QRCode.toDataURL(shareUrl, { width: 200, margin: 1 })
-            .then((url) => {
-                if (!cancelled) setQrDataUrl(url);
-            })
-            .catch(() => {});
-        return () => {
-            cancelled = true;
-        };
-    }, [shareUrl]);
 
     const saveMut = useMutation({
         mutationFn: async (payload: GuestPortalConfig) => {
@@ -360,11 +347,14 @@ function GuestPortalEditorForm({
                             <QrCode className="h-4 w-4 text-[var(--accent)]" />
                             Guest Landing QR Code
                         </div>
-                        {qrDataUrl && (
-                            <div className="my-3 rounded-2xl bg-white p-2.5 shadow-sm">
-                                <img src={qrDataUrl} alt="Guest Portal QR Code" className="h-40 w-40" />
-                            </div>
-                        )}
+                        <div className="my-3">
+                            <SentinelQrCode
+                                value={shareUrl}
+                                sizeClass="h-40 w-40"
+                                ariaLabel="Guest Portal QR Code"
+                                eyebrow="SENTINEL · GUEST"
+                            />
+                        </div>
                         <div className="w-full space-y-2">
                             <div className="truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
                                 {shareUrl}

@@ -16,6 +16,7 @@ import type {
     UserAccountSummary,
 } from "../../api/client";
 import { toast } from "../../store/toastStore";
+import { SentinelQrCode } from "../SentinelQrCode";
 import {
     AI_AGENT_SUBJECT_OPTIONS,
     AI_PROVIDER_FILTER_PILLS,
@@ -105,7 +106,6 @@ export interface EnrollModalProps {
 export interface QrModalProps {
     activeQrEnroll: DeviceEnrollmentRecord | null;
     onClose: () => void;
-    qrDataUrl: string;
     origin: string;
 }
 
@@ -199,7 +199,7 @@ export function FirewallModals({ policyModal, enrollModal, qrModal, nginxModal }
         users: enrollUsers,
     } = enrollModal;
 
-    const { activeQrEnroll, onClose: onCloseQr, qrDataUrl, origin } = qrModal;
+    const { activeQrEnroll, onClose: onCloseQr, origin } = qrModal;
     const { nginxSnippetTarget, onClose: onCloseNginx, parentDomain } = nginxModal;
 
     return (
@@ -847,15 +847,13 @@ export function FirewallModals({ policyModal, enrollModal, qrModal, nginxModal }
             >
                 {activeQrEnroll && (
                     <div className="flex flex-col items-center gap-4 text-center">
-                        {qrDataUrl && (
-                            <div className="rounded-2xl bg-white p-3 shadow-md">
-                                <img
-                                    src={qrDataUrl}
-                                    alt={`Pairing QR for ${activeQrEnroll.label}`}
-                                    className="h-52 w-52"
-                                />
-                            </div>
-                        )}
+                        <SentinelQrCode
+                            value={`${origin}/enroll?code=${encodeURIComponent(activeQrEnroll.code)}`}
+                            sizeClass="h-52 w-52"
+                            ariaLabel={`Pairing QR for ${activeQrEnroll.label}`}
+                            eyebrow="SENTINEL · ENROLL"
+                            label={activeQrEnroll.label}
+                        />
                         <div className="space-y-1">
                             <div className="font-mono text-2xl font-bold tracking-[0.2em] text-[var(--accent)]">
                                 {activeQrEnroll.code}

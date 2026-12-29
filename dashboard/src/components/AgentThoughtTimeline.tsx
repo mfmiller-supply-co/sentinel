@@ -145,34 +145,50 @@ export function AgentThoughtTimeline({
                     )}
 
                     {(stepTraces.length > 0 || activeTool) && (
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                             {stepTraces.map((tr, i) => {
                                 const isWarn = tr.status === "warn" || tr.status === "pending_approval";
                                 const isErr = tr.status === "error";
+                                const summary =
+                                    typeof tr.summary === "string" && tr.summary.trim().length > 0
+                                        ? tr.summary.trim()
+                                        : null;
                                 return (
                                     <div
                                         key={`st-${i}-${tr.tool}`}
-                                        className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]"
+                                        className="flex items-start gap-2 text-[11.5px] text-[var(--text-secondary)]"
                                     >
                                         {isErr || isWarn ? (
                                             <ShieldAlert
-                                                className={`h-3 w-3 shrink-0 ${
+                                                className={`mt-0.5 h-3 w-3 shrink-0 ${
                                                     isErr
                                                         ? "text-[var(--status-err)]"
                                                         : "text-[var(--status-warn)]"
                                                 }`}
                                             />
                                         ) : (
-                                            <Check className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+                                            <Check className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-ok)]" />
                                         )}
-                                        <span className="truncate font-medium text-[var(--text-primary)]">
-                                            {humanizeToolName(tr.tool)}
-                                        </span>
-                                        {typeof tr.duration_ms === "number" && tr.duration_ms > 0 && (
-                                            <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                {tr.duration_ms}ms
-                                            </span>
-                                        )}
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2">
+                                                <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                                    {i + 1}.
+                                                </span>
+                                                <span className="truncate font-medium text-[var(--text-primary)]">
+                                                    {humanizeToolName(tr.tool)}
+                                                </span>
+                                                {typeof tr.duration_ms === "number" && tr.duration_ms > 0 && (
+                                                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                                        {tr.duration_ms}ms
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {summary && (
+                                                <div className="mt-0.5 truncate pl-4 text-[11px] text-[var(--text-muted)]">
+                                                    {summary}
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
                                 );
                             })}

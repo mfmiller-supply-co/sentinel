@@ -1735,6 +1735,73 @@ impl AppService {
                     .unwrap_or_default();
                 json!({ "count": list.len(), "memories": list })
             }
+            "runbook_list" | "runbook_search" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let category = args
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match self.runbook_list_pages(actor, query, category).await {
+                    Ok(resp) => {
+                        let pages: Vec<Value> = resp
+                            .pages
+                            .into_iter()
+                            .take(25)
+                            .map(|p| {
+                                json!({
+                                    "slug": p.slug,
+                                    "filename": p.filename,
+                                    "title": p.title,
+                                    "category": p.category,
+                                    "updated": p.updated,
+                                    "tags": p.tags,
+                                    "summary": p.summary,
+                                    "snippet": p.snippet,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "ok": true,
+                            "available": resp.available,
+                            "total": pages.len(),
+                            "pages": pages,
+                            "error": resp.error,
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "runbook_read" => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("home");
+                match self.runbook_get_page(actor, slug).await {
+                    Ok(detail) => {
+                        let truncated = detail.body.chars().count() > 12_000;
+                        let body: String = detail.body.chars().take(12_000).collect();
+                        json!({
+                            "ok": true,
+                            "slug": detail.slug,
+                            "filename": detail.filename,
+                            "title": detail.title,
+                            "category": detail.category,
+                            "updated": detail.updated,
+                            "tags": detail.tags,
+                            "summary": detail.summary,
+                            "truncated": truncated,
+                            "body": body,
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
             other => {
                 if let Some(ext_res) = self
                     .execute_extended_agent_tool(

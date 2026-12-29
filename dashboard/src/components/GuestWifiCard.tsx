@@ -18,12 +18,12 @@ import {
     WifiOff,
     X,
 } from "lucide-react";
-import QRCode from "qrcode";
 import { api, sentinelQueries, type Resource } from "../api/client";
 import { shellApi } from "../api/shellApi";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { hasCap } from "./LightControls";
+import { SentinelQrCode } from "./SentinelQrCode";
 import { Badge, Button, IosSwitch, ModalDialog, Section } from "./ui";
 
 export interface UniFiWlanClient {
@@ -146,37 +146,26 @@ export function buildWifiQrPayload({
     return `WIFI:${parts.join(";")};;`;
 }
 
-export function WifiQrSvg({ value, sizeClass = "h-48 w-48" }: { value: string; sizeClass?: string }) {
-    const qr = useMemo(() => {
-        const model = QRCode.create(value || "WIFI:T:nopass;S:Guest;;", {
-            errorCorrectionLevel: "M",
-        });
-        const size = model.modules.size;
-        const data = model.modules.data;
-        const parts: string[] = [];
-        for (let y = 0; y < size; y++) {
-            for (let x = 0; x < size; x++) {
-                if (data[y * size + x]) {
-                    parts.push(`M${x},${y}h1v1h-1z`);
-                }
-            }
-        }
-        return { size, path: parts.join("") };
-    }, [value]);
-
+export function WifiQrSvg({
+    value,
+    sizeClass = "h-48 w-48",
+    label,
+    compact = false,
+}: {
+    value: string;
+    sizeClass?: string;
+    label?: string;
+    compact?: boolean;
+}) {
     return (
-        <div className="inline-flex items-center justify-center rounded-2xl bg-white p-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.28)] ring-1 ring-black/10">
-            <svg
-                viewBox={`0 0 ${qr.size} ${qr.size}`}
-                className={sizeClass}
-                shapeRendering="crispEdges"
-                role="img"
-                aria-label="Wi-Fi QR code"
-            >
-                <rect width={qr.size} height={qr.size} fill="#ffffff" />
-                <path d={qr.path} fill="#111111" />
-            </svg>
-        </div>
+        <SentinelQrCode
+            value={value || "WIFI:T:nopass;S:Guest;;"}
+            sizeClass={sizeClass}
+            ariaLabel={label ? `Wi-Fi QR code for ${label}` : "Wi-Fi QR code"}
+            eyebrow="SENTINEL · WI-FI"
+            label={label}
+            compact={compact}
+        />
     );
 }
 
@@ -693,7 +682,11 @@ export function GuestWifiPassModal({
                         </div>
 
                         {activeWlan.enabled ? (
-                            <WifiQrSvg value={qrValue} sizeClass="h-56 w-56 sm:h-60 sm:w-60" />
+                            <WifiQrSvg
+                                value={qrValue}
+                                label={activeWlan.name}
+                                sizeClass="h-56 w-56 sm:h-60 sm:w-60"
+                            />
                         ) : (
                             <div className="flex h-56 w-56 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/70 px-4 text-center">
                                 <WifiOff className="h-8 w-8 text-[var(--text-muted)]" />
@@ -1110,7 +1103,12 @@ export function GuestWifiCard() {
                             className="mx-auto shrink-0 cursor-pointer transition-transform active:scale-95 hover:scale-[1.02] sm:mx-0"
                         >
                             {activeWlan.enabled ? (
-                                <WifiQrSvg value={qrValue} sizeClass="h-36 w-36" />
+                                <WifiQrSvg
+                                    value={qrValue}
+                                    label={activeWlan.name}
+                                    sizeClass="h-36 w-36"
+                                    compact
+                                />
                             ) : (
                                 <div className="flex h-40 w-40 flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/60 text-center">
                                     <WifiOff className="h-7 w-7 text-[var(--text-muted)]" />

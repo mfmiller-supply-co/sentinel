@@ -25,7 +25,6 @@ import {
     Wifi,
     Zap,
 } from "lucide-react";
-import QRCode from "qrcode";
 import {
     api,
     type GuestDeviceView,
@@ -33,6 +32,7 @@ import {
     type GuestSearchEngine,
     type GuestSectionId,
 } from "../api/client";
+import { SentinelQrCode } from "../components/SentinelQrCode";
 import { resolveGuestNoteIcon } from "../components/GuestPortalBuilder";
 import { HatchControlPanel } from "../components/HatchControlPanel";
 import { SentinelLogo } from "../components/SentinelLogo";
@@ -167,24 +167,12 @@ function GuestWeatherBadge({
 }
 
 function GuestWifiTile({ ssid, password, security }: { ssid: string; password: string; security: string }) {
-    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
 
-    useEffect(() => {
-        const payload =
-            security === "nopass" || !password
-                ? `WIFI:T:nopass;S:${escapeWifiField(ssid)};;`
-                : `WIFI:T:WPA;S:${escapeWifiField(ssid)};P:${escapeWifiField(password)};;`;
-        let cancelled = false;
-        void QRCode.toDataURL(payload, { width: 180, margin: 1 })
-            .then((url) => {
-                if (!cancelled) setQrDataUrl(url);
-            })
-            .catch(() => {});
-        return () => {
-            cancelled = true;
-        };
-    }, [ssid, password, security]);
+    const payload =
+        security === "nopass" || !password
+            ? `WIFI:T:nopass;S:${escapeWifiField(ssid)};;`
+            : `WIFI:T:WPA;S:${escapeWifiField(ssid)};P:${escapeWifiField(password)};;`;
 
     return (
         <div className="sentinel-surface-card flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-5 sm:flex-row sm:items-center">
@@ -222,11 +210,14 @@ function GuestWifiTile({ ssid, password, security }: { ssid: string; password: s
                     Scan the QR code with another phone camera to join instantly.
                 </p>
             </div>
-            {qrDataUrl && (
-                <div className="shrink-0 self-start rounded-xl bg-white p-2 shadow-sm sm:self-center">
-                    <img src={qrDataUrl} alt={`Wi-Fi QR code for ${ssid}`} className="h-28 w-28" />
-                </div>
-            )}
+            <div className="shrink-0 self-start sm:self-center">
+                <SentinelQrCode
+                    value={payload}
+                    sizeClass="h-28 w-28"
+                    ariaLabel={`Wi-Fi QR code for ${ssid}`}
+                    compact
+                />
+            </div>
         </div>
     );
 }

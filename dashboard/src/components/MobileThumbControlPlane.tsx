@@ -25,6 +25,7 @@ import { pickPrimaryThermostat, updateMobilePrefs, useMobilePrefs } from "../pwa
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { CompactRoomTile, type CompactRoomTileData } from "./CompactRoomTile";
+import { HomeAppLauncherCard } from "./HomeAppLauncherCard";
 import {
     HatchEqualizerCard,
     HomeAgentInlineBar,
@@ -77,11 +78,13 @@ export function MobileThumbControlPlane({
     workspaceName,
     brandConfig,
     onRunWholeHomeScene,
+    onOpenAddApp,
     sceneBusy = null,
 }: {
     workspaceName: string;
     brandConfig?: Record<string, unknown>;
     onRunWholeHomeScene: (mode: WholeHomeSceneMode) => void;
+    onOpenAddApp?: () => void;
     sceneBusy?: string | null;
 }) {
     const navigate = useNavigate();
@@ -93,6 +96,7 @@ export function MobileThumbControlPlane({
     const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+    const { data: launcherApps = [] } = useQuery(sentinelQueries.launcherApps(false));
     const { data: scenes = [] } = useQuery({
         queryKey: ["unified-scenes"],
         queryFn: api.listUnifiedScenes,
@@ -620,7 +624,10 @@ export function MobileThumbControlPlane({
                 </div>
             )}
 
-            {/* 5. Compact Inline Sentinel Agent Quick-Ask Bar */}
+            {/* 5. Compact Quick Apps & Bookmarks Grid with real favicons */}
+            <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} compact />
+
+            {/* 6. Compact Inline Sentinel Agent Quick-Ask Bar */}
             <HomeAgentInlineBar compact />
 
             {/* 6. Single-Row Thumb-Reachable Modes, Saved Custom Presets & Scenes Rail */}

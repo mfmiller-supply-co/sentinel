@@ -399,24 +399,28 @@ impl AppService {
         let client = ai_http_client();
         let mut system_prompt =
             build_agent_system_prompt(&rt.system_prompt_extra, memories, modules_prompt_block);
-        // Deterministic Tool-Router Discipline: LLM purely selects tools; Rust owns execution & grounding!
+        // True Autonomous Agentic Loop Discipline: Plan -> Act -> Observe -> Self-Correct -> Verify -> Synthesize
         let grounding = self.build_deterministic_task_grounding_snapshot().await;
-        system_prompt.push_str("\n\n=== DETERMINISTIC WORKFLOW ENGINE ===\n");
+        system_prompt.push_str("\n\n=== AGENTIC LOOP ENGINE ===\n");
         system_prompt.push_str(
-            "Your role is PURELY to decide which Sentinel tools to call and in what order using ONLY exact names from the grounding table below or tool outputs. Never guess, invent device names, or claim an action happened unless the tool returned ok=true. If a request is multi-step (e.g. add a child then assign a sensor then check its temperature), execute every step sequentially in order and stop immediately if a step errors or returns pending_approval.\n",
+            "Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
+            - Use exact device, member, and runbook identifiers from the grounding snapshot or tool outputs—never invent names or claim an action succeeded unless a tool returned ok=true.\n\
+            - For multi-part or investigative questions, chain multiple tool rounds iteratively: read initial state, inspect what came back, and call follow-up tools (including `runbook_search`/`runbook_read` for infrastructure docs, `list_devices`, `get_climate_status`, `search_camera_events`, `get_network_status`) until you have the complete verified picture.\n\
+            - Self-correct on empty or failed lookups: if a tool returns an error or zero matches due to a narrow query or name mismatch, adapt your query or run a discovery tool on the next round instead of giving up. Stop immediately ONLY when a tool returns `pending_approval: true` or `guardrail_blocked: true`.\n\
+            - After mutating devices in multi-step routines, verify the resulting state when helpful and report concise, verified outcomes.\n",
         );
         if task_mode {
             system_prompt.push_str(
-                "TASK MODE IS ACTIVE: Plan the exact ordered tool sequence, run each step deterministically, verify state after mutations when helpful, and end with a concise checklist of verified outcomes.\n",
+                "TASK MODE IS ACTIVE: Plan the exact ordered tool sequence, run each step deterministically across as many rounds as needed, verify state after mutations, and end with a concise checklist of verified outcomes.\n",
             );
         }
         system_prompt.push_str(&grounding);
 
         let tool_defs = build_agent_tool_definitions();
         let max_rounds = if task_mode {
-            rt.max_tool_rounds.clamp(8, 12)
+            rt.max_tool_rounds.clamp(10, 18)
         } else {
-            rt.max_tool_rounds.clamp(1, 10)
+            rt.max_tool_rounds.clamp(6, 16)
         };
 
         let mut traces: Vec<Value> = Vec::new();
@@ -468,9 +472,12 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Thinking with {}…", rt.chat_model)
+                                format!("Round 1 · Thinking with {}…", rt.chat_model)
                             } else {
-                                "Synthesizing results…".into()
+                                format!(
+                                    "Round {} · Evaluating results & planning next step…",
+                                    round + 1
+                                )
                             },
                         },
                     );
@@ -630,6 +637,11 @@ impl AppService {
                             .and_then(Value::as_str)
                             .unwrap_or("ok")
                             .to_string();
+                        let summary = trace
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         emit_stream(
                             stream_tx,
                             AgentStreamEvent::ToolDone {
@@ -639,6 +651,14 @@ impl AppService {
                                 trace: trace.clone(),
                             },
                         );
+                        if !summary.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Observed {}: {summary}", human_tool_label(fn_name)),
+                            );
+                        }
                         traces.push(trace);
                         messages.push(json!({
                             "role": "tool",
@@ -646,6 +666,60 @@ impl AppService {
                             "name": fn_name,
                             "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
                         }));
+                    }
+                }
+                // Graceful final synthesis turn so completed multi-step work is never thrown away
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::Status {
+                        message: "Synthesizing verified loop results…".into(),
+                    },
+                );
+                messages.push(json!({
+                    "role": "user",
+                    "content": "You have reached the tool step budget for this turn. Without calling any more tools, provide a clear, concise summary of everything you verified and accomplished so far, and note any remaining step if applicable.",
+                }));
+                let (synth_endpoint, synth_body) = if rt.provider == "ollama" {
+                    (
+                        format!("{}/api/chat", rt.base_url),
+                        json!({
+                            "model": rt.chat_model,
+                            "stream": false,
+                            "options": { "temperature": rt.temperature },
+                            "messages": messages,
+                        }),
+                    )
+                } else {
+                    (
+                        format!("{}/chat/completions", rt.base_url),
+                        json!({
+                            "model": rt.chat_model,
+                            "temperature": rt.temperature,
+                            "messages": messages,
+                        }),
+                    )
+                };
+                let mut synth_req = client.post(&synth_endpoint).json(&synth_body);
+                if rt.provider == "openai"
+                    && let Some(ref key) = rt.api_key
+                {
+                    synth_req = synth_req.bearer_auth(key);
+                }
+                if let Ok(resp) = synth_req.send().await
+                    && resp.status().is_success()
+                    && let Ok(val) = resp.json::<Value>().await
+                {
+                    let msg = if rt.provider == "ollama" {
+                        val.get("message").cloned().unwrap_or(Value::Null)
+                    } else {
+                        val.pointer("/choices/0/message")
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    };
+                    let raw = msg.get("content").and_then(Value::as_str).unwrap_or("").trim();
+                    let (_t, clean) = extract_think_tags(raw);
+                    if !clean.is_empty() {
+                        return Ok((clean, traces));
                     }
                 }
                 Err("agent exceeded maximum tool rounds".into())
@@ -686,9 +760,12 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Thinking with {}…", rt.chat_model)
+                                format!("Round 1 · Thinking with {}…", rt.chat_model)
                             } else {
-                                "Synthesizing results…".into()
+                                format!(
+                                    "Round {} · Evaluating results & planning next step…",
+                                    round + 1
+                                )
                             },
                         },
                     );
@@ -828,6 +905,11 @@ impl AppService {
                             .and_then(Value::as_str)
                             .unwrap_or("ok")
                             .to_string();
+                        let summary = trace
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         emit_stream(
                             stream_tx,
                             AgentStreamEvent::ToolDone {
@@ -837,6 +919,14 @@ impl AppService {
                                 trace: trace.clone(),
                             },
                         );
+                        if !summary.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Observed {}: {summary}", human_tool_label(name)),
+                            );
+                        }
                         traces.push(trace);
                         tool_results.push(json!({
                             "type": "tool_result",
@@ -845,6 +935,54 @@ impl AppService {
                         }));
                     }
                     messages.push(json!({ "role": "user", "content": tool_results }));
+                }
+                // Graceful final synthesis turn for Anthropic
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::Status {
+                        message: "Synthesizing verified loop results…".into(),
+                    },
+                );
+                messages.push(json!({
+                    "role": "user",
+                    "content": "You have reached the tool step budget for this turn. Without calling any more tools, summarize everything you verified and accomplished clearly.",
+                }));
+                let synth_body = json!({
+                    "model": rt.chat_model,
+                    "max_tokens": 1400,
+                    "temperature": rt.temperature,
+                    "system": system_prompt,
+                    "messages": messages,
+                });
+                if let Ok(resp) = client
+                    .post(format!("{}/v1/messages", rt.base_url))
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&synth_body)
+                    .send()
+                    .await
+                    && resp.status().is_success()
+                    && let Ok(val) = resp.json::<Value>().await
+                {
+                    let text: String = val
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|b| {
+                            if b.get("type").and_then(Value::as_str) == Some("text") {
+                                b.get("text").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim()
+                        .to_string();
+                    if !text.is_empty() {
+                        return Ok((text, traces));
+                    }
                 }
                 Err("agent exceeded maximum tool rounds".into())
             }
@@ -896,9 +1034,12 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Thinking with {}…", rt.chat_model)
+                                format!("Round 1 · Thinking with {}…", rt.chat_model)
                             } else {
-                                "Reasoning through tool results…".into()
+                                format!(
+                                    "Round {} · Evaluating results & planning next step…",
+                                    round + 1
+                                )
                             },
                         },
                     );
@@ -1047,6 +1188,11 @@ impl AppService {
                             .and_then(Value::as_str)
                             .unwrap_or("ok")
                             .to_string();
+                        let summary = trace
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         emit_stream(
                             stream_tx,
                             AgentStreamEvent::ToolDone {
@@ -1056,6 +1202,14 @@ impl AppService {
                                 trace: trace.clone(),
                             },
                         );
+                        if !summary.is_empty() {
+                            emit_thinking_note(
+                                stream_tx,
+                                thought_log,
+                                turn_started,
+                                format!("Observed {}: {summary}", human_tool_label(name)),
+                            );
+                        }
                         traces.push(trace);
                         resp_parts.push(json!({
                             "functionResponse": {
@@ -1065,6 +1219,47 @@ impl AppService {
                         }));
                     }
                     contents.push(json!({ "role": "user", "parts": resp_parts }));
+                }
+                // Graceful final synthesis turn for Gemini so multi-step loop results are never discarded
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::Status {
+                        message: "Synthesizing verified loop results…".into(),
+                    },
+                );
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{
+                        "text": "You have reached the tool step budget for this turn. Without calling any more tools, summarize everything you verified and accomplished clearly."
+                    }]
+                }));
+                let gemini_url = format!(
+                    "{}/models/{}:generateContent?key={key}",
+                    rt.base_url, rt.chat_model
+                );
+                let synth_body = json!({
+                    "system_instruction": { "parts": [{ "text": system_prompt }] },
+                    "generationConfig": { "temperature": rt.temperature },
+                    "contents": contents,
+                });
+                if let Ok(resp) = client.post(&gemini_url).json(&synth_body).send().await
+                    && resp.status().is_success()
+                    && let Ok(val) = resp.json::<Value>().await
+                {
+                    let text: String = val
+                        .pointer("/candidates/0/content/parts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim()
+                        .to_string();
+                    if !text.is_empty() {
+                        return Ok((text, traces));
+                    }
                 }
                 Err("agent exceeded maximum tool rounds".into())
             }
@@ -1136,7 +1331,7 @@ fn build_agent_system_prompt(
     let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
     let mut p = format!(
         "You are Sentinel, a thoughtful, calm, deeply capable personal AI agent running privately on the homeowner's local server. Current local time: {now_str}.\n\
-        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, Automations, RSS Reader, and persistent Household Memory.\n\n\
+        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, the live Infrastructure Runbook wiki (`runbook_list`, `runbook_search`, `runbook_read`), Automations, RSS Reader, and persistent Household Memory.\n\n\
         How you think and communicate (agentic partner style):\n\
         1. Investigate before answering: for diagnostic, multi-system, or open-ended questions (e.g., 'why is upstairs cold?', 'how is the house doing?', 'check my cameras and network'), proactively call multiple read-only tools across rounds to gather complete live facts, correlate them, and give a clear, insightful synthesis rather than a shallow 1-line guess.\n\
         2. Act decisively and verify: when asked to control something (e.g., 'turn off my bedroom lights' or 'set up bedtime'), execute the needed steps in sequence without unnecessary filler, and confirm the actual verified result.\n\
@@ -1167,6 +1362,93 @@ fn build_agent_system_prompt(
     p
 }
 
+fn summarize_tool_result(tool: &str, result: &Value) -> String {
+    if let Some(err) = result.get("error").and_then(Value::as_str) {
+        return err.chars().take(110).collect();
+    }
+    if result
+        .get("pending_approval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return result
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("Awaiting homeowner approval")
+            .chars()
+            .take(110)
+            .collect();
+    }
+    if let Some(s) = result
+        .get("summary")
+        .or_else(|| result.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return s.chars().take(110).collect();
+    }
+    match tool {
+        "runbook_list" | "runbook_search" => {
+            let total = result.get("total").and_then(Value::as_u64).unwrap_or(0);
+            format!("{total} runbook page{}", if total == 1 { "" } else { "s" })
+        }
+        "runbook_read" => {
+            let title = result
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Runbook page");
+            format!("Loaded “{title}”")
+        }
+        "list_devices" => {
+            let count = result
+                .get("devices")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("{count} matching device{}", if count == 1 { "" } else { "s" })
+        }
+        "search_camera_events" => {
+            let count = result
+                .get("events")
+                .and_then(Value::as_array)
+                .or_else(|| result.get("matches").and_then(Value::as_array))
+                .map_or(0, Vec::len);
+            format!("{count} camera event{}", if count == 1 { "" } else { "s" })
+        }
+        "get_climate_status" => {
+            let t = result
+                .get("thermostats")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let s = result
+                .get("sensors")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("{t} thermostat{}, {s} sensor{}", if t == 1 { "" } else { "s" }, if s == 1 { "" } else { "s" })
+        }
+        "control_lights" => {
+            let n = result
+                .get("updated")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if n > 0 {
+                format!("Updated {n} light{}", if n == 1 { "" } else { "s" })
+            } else {
+                "Lights updated".into()
+            }
+        }
+        _ => {
+            if let Some(total) = result.get("total").and_then(Value::as_u64) {
+                format!("{total} items")
+            } else if result.get("ok").and_then(Value::as_bool) == Some(true) {
+                "Completed".into()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
 pub(super) fn build_trace_entry(
     tool: &str,
     args: &Value,
@@ -1185,10 +1467,12 @@ pub(super) fn build_trace_entry(
     } else {
         "ok"
     };
+    let summary = summarize_tool_result(tool, result);
     json!({
         "tool": tool,
         "status": status,
         "duration_ms": duration_ms,
+        "summary": summary,
         "arguments": args,
         "result": result,
     })
@@ -1485,6 +1769,39 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             "name": "list_memories",
             "description": "List all saved user preferences, aliases, and learned behavioral habits.",
             "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "runbook_list",
+            "description": "List all pages in the homeowner's live Infrastructure Runbook wiki (network, VLANs, NAS, Proxmox, cameras, troubleshooting playbooks, studio ops).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": { "type": "string", "description": "Optional category filter (e.g. Networking, Storage, Compute, Operations)" }
+                }
+            }
+        }),
+        json!({
+            "name": "runbook_search",
+            "description": "Full-text and tag search across the live Infrastructure Runbook wiki to find specific IPs, VLANs, playbooks, backups, or architecture docs.",
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Search query across titles, tags, and Markdown body" },
+                    "category": { "type": "string", "description": "Optional category filter" }
+                }
+            }
+        }),
+        json!({
+            "name": "runbook_read",
+            "description": "Read the full Markdown content and frontmatter of a specific Infrastructure Runbook page by its slug (e.g. 'home', 'network-and-vlans', 'troubleshooting-playbooks').",
+            "parameters": {
+                "type": "object",
+                "required": ["slug"],
+                "properties": {
+                    "slug": { "type": "string", "description": "Page slug from runbook_list or runbook_search" }
+                }
+            }
         }),
     ];
     defs.extend(crate::ai_tools_ext::extended_tool_definitions());

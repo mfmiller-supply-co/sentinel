@@ -3,9 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ChevronRight,
-    ExternalLink,
     Flame,
-    Globe,
     Lightbulb,
     Minus,
     MoonStar,
@@ -20,7 +18,7 @@ import {
     Video,
     Workflow,
 } from "lucide-react";
-import { api, sentinelQueries, type LauncherApp, type Resource, type Workspace } from "../api/client";
+import { api, sentinelQueries, type Resource, type Workspace } from "../api/client";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import {
     buildRoomPresetCommands,
@@ -30,6 +28,7 @@ import {
 } from "../lib/lightPresets";
 import { toast } from "../store/toastStore";
 import { CompactRoomTile, type CompactRoomTileData } from "./CompactRoomTile";
+import { HomeAppLauncherCard } from "./HomeAppLauncherCard";
 import {
     HatchEqualizerCard,
     HomeAgentInlineBar,
@@ -56,18 +55,6 @@ function asStr(v: unknown): string | null {
 function isSoundMachineResource(r: Resource): boolean {
     const st = asState(r);
     return hasCap(r, "sound_machine") || asStr(st.appliance_type) === "sound_machine";
-}
-
-function resolveAppHref(app: LauncherApp): string {
-    return app.url || app.local_url || app.external_url || "#";
-}
-
-function resolveAppHost(app: LauncherApp): string {
-    try {
-        return new URL(resolveAppHref(app)).hostname.replace(/^www\./, "");
-    } catch {
-        return app.group_name || "App";
-    }
 }
 
 export interface HomeCommandBentoProps {
@@ -300,14 +287,6 @@ export function HomeCommandBento({
         }
         return cameras[0] ?? null;
     }, [cameras, selectedCamId, visionMatches]);
-
-    const sortedApps = useMemo(() => {
-        const active = launcherApps.filter((a) => !a.archived);
-        return [...active].sort((a, b) => {
-            if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
-            return (a.display_order ?? 0) - (b.display_order ?? 0);
-        });
-    }, [launcherApps]);
 
     const hour = now.getHours();
     const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -876,93 +855,58 @@ export function HomeCommandBento({
                 </div>
             )}
 
-            {/* 3. Inline Conversational Sentinel Agent Bar */}
+            {/* 3. First-Class Quick Apps & Bookmarks Launcher (with real favicons & health dots) */}
+            <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} />
+
+            {/* 4. Inline Conversational Sentinel Agentic Loop Bar */}
             <HomeAgentInlineBar />
 
-            {/* 4. Slim 1-Row App Launch Dock + Quiet Infrastructure Status Pill Ribbon */}
-            <div className="grid grid-cols-12 items-center gap-3">
-                <div className="sentinel-surface-card no-scrollbar col-span-12 flex items-center gap-2 overflow-x-auto rounded-2xl px-3.5 py-2 lg:col-span-7">
+            {/* 5. Quiet Infrastructure Status Ribbon */}
+            <div className="sentinel-surface-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[12px]">
+                <div className="flex flex-wrap items-center gap-3.5">
+                    {netDevices.length > 0 && (
+                        <Link
+                            to="/network"
+                            className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
+                        >
+                            <Network className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                            <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                                {totalClients} online
+                            </span>
+                            {totalPoeWatts > 0 && (
+                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                    · {totalPoeWatts.toFixed(0)}W PoE
+                                </span>
+                            )}
+                        </Link>
+                    )}
                     <Link
-                        to="/apps"
-                        className="shrink-0 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                        to="/automations"
+                        className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
                     >
-                        Apps
+                        <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activeFlows}
+                        </span>
+                        <span className="text-[11.5px] text-[var(--text-muted)]">automations</span>
                     </Link>
-                    {sortedApps.slice(0, 10).map((app) => {
-                        const href = resolveAppHref(app);
-                        const host = resolveAppHost(app);
-                        return (
-                            <a
-                                key={app.id}
-                                href={href}
-                                target={app.open_mode === "same_tab" ? "_self" : "_blank"}
-                                rel="noreferrer"
-                                title={`${app.name} (${host})`}
-                                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-2.5 text-[12px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)]"
-                            >
-                                <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                                <span className="max-w-[110px] truncate">{app.name}</span>
-                                <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
-                            </a>
-                        );
-                    })}
-                    <button
-                        type="button"
-                        onClick={onOpenAddApp}
-                        title="Add launcher app"
-                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-dashed border-[var(--border-strong)] px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                    >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Add</span>
-                    </button>
                 </div>
 
-                <div className="sentinel-surface-card col-span-12 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-[12px] lg:col-span-5">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        {netDevices.length > 0 && (
-                            <Link
-                                to="/network"
-                                className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
-                            >
-                                <Network className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                    {totalClients} online
-                                </span>
-                                {totalPoeWatts > 0 && (
-                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                        · {totalPoeWatts.toFixed(0)}W
-                                    </span>
-                                )}
-                            </Link>
-                        )}
+                <div className="flex items-center gap-2.5">
+                    {offlineLightsCount > 0 && (
                         <Link
-                            to="/automations"
-                            className="inline-flex items-center gap-1 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
+                            to="/lights"
+                            className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]"
                         >
-                            <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                {activeFlows}
-                            </span>
-                            <span className="text-[11.5px] text-[var(--text-muted)]">flows</span>
+                            {offlineLightsCount} off-grid
                         </Link>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        {offlineLightsCount > 0 && (
-                            <Link
-                                to="/lights"
-                                className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]"
-                            >
-                                {offlineLightsCount} off-grid
-                            </Link>
-                        )}
-                        <Link
-                            to="/system"
-                            className="text-[11.5px] font-medium text-[var(--text-muted)] transition hover:text-[var(--accent)]"
-                        >
-                            System →
-                        </Link>
-                    </div>
+                    )}
+                    <Link
+                        to="/system"
+                        className="text-[11.5px] font-medium text-[var(--text-muted)] transition hover:text-[var(--accent)]"
+                    >
+                        System →
+                    </Link>
                 </div>
             </div>
 

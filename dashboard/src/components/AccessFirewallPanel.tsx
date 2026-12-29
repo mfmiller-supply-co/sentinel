@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import QRCode from "qrcode";
 import { Activity, BellRing, Bot, Layers, Plus, QrCode, Shield, ShieldAlert, Smartphone } from "lucide-react";
 import {
     api,
@@ -113,7 +112,6 @@ export function AccessFirewallPanel() {
     const [editingPolicy, setEditingPolicy] = useState<AccessPolicyRecord | null>(null);
     const [enrollModalOpen, setEnrollModalOpen] = useState(false);
     const [activeQrEnroll, setActiveQrEnroll] = useState<DeviceEnrollmentRecord | null>(null);
-    const [qrCache, setQrCache] = useState<{ code: string; url: string } | null>(null);
     const [nginxSnippetTarget, setNginxSnippetTarget] = useState<{
         id: string;
         name: string;
@@ -167,22 +165,6 @@ export function AccessFirewallPanel() {
 
     const origin = typeof window !== "undefined" ? window.location.origin : "https://sentinel.home.example";
     const parentDomain = deriveParentDomain();
-    const qrDataUrl = activeQrEnroll && qrCache?.code === activeQrEnroll.code ? qrCache.url : "";
-
-    useEffect(() => {
-        if (!activeQrEnroll) return;
-        let cancelled = false;
-        const targetCode = activeQrEnroll.code;
-        const url = `${origin}/enroll?code=${encodeURIComponent(targetCode)}`;
-        void QRCode.toDataURL(url, { width: 240, margin: 2 })
-            .then((dataUrl) => {
-                if (!cancelled) setQrCache({ code: targetCode, url: dataUrl });
-            })
-            .catch(() => undefined);
-        return () => {
-            cancelled = true;
-        };
-    }, [activeQrEnroll, origin]);
 
     const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
     const roleMap = useMemo(() => new Map(roles.map((r) => [r.id, r])), [roles]);
@@ -994,7 +976,6 @@ export function AccessFirewallPanel() {
                 qrModal={{
                     activeQrEnroll,
                     onClose: () => setActiveQrEnroll(null),
-                    qrDataUrl,
                     origin,
                 }}
                 nginxModal={{

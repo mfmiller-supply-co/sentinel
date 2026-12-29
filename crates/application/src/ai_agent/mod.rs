@@ -95,6 +95,9 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "add_family_member" => "Adding household family profile",
         "assign_device_to_member" => "Assigning device to family member",
         "control_hatch" => "Controlling Hatch sound machine",
+        "runbook_list" => "Browsing Runbook index",
+        "runbook_search" => "Searching Infrastructure Runbook",
+        "runbook_read" => "Reading Runbook page",
         _ => "Running Sentinel tool",
     }
 }

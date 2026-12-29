@@ -55,7 +55,10 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "list_memory_modules"
         | "list_linked_devices"
         | "get_recent_activity"
-        | "list_household_members" => Some(ToolRiskClass::ReadOnly),
+        | "list_household_members"
+        | "runbook_list"
+        | "runbook_search"
+        | "runbook_read" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"

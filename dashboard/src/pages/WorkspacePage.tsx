@@ -1279,6 +1279,7 @@ export function WorkspacePage() {
                         heroItems.find((h) => h.widget.widget_type === "workspace_brand")?.widget.config
                     }
                     onRunWholeHomeScene={(mode) => void runWholeHomeScene(mode)}
+                    onOpenAddApp={() => setQuickAddApp(createEmptyLauncherApp())}
                     sceneBusy={sceneBusy}
                 />
             )}

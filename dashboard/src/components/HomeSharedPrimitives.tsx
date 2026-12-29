@@ -1,11 +1,103 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowUp, ArrowUpRight, ChevronRight, Moon, Pause, Play, Sparkles, Square, X } from "lucide-react";
+import {
+    ArrowUp,
+    ArrowUpRight,
+    Check,
+    ChevronRight,
+    Moon,
+    Pause,
+    Play,
+    RotateCcw,
+    ShieldAlert,
+    Sparkles,
+    Square,
+    X,
+} from "lucide-react";
 import { api, type AiToolTrace, type Resource, type VisionEventMatchView } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { AgentThoughtTimeline, SmoothStreamingReply } from "./AgentThoughtTimeline";
 import { asBool, asNum, asState } from "./LightControls";
+
+const AssistantRichCards = lazy(() =>
+    import("./AssistantRichCards").then((m) => ({ default: m.AssistantRichCards })),
+);
+
+function renderInlineFormattedText(raw: string): ReactNode[] {
+    const out: ReactNode[] = [];
+    const rx = /`([^`]+)`|\*\*((?:(?!\*\*).)+?)\*\*/g;
+    let last = 0;
+    let m: RegExpExecArray | null = rx.exec(raw);
+    let idx = 0;
+    while (m !== null) {
+        if (m.index > last) out.push(raw.slice(last, m.index));
+        if (m[1] !== undefined) {
+            out.push(
+                <code
+                    key={`c-${idx++}`}
+                    className="rounded border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/80 px-1 py-0.5 font-mono text-[0.86em] text-[var(--text-primary)]"
+                >
+                    {m[1]}
+                </code>,
+            );
+        } else if (m[2] !== undefined) {
+            out.push(
+                <strong key={`b-${idx++}`} className="font-semibold text-[var(--text-primary)]">
+                    {m[2]}
+                </strong>,
+            );
+        }
+        last = m.index + m[0].length;
+        m = rx.exec(raw);
+    }
+    if (last < raw.length) out.push(raw.slice(last));
+    return out;
+}
+
+function FormattedInlineReply({ text }: { text: string }) {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    return (
+        <div className="space-y-1.5 text-[13px] leading-[1.6] text-[var(--text-primary)]">
+            {lines.map((line, i) => {
+                const trimmed = line.trim();
+                if (!trimmed) return <div key={i} className="h-1" />;
+                const bullet = /^[-*•]\s+(.*)$/.exec(trimmed);
+                if (bullet) {
+                    return (
+                        <div key={i} className="flex items-start gap-2 pl-1">
+                            <span
+                                aria-hidden="true"
+                                className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]/80"
+                            />
+                            <span className="min-w-0 flex-1 break-words">
+                                {renderInlineFormattedText(bullet[1] ?? "")}
+                            </span>
+                        </div>
+                    );
+                }
+                const numbered = /^(\d+)\.\s+(.*)$/.exec(trimmed);
+                if (numbered) {
+                    return (
+                        <div key={i} className="flex items-start gap-2 pl-1">
+                            <span className="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--accent)]">
+                                {numbered[1]}.
+                            </span>
+                            <span className="min-w-0 flex-1 break-words">
+                                {renderInlineFormattedText(numbered[2] ?? "")}
+                            </span>
+                        </div>
+                    );
+                }
+                return (
+                    <p key={i} className="m-0 break-words">
+                        {renderInlineFormattedText(trimmed)}
+                    </p>
+                );
+            })}
+        </div>
+    );
+}
 
 function asStr(v: unknown): string | null {
     return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
@@ -347,6 +439,7 @@ export function HatchEqualizerCard({
 }
 
 interface InlineAgentRun {
+    id: string;
     sessionId: string | null;
     prompt: string;
     startedAtMs: number;
@@ -376,16 +469,22 @@ const QUICK_PROMPTS = [
 ] as const;
 
 /**
- * Inline conversational Sentinel Agent bar for both Desktop and Mobile Home.
- * Streams live thinking traces via `AgentThoughtTimeline` + smooth replies via `SmoothStreamingReply`,
- * with 1-tap handoff into the full `/assistant` workspace.
+ * Inline conversational Sentinel Agentic Loop bar for both Desktop and Mobile Home.
+ * Runs true multi-step autonomous loops (`taskMode: true`), keeps multi-turn follow-ups
+ * in the same session, renders live thinking/tool-observation traces + formatted Markdown +
+ * rich interactive cards (including QR codes & inline approvals), with 1-tap handoff to `/assistant`.
  */
 export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
     const navigate = useNavigate();
     const [draft, setDraft] = useState("");
-    const [run, setRun] = useState<InlineAgentRun | null>(null);
+    const [turns, setTurns] = useState<InlineAgentRun[]>([]);
+    const [approvedKeys, setApprovedKeys] = useState<Record<string, boolean>>({});
+    const [approvingKey, setApprovingKey] = useState<string | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const sessionIdRef = useRef<string | null>(null);
+
+    const activeTurn = turns[turns.length - 1] ?? null;
+    const isAnyLive = turns.some((t) => t.isLive);
 
     useEffect(() => {
         return () => {
@@ -393,132 +492,155 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
         };
     }, []);
 
+    const updateTurn = useCallback((turnId: string, updater: (prev: InlineAgentRun) => InlineAgentRun) => {
+        setTurns((prev) => prev.map((t) => (t.id === turnId ? updater(t) : t)));
+    }, []);
+
     const stopStream = useCallback(() => {
         abortRef.current?.abort();
         abortRef.current = null;
-        setRun((prev) => (prev ? { ...prev, isLive: false, activeTool: null } : null));
+        setTurns((prev) => prev.map((t) => (t.isLive ? { ...t, isLive: false, activeTool: null } : t)));
     }, []);
 
-    const sendPrompt = useCallback(async (rawText: string) => {
-        const text = rawText.trim();
-        if (!text) return;
+    const resetSession = useCallback(() => {
+        stopStream();
+        sessionIdRef.current = null;
+        setTurns([]);
+        setApprovedKeys({});
+    }, [stopStream]);
 
-        abortRef.current?.abort();
-        const controller = new AbortController();
-        abortRef.current = controller;
-        setDraft("");
-        hapticTap("light");
-
-        const startedAtMs = Date.now();
-        setRun({
-            sessionId: sessionIdRef.current,
-            prompt: text,
-            startedAtMs,
-            thinkingMs: null,
-            status: "Thinking…",
-            thoughts: [],
-            activeTool: null,
-            traces: [],
-            replyText: "",
-            isLive: true,
-            error: null,
-        });
-
+    const handleApprovePending = useCallback(async (turnId: string, traceIdx: number, trace: AiToolTrace) => {
+        const key = `${turnId}:${traceIdx}`;
+        const res = (trace.result ?? {}) as Record<string, unknown>;
+        const toolName = typeof res.tool_name === "string" ? res.tool_name : trace.tool;
+        const args =
+            res.arguments && typeof res.arguments === "object"
+                ? (res.arguments as Record<string, unknown>)
+                : {};
+        setApprovingKey(key);
         try {
-            let sid = sessionIdRef.current;
-            if (!sid) {
-                const created = await api.createAiChatSession(text.slice(0, 48));
-                sid = created.id;
-                sessionIdRef.current = sid;
-                setRun((prev) => (prev ? { ...prev, sessionId: sid } : null));
-            }
-
-            await api.streamAiChatMessage(
-                sid,
-                text,
-                null,
-                (ev) => {
-                    if (ev.type === "status") {
-                        setRun((prev) => (prev ? { ...prev, status: ev.message } : null));
-                    } else if (ev.type === "thinking") {
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      thinkingMs: ev.elapsed_ms,
-                                      thoughts: ev.text.trim()
-                                          ? [...prev.thoughts, ev.text.trim()]
-                                          : prev.thoughts,
-                                  }
-                                : null,
-                        );
-                    } else if (ev.type === "tool_start") {
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      status: ev.label || `Running ${ev.tool}…`,
-                                      activeTool: { tool: ev.tool, label: ev.label || ev.tool },
-                                  }
-                                : null,
-                        );
-                    } else if (ev.type === "tool_done") {
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      activeTool: null,
-                                      traces: [...prev.traces, ev.trace],
-                                  }
-                                : null,
-                        );
-                    } else if (ev.type === "delta") {
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      thinkingMs: prev.thinkingMs ?? Date.now() - prev.startedAtMs,
-                                      replyText: prev.replyText + ev.text,
-                                  }
-                                : null,
-                        );
-                    } else if (ev.type === "done") {
-                        const assistantMsg = ev.response.assistant_message;
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      isLive: false,
-                                      activeTool: null,
-                                      thinkingMs: prev.thinkingMs ?? Date.now() - prev.startedAtMs,
-                                      replyText: prev.replyText || assistantMsg.content,
-                                  }
-                                : null,
-                        );
-                    } else if (ev.type === "error") {
-                        setRun((prev) =>
-                            prev
-                                ? {
-                                      ...prev,
-                                      isLive: false,
-                                      activeTool: null,
-                                      error: ev.message,
-                                  }
-                                : null,
-                        );
-                    }
-                },
-                controller.signal,
-            );
+            await api.executeAgentAction(toolName, args);
+            setApprovedKeys((prev) => ({ ...prev, [key]: true }));
+            toast.ok(`Approved & ran ${toolName.replace(/_/g, " ")}`);
         } catch (err) {
-            if (controller.signal.aborted) return;
-            const msg = err instanceof Error ? err.message : "Could not reach Sentinel Agent";
-            setRun((prev) => (prev ? { ...prev, isLive: false, activeTool: null, error: msg } : null));
-            toast.err(msg);
+            toast.err(err instanceof Error ? err.message : "Could not run approved action");
         } finally {
-            setRun((prev) => (prev ? { ...prev, isLive: false, activeTool: null } : null));
+            setApprovingKey(null);
         }
     }, []);
+
+    const sendPrompt = useCallback(
+        async (rawText: string) => {
+            const text = rawText.trim();
+            if (!text) return;
+
+            abortRef.current?.abort();
+            const controller = new AbortController();
+            abortRef.current = controller;
+            setDraft("");
+            hapticTap("light");
+
+            const startedAtMs = Date.now();
+            const turnId = `turn-${startedAtMs}-${Math.random().toString(36).slice(2, 6)}`;
+            const initialTurn: InlineAgentRun = {
+                id: turnId,
+                sessionId: sessionIdRef.current,
+                prompt: text,
+                startedAtMs,
+                thinkingMs: null,
+                status: "Round 1 · Planning steps…",
+                thoughts: [],
+                activeTool: null,
+                traces: [],
+                replyText: "",
+                isLive: true,
+                error: null,
+            };
+            setTurns((prev) => [...prev.slice(-3), initialTurn]);
+
+            try {
+                let sid = sessionIdRef.current;
+                if (!sid) {
+                    const created = await api.createAiChatSession(text.slice(0, 48));
+                    sid = created.id;
+                    sessionIdRef.current = sid;
+                    updateTurn(turnId, (prev) => ({ ...prev, sessionId: sid }));
+                }
+
+                await api.streamAiChatMessage(
+                    sid,
+                    text,
+                    null,
+                    (ev) => {
+                        if (ev.type === "status") {
+                            updateTurn(turnId, (prev) => ({ ...prev, status: ev.message }));
+                        } else if (ev.type === "thinking") {
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                thinkingMs: ev.elapsed_ms,
+                                thoughts: ev.text.trim() ? [...prev.thoughts, ev.text.trim()] : prev.thoughts,
+                            }));
+                        } else if (ev.type === "tool_start") {
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                status: ev.label || `Running ${ev.tool}…`,
+                                activeTool: { tool: ev.tool, label: ev.label || ev.tool },
+                            }));
+                        } else if (ev.type === "tool_done") {
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                activeTool: null,
+                                traces: [...prev.traces, ev.trace],
+                            }));
+                        } else if (ev.type === "delta") {
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                thinkingMs: prev.thinkingMs ?? Date.now() - prev.startedAtMs,
+                                replyText: prev.replyText + ev.text,
+                            }));
+                        } else if (ev.type === "done") {
+                            const assistantMsg = ev.response.assistant_message;
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                isLive: false,
+                                activeTool: null,
+                                thinkingMs: prev.thinkingMs ?? Date.now() - prev.startedAtMs,
+                                replyText: prev.replyText || assistantMsg.content,
+                                traces:
+                                    Array.isArray(assistantMsg.tool_calls) &&
+                                    assistantMsg.tool_calls.length > 0
+                                        ? assistantMsg.tool_calls
+                                        : prev.traces,
+                            }));
+                        } else if (ev.type === "error") {
+                            updateTurn(turnId, (prev) => ({
+                                ...prev,
+                                isLive: false,
+                                activeTool: null,
+                                error: ev.message,
+                            }));
+                        }
+                    },
+                    controller.signal,
+                    undefined,
+                    true,
+                );
+            } catch (err) {
+                if (controller.signal.aborted) return;
+                const msg = err instanceof Error ? err.message : "Could not reach Sentinel Agent";
+                updateTurn(turnId, (prev) => ({
+                    ...prev,
+                    isLive: false,
+                    activeTool: null,
+                    error: msg,
+                }));
+                toast.err(msg);
+            } finally {
+                updateTurn(turnId, (prev) => ({ ...prev, isLive: false, activeTool: null }));
+            }
+        },
+        [updateTurn],
+    );
 
     return (
         <section
@@ -544,13 +666,15 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         placeholder={
-                            compact
-                                ? "Ask Sentinel anything…"
-                                : "Ask Sentinel to adjust rooms, check cameras, or run a routine…"
+                            turns.length > 0
+                                ? "Ask a follow-up or run the next step…"
+                                : compact
+                                  ? "Ask Sentinel anything…"
+                                  : "Ask Sentinel to investigate, check your Runbook, or run a multi-step routine…"
                         }
                         className="h-6 min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                     />
-                    {run?.isLive ? (
+                    {isAnyLive ? (
                         <button
                             type="button"
                             onClick={stopStream}
@@ -571,13 +695,13 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                     )}
                 </form>
 
-                {!compact && (
+                {!compact && turns.length === 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                         {QUICK_PROMPTS.map((q) => (
                             <button
                                 key={q.label}
                                 type="button"
-                                disabled={run?.isLive}
+                                disabled={isAnyLive}
                                 onClick={() => void sendPrompt(q.prompt)}
                                 className="h-8 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 px-3 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/55 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
                             >
@@ -588,7 +712,7 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                 )}
             </div>
 
-            {compact && !run && (
+            {compact && turns.length === 0 && (
                 <div className="no-scrollbar -mx-0.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-0.5">
                     {QUICK_PROMPTS.map((q) => (
                         <button
@@ -603,13 +727,28 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                 </div>
             )}
 
-            {run && (
-                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[11.5px] font-medium text-[var(--text-muted)]">
-                            “{run.prompt}”
+            {turns.length > 0 && activeTurn && (
+                <div className="space-y-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 pb-2">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                            <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                    isAnyLive ? "animate-pulse bg-[var(--accent)]" : "bg-[var(--status-ok)]"
+                                }`}
+                            />
+                            <span>
+                                Agentic Loop · {turns.length} {turns.length === 1 ? "turn" : "turns"}
+                            </span>
                         </span>
                         <div className="flex shrink-0 items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={resetSession}
+                                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>New</span>
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => void navigate({ to: "/assistant" })}
@@ -621,10 +760,7 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                             <button
                                 type="button"
                                 aria-label="Dismiss agent reply"
-                                onClick={() => {
-                                    stopStream();
-                                    setRun(null);
-                                }}
+                                onClick={resetSession}
                                 className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                             >
                                 <X className="h-3.5 w-3.5" />
@@ -632,33 +768,101 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                         </div>
                     </div>
 
-                    <AgentThoughtTimeline
-                        isLive={run.isLive}
-                        hasReplyStarted={run.replyText.length > 0}
-                        startedAtMs={run.startedAtMs}
-                        thinkingMs={run.thinkingMs}
-                        status={run.status}
-                        thoughts={run.thoughts}
-                        activeTool={run.activeTool}
-                        completedTraces={run.traces}
-                    />
+                    <div className="max-h-[420px] space-y-3.5 overflow-y-auto pr-1">
+                        {turns.map((turn) => {
+                            const pendingTraces = turn.traces
+                                .map((tr, idx) => ({ tr, idx }))
+                                .filter(({ tr }) => tr.status === "pending_approval");
+                            return (
+                                <div key={turn.id} className="space-y-2">
+                                    <div className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                                        “{turn.prompt}”
+                                    </div>
 
-                    {run.error && (
-                        <div className="rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[12px] text-[var(--status-err)]">
-                            {run.error}
-                        </div>
-                    )}
+                                    <AgentThoughtTimeline
+                                        isLive={turn.isLive}
+                                        hasReplyStarted={turn.replyText.length > 0}
+                                        startedAtMs={turn.startedAtMs}
+                                        thinkingMs={turn.thinkingMs}
+                                        status={turn.status}
+                                        thoughts={turn.thoughts}
+                                        activeTool={turn.activeTool}
+                                        completedTraces={turn.traces}
+                                    />
 
-                    {run.replyText.length > 0 && (
-                        <div className="text-[13px] leading-relaxed text-[var(--text-primary)]">
-                            <SmoothStreamingReply
-                                text={run.replyText}
-                                render={(shown) => (
-                                    <div className="whitespace-pre-wrap break-words">{shown}</div>
-                                )}
-                            />
-                        </div>
-                    )}
+                                    {turn.error && (
+                                        <div className="rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[12px] text-[var(--status-err)]">
+                                            {turn.error}
+                                        </div>
+                                    )}
+
+                                    {turn.replyText.length > 0 &&
+                                        (turn.isLive ? (
+                                            <SmoothStreamingReply
+                                                text={turn.replyText}
+                                                render={(shown) => <FormattedInlineReply text={shown} />}
+                                            />
+                                        ) : (
+                                            <FormattedInlineReply text={turn.replyText} />
+                                        ))}
+
+                                    {pendingTraces.length > 0 && (
+                                        <div className="space-y-1.5">
+                                            {pendingTraces.map(({ tr, idx }) => {
+                                                const k = `${turn.id}:${idx}`;
+                                                const approved = approvedKeys[k] === true;
+                                                return (
+                                                    <div
+                                                        key={k}
+                                                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/50 px-3 py-2 text-[12px]"
+                                                    >
+                                                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                                                            <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                                                            <span>
+                                                                {tr.summary || tr.tool.replace(/_/g, " ")}
+                                                            </span>
+                                                        </span>
+                                                        {approved ? (
+                                                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-ok)]">
+                                                                <Check className="h-3.5 w-3.5" />
+                                                                Executed
+                                                            </span>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                disabled={approvingKey === k}
+                                                                onClick={() =>
+                                                                    void handleApprovePending(
+                                                                        turn.id,
+                                                                        idx,
+                                                                        tr,
+                                                                    )
+                                                                }
+                                                                className="cursor-pointer rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                                                            >
+                                                                {approvingKey === k
+                                                                    ? "Running…"
+                                                                    : "Approve & Run"}
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    {!turn.isLive && turn.traces.length > 0 && (
+                                        <Suspense fallback={null}>
+                                            <AssistantRichCards
+                                                traces={turn.traces}
+                                                onOpenMemory={() => void navigate({ to: "/assistant" })}
+                                            />
+                                        </Suspense>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>
             )}
         </section>

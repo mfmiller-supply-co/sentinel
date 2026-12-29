@@ -14,7 +14,6 @@ import {
     Thermometer,
     Trash2,
 } from "lucide-react";
-import QRCode from "qrcode";
 import {
     api,
     type BabysitterProfile,
@@ -25,6 +24,7 @@ import {
 } from "../api/client";
 import { hapticTap, shareNativeOrCopy } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { SentinelQrCode } from "./SentinelQrCode";
 import { Badge, Button, HapticTapButton, Section } from "./ui";
 import { hasCap } from "./LightControls";
 
@@ -77,7 +77,6 @@ export function BabysitterModePanel({
     const [durationHours, setDurationHours] = useState<number>(6);
     const [passLabel, setPassLabel] = useState<string>("");
     const [activePass, setActivePass] = useState<GuestPassRecord | null>(null);
-    const [qrUrl, setQrUrl] = useState<string | null>(null);
 
     const [newContactName, setNewContactName] = useState("");
     const [newContactRole, setNewContactRole] = useState("Parent");
@@ -128,21 +127,6 @@ export function BabysitterModePanel({
         const sep = base.includes("?") ? "&" : "?";
         return `${base}${sep}pass=${encodeURIComponent(displayedPass.token)}`;
     }, [displayedPass, origin, publicUrl]);
-
-    useEffect(() => {
-        if (!passShareUrl) {
-            return;
-        }
-        let cancelled = false;
-        void QRCode.toDataURL(passShareUrl, { width: 196, margin: 1 })
-            .then((url) => {
-                if (!cancelled) setQrUrl(url);
-            })
-            .catch(() => {});
-        return () => {
-            cancelled = true;
-        };
-    }, [passShareUrl]);
 
     const mintMut = useMutation({
         mutationFn: () =>
@@ -479,12 +463,14 @@ export function BabysitterModePanel({
                                     Revoke Now
                                 </button>
                             </div>
-                            {qrUrl && (
+                            {passShareUrl && (
                                 <div className="flex justify-center">
-                                    <img
-                                        src={qrUrl}
-                                        alt="Babysitter Pass QR"
-                                        className="h-40 w-40 rounded-2xl border border-white/15 bg-white p-2"
+                                    <SentinelQrCode
+                                        value={passShareUrl}
+                                        sizeClass="h-40 w-40"
+                                        ariaLabel="Babysitter Pass QR"
+                                        eyebrow="SENTINEL · PASS"
+                                        label={displayedPass.label}
                                     />
                                 </div>
                             )}
