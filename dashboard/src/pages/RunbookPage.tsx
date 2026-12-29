@@ -9,27 +9,41 @@ import {
     ArrowUp,
     BookOpen,
     Calendar,
+    Check,
     ChevronDown,
     ChevronRight,
+    Clock,
     Columns2,
     Eye,
     FileCode2,
     FilePlus2,
     FileText,
+    Filter,
     ImagePlus,
+    Link2,
     ListTree,
     Menu,
     Pencil,
     RefreshCw,
     Save,
     Search,
-    Tag,
     Trash2,
     Upload,
     X,
 } from "lucide-react";
-import { runbookApi, type RunbookPageDetail, type RunbookPageSummary } from "../api/runbookApi";
+import {
+    runbookApi,
+    type RunbookCategoryGroup,
+    type RunbookPageDetail,
+    type RunbookPageSummary,
+} from "../api/runbookApi";
 import { RunbookMarkdown, cleanHeadingLabel, slugifyHeading } from "../components/RunbookMarkdown";
+import {
+    InlineTagAdder,
+    RunbookTagEditorInput,
+    RunbookTagPill,
+    getCategoryColorVar,
+} from "../components/RunbookTags";
 import { Badge, Button, KbdChord, ModalDialog } from "../components/ui";
 import { toast } from "../store/toastStore";
 
@@ -81,6 +95,11 @@ function formatBytesCompact(bytes: number): string {
     return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+function estimateReadMinutes(body: string): number {
+    const words = body.trim().split(/\s+/).filter(Boolean).length;
+    return Math.max(1, Math.round(words / 210));
+}
+
 function formatDisplayDate(isoDate: string): string {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
     if (!m) return isoDate;
@@ -94,12 +113,13 @@ interface EditorDraft {
     category: string;
     order: string;
     summary: string;
-    tagsText: string;
+    tags: string[];
     body: string;
 }
 
 function RunbookEditorPane({
     page,
+    allKnownTags,
     saving,
     uploading,
     onSave,
@@ -109,6 +129,7 @@ function RunbookEditorPane({
     onDirtyChange,
 }: {
     page: RunbookPageDetail;
+    allKnownTags: string[];
     saving: boolean;
     uploading: boolean;
     onSave: (draft: EditorDraft) => void;
@@ -121,7 +142,7 @@ function RunbookEditorPane({
     const [category, setCategory] = useState(page.category);
     const [order, setOrder] = useState(String(page.order));
     const [summary, setSummary] = useState(page.summary);
-    const [tagsText, setTagsText] = useState(page.tags.join(", "));
+    const [tags, setTags] = useState<string[]>(page.tags);
     const [body, setBody] = useState(page.body);
     const [viewMode, setViewMode] = useState<"split" | "edit" | "preview">("split");
     const [dragOver, setDragOver] = useState(false);
@@ -134,7 +155,7 @@ function RunbookEditorPane({
         category !== page.category ||
         order !== String(page.order) ||
         summary !== page.summary ||
-        tagsText !== page.tags.join(", ") ||
+        tags.join("|") !== page.tags.join("|") ||
         body !== page.body;
 
     useEffect(() => {
@@ -159,8 +180,8 @@ function RunbookEditorPane({
     }, []);
 
     const triggerSave = useCallback(() => {
-        onSave({ title, category, order, summary, tagsText, body });
-    }, [onSave, title, category, order, summary, tagsText, body]);
+        onSave({ title, category, order, summary, tags, body });
+    }, [onSave, title, category, order, summary, tags, body]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -285,7 +306,7 @@ function RunbookEditorPane({
 
             {/* Frontmatter Metadata Fields */}
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 p-3.5 sm:grid-cols-12">
-                <label className="space-y-1 sm:col-span-5">
+                <label className="space-y-1 sm:col-span-6">
                     <span className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
                         Title
                     </span>
@@ -296,7 +317,7 @@ function RunbookEditorPane({
                     />
                 </label>
 
-                <label className="space-y-1 sm:col-span-3">
+                <label className="space-y-1 sm:col-span-4">
                     <span className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
                         Category
                     </span>
@@ -313,7 +334,7 @@ function RunbookEditorPane({
                     </datalist>
                 </label>
 
-                <label className="space-y-1 sm:col-span-1">
+                <label className="space-y-1 sm:col-span-2">
                     <span className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
                         Order
                     </span>
@@ -321,19 +342,7 @@ function RunbookEditorPane({
                         type="number"
                         value={order}
                         onChange={(e) => setOrder(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                </label>
-
-                <label className="space-y-1 sm:col-span-3">
-                    <span className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-                        Tags
-                    </span>
-                    <input
-                        value={tagsText}
-                        onChange={(e) => setTagsText(e.target.value)}
-                        placeholder="unifi, vlan, backup"
-                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                 </label>
 
@@ -348,6 +357,13 @@ function RunbookEditorPane({
                         className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                 </label>
+
+                <div className="space-y-1 sm:col-span-12">
+                    <span className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                        Tags
+                    </span>
+                    <RunbookTagEditorInput tags={tags} allKnownTags={allKnownTags} onChange={setTags} />
+                </div>
             </div>
 
             {/* Split / Single Editor + Preview */}
@@ -395,16 +411,20 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
 
     const [searchInput, setSearchInput] = useState("");
     const [debouncedQuery, setDebouncedQuery] = useState("");
+    const [selectedTag, setSelectedTag] = useState<string | null>(null);
+    const [showAllFilterTags, setShowAllFilterTags] = useState(false);
     const [editMode, setEditMode] = useState(false);
     const [editorDirty, setEditorDirty] = useState(false);
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
     const [mobileTocOpen, setMobileTocOpen] = useState(false);
     const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+    const [copiedLink, setCopiedLink] = useState(false);
     const [newPageOpen, setNewPageOpen] = useState(false);
     const [newTitle, setNewTitle] = useState("");
     const [newCategory, setNewCategory] = useState("Operations");
     const [newOrder, setNewOrder] = useState("10");
     const [newSummary, setNewSummary] = useState("");
+    const [newTags, setNewTags] = useState<string[]>([]);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [uploading, setUploading] = useState(false);
 
@@ -421,7 +441,6 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
         staleTime: 15_000,
     });
 
-    // Unfiltered index for prev/next pagination and cross-link resolution even while searching
     const fullIndexQuery = useQuery({
         queryKey: ["runbook-pages", ""],
         queryFn: () => runbookApi.listPages(),
@@ -432,6 +451,41 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
     const allPages = useMemo(
         () => fullIndexQuery.data?.pages ?? listData?.pages ?? [],
         [fullIndexQuery.data?.pages, listData?.pages],
+    );
+
+    // Aggregate all tags across the entire Runbook with frequency counts
+    const tagStats = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const p of allPages) {
+            for (const rawTag of p.tags) {
+                const clean = rawTag.trim();
+                if (!clean) continue;
+                counts.set(clean, (counts.get(clean) ?? 0) + 1);
+            }
+        }
+        return Array.from(counts.entries())
+            .map(([tag, count]) => ({ tag, count }))
+            .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+    }, [allPages]);
+
+    const allKnownTags = useMemo(() => tagStats.map((t) => t.tag), [tagStats]);
+
+    // Apply active tag filter cleanly on top of search categories
+    const filteredCategories: RunbookCategoryGroup[] = useMemo(() => {
+        const source = listData?.categories ?? [];
+        if (!selectedTag) return source;
+        const needle = selectedTag.toLowerCase();
+        return source
+            .map((g) => ({
+                category: g.category,
+                pages: g.pages.filter((p) => p.tags.some((t) => t.toLowerCase() === needle)),
+            }))
+            .filter((g) => g.pages.length > 0);
+    }, [listData?.categories, selectedTag]);
+
+    const filteredTotal = useMemo(
+        () => filteredCategories.reduce((sum, g) => sum + g.pages.length, 0),
+        [filteredCategories],
     );
 
     const activeSlug = useMemo(() => {
@@ -462,17 +516,13 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
     const saveMut = useMutation({
         mutationFn: ({ slug, draft }: { slug: string; draft: EditorDraft }) => {
             const parsedOrder = Number.parseInt(draft.order, 10);
-            const tags = draft.tagsText
-                .split(",")
-                .map((t) => t.trim())
-                .filter(Boolean);
             return runbookApi.updatePage(slug, {
                 slug,
                 title: draft.title.trim(),
                 category: draft.category.trim() || "General",
                 order: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
                 summary: draft.summary.trim(),
-                tags,
+                tags: draft.tags,
                 body: draft.body,
             });
         },
@@ -488,6 +538,28 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
         },
     });
 
+    // Quick inline tag add/remove mutation (saves straight to NAS without leaving reading view!)
+    const quickTagsMut = useMutation({
+        mutationFn: ({ targetPage, nextTags }: { targetPage: RunbookPageDetail; nextTags: string[] }) =>
+            runbookApi.updatePage(targetPage.slug, {
+                slug: targetPage.slug,
+                title: targetPage.title,
+                category: targetPage.category,
+                order: targetPage.order,
+                summary: targetPage.summary,
+                tags: nextTags,
+                body: targetPage.body,
+            }),
+        onSuccess: (saved) => {
+            qc.setQueryData(["runbook-page", saved.slug], saved);
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            toast.ok("Tags updated");
+        },
+        onError: (err) => {
+            toast.err(err instanceof Error ? err.message : "Could not update tags");
+        },
+    });
+
     const createMut = useMutation({
         mutationFn: () => {
             const title = newTitle.trim();
@@ -497,7 +569,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                 category: newCategory.trim() || "General",
                 order: Number.isFinite(parsedOrder) ? parsedOrder : 10,
                 summary: newSummary.trim(),
-                tags: [],
+                tags: newTags,
                 body: `# ${title}\n\n`,
             });
         },
@@ -505,6 +577,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
             setNewPageOpen(false);
             setNewTitle("");
             setNewSummary("");
+            setNewTags([]);
             void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
             qc.setQueryData(["runbook-page", created.slug], created);
             setEditMode(true);
@@ -530,6 +603,21 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
             toast.err(err instanceof Error ? err.message : "Failed to delete page");
         },
     });
+
+    const toggleTagFilter = useCallback((tag: string, openMobileSheetIfNarrow = false) => {
+        setSelectedTag((prev) => {
+            const next = prev && prev.toLowerCase() === tag.toLowerCase() ? null : tag;
+            if (
+                next &&
+                openMobileSheetIfNarrow &&
+                typeof window !== "undefined" &&
+                window.innerWidth < 1024
+            ) {
+                setMobileDrawerOpen(true);
+            }
+            return next;
+        });
+    }, []);
 
     const selectSlug = useCallback(
         (target: string, anchor?: string) => {
@@ -672,7 +760,18 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
         document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
 
-    const renderSidebarHeaderAndSearch = () => (
+    const handleCopyPageUrl = () => {
+        if (typeof window === "undefined") return;
+        void navigator.clipboard.writeText(window.location.href).then(() => {
+            setCopiedLink(true);
+            toast.ok("Copied page link");
+            window.setTimeout(() => setCopiedLink(false), 1600);
+        });
+    };
+
+    const visibleFilterTags = showAllFilterTags ? tagStats : tagStats.slice(0, 8);
+
+    const renderSidebarHeaderAndFilters = () => (
         <div className="shrink-0 space-y-3">
             {/* Sidebar Header */}
             <div className="flex items-center justify-between gap-2 px-1">
@@ -683,7 +782,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     </span>
                     {listData?.available && (
                         <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                            {listData.total}
+                            {filteredTotal}
                         </span>
                     )}
                 </div>
@@ -723,7 +822,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="Filter pages or search…"
+                    placeholder="Search pages or content…"
                     aria-label="Search runbook pages"
                     className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 pr-7 pl-8 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-[var(--accent)] focus:outline-none"
                 />
@@ -738,6 +837,52 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     </button>
                 )}
             </div>
+
+            {/* Colorful Tag Filter Strip */}
+            {tagStats.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/65 bg-[var(--bg-canvas)]/45 p-2.5">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-[0.09em] text-[var(--text-muted)]">
+                            <Filter className="h-3 w-3 text-[var(--accent)]/85" />
+                            <span>Filter by tag</span>
+                        </span>
+                        {selectedTag ? (
+                            <button
+                                type="button"
+                                onClick={() => setSelectedTag(null)}
+                                className="cursor-pointer text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                            >
+                                Clear
+                            </button>
+                        ) : tagStats.length > 8 ? (
+                            <button
+                                type="button"
+                                onClick={() => setShowAllFilterTags((v) => !v)}
+                                className="cursor-pointer text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                                {showAllFilterTags ? "Less" : `+${tagStats.length - 8} more`}
+                            </button>
+                        ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                        {visibleFilterTags.map(({ tag, count }) => {
+                            const isSelected =
+                                selectedTag !== null && selectedTag.toLowerCase() === tag.toLowerCase();
+                            return (
+                                <RunbookTagPill
+                                    key={tag}
+                                    tag={tag}
+                                    count={count}
+                                    size="xs"
+                                    active={isSelected}
+                                    onClick={() => toggleTagFilter(tag)}
+                                />
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
         </div>
     );
 
@@ -748,51 +893,79 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                 mobile ? "pb-[max(2.5rem,env(safe-area-inset-bottom,0px))]" : ""
             }`}
         >
-            {listData?.categories.map((group) => (
-                <div key={group.category} className="space-y-1">
-                    <div className="px-2 pb-0.5 text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]/90">
-                        {group.category}
-                    </div>
-                    <div className="space-y-0.5 border-l border-[var(--border-subtle)]/65 pl-2">
-                        {group.pages.map((item: RunbookPageSummary) => {
-                            const isActive = item.slug === activeSlug;
-                            return (
-                                <button
-                                    key={item.slug}
-                                    type="button"
-                                    onClick={() => selectSlug(item.slug)}
-                                    className={`relative -ml-[9px] w-[calc(100%+9px)] cursor-pointer rounded-r-lg border-l-2 pr-2.5 pl-3 text-left transition ${
-                                        mobile ? "min-h-[42px] py-2" : "py-1.5"
-                                    } ${
-                                        isActive
-                                            ? "border-l-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--text-primary)]"
-                                            : "border-l-transparent text-[var(--text-secondary)] hover:border-l-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <div
-                                        className={`leading-[1.35] ${mobile ? "text-[14px]" : "text-[13px]"} ${
-                                            isActive ? "font-semibold text-[var(--accent)]" : "font-medium"
+            {filteredCategories.map((group) => {
+                const catColor = getCategoryColorVar(group.category);
+                return (
+                    <div key={group.category} className="space-y-1">
+                        <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]/90">
+                            <span
+                                aria-hidden="true"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: `var(${catColor})` }}
+                            />
+                            <span>{group.category}</span>
+                        </div>
+                        <div className="space-y-0.5 border-l border-[var(--border-subtle)]/65 pl-2">
+                            {group.pages.map((item: RunbookPageSummary) => {
+                                const isActive = item.slug === activeSlug;
+                                return (
+                                    <button
+                                        key={item.slug}
+                                        type="button"
+                                        onClick={() => selectSlug(item.slug)}
+                                        className={`relative -ml-[9px] w-[calc(100%+9px)] cursor-pointer rounded-r-lg border-l-2 pr-2.5 pl-3 text-left transition ${
+                                            mobile ? "min-h-[42px] py-2" : "py-1.5"
+                                        } ${
+                                            isActive
+                                                ? "border-l-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--text-primary)]"
+                                                : "border-l-transparent text-[var(--text-secondary)] hover:border-l-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]"
                                         }`}
                                     >
-                                        {item.title}
-                                    </div>
-                                    {item.snippet && (
-                                        <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
-                                            {item.snippet}
+                                        <div
+                                            className={`leading-[1.35] ${mobile ? "text-[14px]" : "text-[13px]"} ${
+                                                isActive
+                                                    ? "font-semibold text-[var(--accent)]"
+                                                    : "font-medium"
+                                            }`}
+                                        >
+                                            {item.title}
                                         </div>
-                                    )}
-                                </button>
-                            );
-                        })}
+                                        {item.snippet && (
+                                            <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+                                                {item.snippet}
+                                            </div>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
-                </div>
-            ))}
+                );
+            })}
 
-            {listData?.available && listData.pages.length === 0 && (
-                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-[12px] text-[var(--text-muted)]">
-                    {debouncedQuery
-                        ? `No pages matched “${debouncedQuery}”.`
-                        : "No Markdown files found yet."}
+            {listData?.available && filteredTotal === 0 && (
+                <div className="space-y-2 rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-[12px] text-[var(--text-muted)]">
+                    <div>
+                        {selectedTag && debouncedQuery
+                            ? `No pages with tag “${selectedTag}” matched “${debouncedQuery}”.`
+                            : selectedTag
+                              ? `No pages tagged “${selectedTag}”.`
+                              : debouncedQuery
+                                ? `No pages matched “${debouncedQuery}”.`
+                                : "No Markdown files found yet."}
+                    </div>
+                    {(selectedTag || debouncedQuery) && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSelectedTag(null);
+                                setSearchInput("");
+                            }}
+                            className="cursor-pointer font-semibold text-[var(--accent)] hover:underline"
+                        >
+                            Reset filters
+                        </button>
+                    )}
                 </div>
             )}
         </nav>
@@ -800,13 +973,15 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
 
     const renderSidebarContent = () => (
         <div className="flex min-h-0 flex-1 flex-col gap-3.5">
-            {renderSidebarHeaderAndSearch()}
+            {renderSidebarHeaderAndFilters()}
             {renderSidebarNavList(false)}
         </div>
     );
 
+    const pageCategoryColor = page ? getCategoryColorVar(page.category) : "--accent";
+
     return (
-        <div className="mx-auto w-full max-w-[1440px] min-w-0 space-y-4">
+        <div className="mx-auto w-full max-w-[1600px] min-w-0 space-y-4">
             <input
                 ref={mdUploadRef}
                 type="file"
@@ -819,6 +994,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     if (files.length > 0) void handleUploadFiles(files);
                 }}
             />
+
             {/* Graceful Degraded Banner if NAS mount is temporarily unreachable */}
             {listData && !listData.available && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-4 py-3 text-[13px]">
@@ -853,8 +1029,14 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                             <Menu className="h-4 w-4 text-[var(--accent)]" />
                             <span>Pages</span>
                             <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {listData?.total ?? 0}
+                                {filteredTotal}
                             </span>
+                            {selectedTag && (
+                                <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{ backgroundColor: "var(--accent)" }}
+                                />
+                            )}
                         </button>
 
                         {!editMode && tocHeadings.length > 0 && (
@@ -880,6 +1062,28 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                         </Button>
                     )}
                 </div>
+
+                {/* Active Tag Filter Pill Banner on Mobile */}
+                {selectedTag && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px]">
+                        <div className="flex items-center gap-2">
+                            <span className="text-[var(--text-muted)]">Filtered by</span>
+                            <RunbookTagPill
+                                tag={selectedTag}
+                                size="xs"
+                                active
+                                onRemove={() => setSelectedTag(null)}
+                            />
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setMobileDrawerOpen(true)}
+                            className="cursor-pointer font-semibold text-[var(--accent)]"
+                        >
+                            View {filteredTotal} →
+                        </button>
+                    </div>
+                )}
 
                 {/* Collapsible Mobile/Tablet TOC Panel */}
                 {!editMode && mobileTocOpen && tocHeadings.length > 0 && (
@@ -912,8 +1116,8 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                 )}
             </div>
 
-            {/* 3-Column Editorial Docs Layout: Left Tree | Center Reading/Edit Canvas | Right Sticky TOC */}
-            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[256px_minmax(0,1fr)] xl:grid-cols-[256px_minmax(0,1fr)_232px]">
+            {/* 3-Column Editorial Docs Layout: Left Tree + Tags | Center Reading/Edit Canvas | Right Sticky TOC (2xl+) */}
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[248px_minmax(0,1fr)] 2xl:grid-cols-[248px_minmax(0,1fr)_216px]">
                 {/* Desktop Left Sidebar */}
                 <aside className="sticky top-4 hidden max-h-[calc(100dvh-6.5rem)] flex-col rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/85 p-3.5 lg:flex">
                     {renderSidebarContent()}
@@ -951,6 +1155,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                         <RunbookEditorPane
                             key={`${page.slug}:${page.mtime}`}
                             page={page}
+                            allKnownTags={allKnownTags}
                             saving={saveMut.isPending}
                             uploading={uploading}
                             onSave={(draft) => saveMut.mutate({ slug: page.slug, draft })}
@@ -964,7 +1169,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                             onDirtyChange={setEditorDirty}
                         />
                     ) : (
-                        <article className="sentinel-surface-card rounded-2xl px-5 py-6 sm:px-9 sm:py-8">
+                        <article className="sentinel-surface-card rounded-2xl px-5 py-6 sm:px-8 sm:py-7">
                             {/* Top Breadcrumb + Utility Row */}
                             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-muted)]">
@@ -976,12 +1181,51 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                                         Runbook
                                     </button>
                                     <ChevronRight className="h-3.5 w-3.5 opacity-60" />
-                                    <span className="font-semibold text-[var(--accent)]">
+                                    <span
+                                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold"
+                                        style={{
+                                            borderColor: `color-mix(in srgb, var(${pageCategoryColor}) 35%, var(--border-subtle))`,
+                                            backgroundColor: `color-mix(in srgb, var(${pageCategoryColor}) 12%, var(--bg-surface))`,
+                                            color: `var(${pageCategoryColor})`,
+                                        }}
+                                    >
+                                        <span
+                                            aria-hidden="true"
+                                            className="h-1.5 w-1.5 rounded-full"
+                                            style={{ backgroundColor: `var(${pageCategoryColor})` }}
+                                        />
                                         {page.category}
                                     </span>
                                 </div>
 
                                 <div className="flex items-center gap-1.5">
+                                    {tocHeadings.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setMobileTocOpen((v) => !v)}
+                                            aria-expanded={mobileTocOpen}
+                                            className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] lg:inline-flex 2xl:hidden"
+                                        >
+                                            <ListTree className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                            <span>On this page</span>
+                                            <ChevronDown
+                                                className={`h-3.5 w-3.5 transition-transform ${mobileTocOpen ? "rotate-180" : ""}`}
+                                            />
+                                        </button>
+                                    )}
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        title="Copy direct link to page"
+                                        aria-label="Copy link to page"
+                                        onClick={handleCopyPageUrl}
+                                    >
+                                        {copiedLink ? (
+                                            <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                        ) : (
+                                            <Link2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                                        )}
+                                    </Button>
                                     <Button size="sm" variant="secondary" onClick={() => setEditMode(true)}>
                                         <Pencil className="h-3.5 w-3.5" />
                                         <span>Edit</span>
@@ -1005,8 +1249,41 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                                 </div>
                             </div>
 
-                            {/* Clean Editorial Title Block */}
-                            <header className="mb-7 space-y-3 border-b border-[var(--border-subtle)]/75 pb-6">
+                            {/* Collapsible On-This-Page Panel for Desktop lg..xl (hidden at 2xl where right rail is sticky) */}
+                            {mobileTocOpen && tocHeadings.length > 0 && (
+                                <div className="mb-6 hidden max-h-[45dvh] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3.5 lg:block 2xl:hidden">
+                                    <div className="mb-2 text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                                        On this page
+                                    </div>
+                                    <nav
+                                        aria-label="On this page"
+                                        className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2"
+                                    >
+                                        {tocHeadings.map((h) => {
+                                            const active = resolvedActiveHeading === h.id;
+                                            return (
+                                                <button
+                                                    key={h.id}
+                                                    type="button"
+                                                    onClick={() => scrollToHeading(h.id)}
+                                                    className={`block w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-[12.5px] leading-snug transition hover:bg-[var(--bg-subtle)]/70 ${
+                                                        h.level >= 3 ? "pl-4 text-[12px]" : ""
+                                                    } ${
+                                                        active
+                                                            ? "font-semibold text-[var(--accent)]"
+                                                            : "text-[var(--text-secondary)]"
+                                                    }`}
+                                                >
+                                                    {h.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </nav>
+                                </div>
+                            )}
+
+                            {/* Clean Editorial Title Block + Interactive Colored Tags */}
+                            <header className="mb-7 space-y-3.5 border-b border-[var(--border-subtle)]/75 pb-6">
                                 <h1 className="text-[26px] leading-[1.2] font-bold tracking-tight text-[var(--text-primary)] sm:text-[31px]">
                                     {page.title}
                                 </h1>
@@ -1017,30 +1294,51 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                                     </p>
                                 )}
 
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-[12px] text-[var(--text-muted)]">
+                                {/* Quiet Metadata Row */}
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-[var(--text-muted)]">
                                     <span className="inline-flex items-center gap-1.5 font-mono">
                                         <Calendar className="h-3.5 w-3.5 text-[var(--accent)]/80" />
                                         Updated {formatDisplayDate(page.updated)}
                                     </span>
                                     <span className="inline-flex items-center gap-1.5 font-mono">
+                                        <Clock className="h-3.5 w-3.5 opacity-75" />
+                                        {estimateReadMinutes(page.body)} min read
+                                    </span>
+                                    <span className="inline-flex items-center gap-1.5 font-mono">
                                         <FileText className="h-3.5 w-3.5 opacity-75" />
                                         {page.filename}
                                     </span>
-                                    {page.tags.length > 0 && (
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            <Tag className="h-3 w-3 opacity-70" />
-                                            {page.tags.map((tag) => (
-                                                <button
-                                                    key={tag}
-                                                    type="button"
-                                                    onClick={() => setSearchInput(tag)}
-                                                    className="cursor-pointer rounded-md border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/65 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-                                                >
-                                                    #{tag}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    )}
+                                </div>
+
+                                {/* Real Colored Tag Pills + Inline Add / Remove */}
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    {page.tags.map((tag) => {
+                                        const isFiltered =
+                                            selectedTag !== null &&
+                                            selectedTag.toLowerCase() === tag.toLowerCase();
+                                        return (
+                                            <RunbookTagPill
+                                                key={tag}
+                                                tag={tag}
+                                                active={isFiltered}
+                                                onClick={() => toggleTagFilter(tag, true)}
+                                                onRemove={() => {
+                                                    if (quickTagsMut.isPending) return;
+                                                    const nextTags = page.tags.filter((t) => t !== tag);
+                                                    quickTagsMut.mutate({ targetPage: page, nextTags });
+                                                }}
+                                            />
+                                        );
+                                    })}
+                                    <InlineTagAdder
+                                        existingPageTags={page.tags}
+                                        allKnownTags={allKnownTags}
+                                        disabled={quickTagsMut.isPending}
+                                        onAddTag={(newTag) => {
+                                            const nextTags = [...page.tags, newTag];
+                                            quickTagsMut.mutate({ targetPage: page, nextTags });
+                                        }}
+                                    />
                                 </div>
                             </header>
 
@@ -1096,8 +1394,8 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                     )}
                 </div>
 
-                {/* Right Sticky "On this page" Table of Contents (Desktop xl+) */}
-                <aside className="sticky top-4 hidden max-h-[calc(100dvh-6.5rem)] flex-col overflow-y-auto xl:flex">
+                {/* Right Sticky "On this page" Table of Contents (Wide Desktop 2xl+) */}
+                <aside className="sticky top-4 hidden max-h-[calc(100dvh-6.5rem)] flex-col overflow-y-auto 2xl:flex">
                     {!editMode && page && (
                         <div className="space-y-4 px-1">
                             {tocHeadings.length > 0 && (
@@ -1194,7 +1492,8 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                                         Runbook Pages
                                     </Dialog.Title>
                                     <Dialog.Description className="text-[11.5px] text-[var(--text-muted)]">
-                                        {listData?.total ?? 0} Markdown pages synced from NAS
+                                        {filteredTotal} of {allPages.length} pages
+                                        {selectedTag ? ` · tagged ${selectedTag}` : ""}
                                     </Dialog.Description>
                                 </div>
                                 <button
@@ -1206,7 +1505,7 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                                     <X className="h-5 w-5" />
                                 </button>
                             </div>
-                            {renderSidebarHeaderAndSearch()}
+                            {renderSidebarHeaderAndFilters()}
                         </div>
 
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-1">
@@ -1284,6 +1583,16 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
                             className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         />
                     </label>
+                    <div className="space-y-1">
+                        <span className="block text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                            Tags (optional)
+                        </span>
+                        <RunbookTagEditorInput
+                            tags={newTags}
+                            allKnownTags={allKnownTags}
+                            onChange={setNewTags}
+                        />
+                    </div>
                     <div className="flex justify-end gap-2 pt-2">
                         <Button type="button" variant="ghost" size="sm" onClick={() => setNewPageOpen(false)}>
                             Cancel
