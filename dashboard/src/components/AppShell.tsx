@@ -545,8 +545,8 @@ export function AppShell({
             {/* Solid top plate for iOS 26 standalone PWAs so WebKit disables progressive blur over the header */}
             {!kioskMode && <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />}
 
-            {/* Tablet & Desktop Sidebar / Touch Rail (hidden on topbar / dock-bottom / compact-strip skins) */}
-            {showSidebar && (
+            {/* Tablet & Desktop Sidebar / Touch Rail (hidden on topbar / dock-bottom / compact-strip skins, and hidden on full-screen native chat) */}
+            {showSidebar && !isAssistantRoute && (
                 <ShellSidebar
                     session={session}
                     householdName={householdName}
@@ -589,50 +589,52 @@ export function AppShell({
 
             {/* Main Content Shell (transparent so glowing SVG background patterns shine through!) */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                <ShellHeaderAndPopovers
-                    session={session}
-                    householdName={householdName}
-                    pathname={pathname}
-                    kioskMode={kioskMode}
-                    showLcdMarquee={Boolean(showLcdMarquee)}
-                    showTopNavBar={showTopNavBar}
-                    headerStyle={headerStyle}
-                    showDesktopAiFooter={showDesktopAiFooter}
-                    activeSkin={activeSkin}
-                    allSkins={allSkins}
-                    activeTheme={activeTheme}
-                    allThemes={allThemes}
-                    appearance={appearance}
-                    selectSkin={selectSkin}
-                    selectTheme={selectTheme}
-                    currentNav={currentNav}
-                    primaryItems={topbarPrimaryItems}
-                    moreGroups={topbarMoreGroups}
-                    isItemActive={isItemActive}
-                    aiDockOpen={aiDockOpen}
-                    toggleAiDock={toggleAiDock}
-                    wsStatus={wsStatus}
-                    showWsBanner={showWsBanner}
-                    onReconnectWs={() => wsClient.reconnectNow()}
-                    clockText={clockText}
-                    weatherConfigured={weatherConfigured}
-                    weatherData={weatherData}
-                    weatherLoc={weatherLoc}
-                    WeatherIcon={WeatherIcon}
-                    weatherOpen={weatherOpen}
-                    setWeatherOpen={setWeatherOpen}
-                    themeMenuOpen={themeMenuOpen}
-                    setThemeMenuOpen={setThemeMenuOpen}
-                    updateReady={pwa.updateReady}
-                    onApplyUpdate={() => applyPwaUpdate()}
-                    overrides={overrides}
-                    unreadNotifCount={unreadNotifCount}
-                    workspaceEditMode={workspaceEditMode}
-                    toggleWorkspaceEditMode={toggleWorkspaceEditMode}
-                    setPaletteOpen={setPaletteOpen}
-                    setNotificationsOpen={setNotificationsOpen}
-                    setProfileOpen={setProfileOpen}
-                />
+                {!isAssistantRoute && (
+                    <ShellHeaderAndPopovers
+                        session={session}
+                        householdName={householdName}
+                        pathname={pathname}
+                        kioskMode={kioskMode}
+                        showLcdMarquee={Boolean(showLcdMarquee)}
+                        showTopNavBar={showTopNavBar}
+                        headerStyle={headerStyle}
+                        showDesktopAiFooter={showDesktopAiFooter}
+                        activeSkin={activeSkin}
+                        allSkins={allSkins}
+                        activeTheme={activeTheme}
+                        allThemes={allThemes}
+                        appearance={appearance}
+                        selectSkin={selectSkin}
+                        selectTheme={selectTheme}
+                        currentNav={currentNav}
+                        primaryItems={topbarPrimaryItems}
+                        moreGroups={topbarMoreGroups}
+                        isItemActive={isItemActive}
+                        aiDockOpen={aiDockOpen}
+                        toggleAiDock={toggleAiDock}
+                        wsStatus={wsStatus}
+                        showWsBanner={showWsBanner}
+                        onReconnectWs={() => wsClient.reconnectNow()}
+                        clockText={clockText}
+                        weatherConfigured={weatherConfigured}
+                        weatherData={weatherData}
+                        weatherLoc={weatherLoc}
+                        WeatherIcon={WeatherIcon}
+                        weatherOpen={weatherOpen}
+                        setWeatherOpen={setWeatherOpen}
+                        themeMenuOpen={themeMenuOpen}
+                        setThemeMenuOpen={setThemeMenuOpen}
+                        updateReady={pwa.updateReady}
+                        onApplyUpdate={() => applyPwaUpdate()}
+                        overrides={overrides}
+                        unreadNotifCount={unreadNotifCount}
+                        workspaceEditMode={workspaceEditMode}
+                        toggleWorkspaceEditMode={toggleWorkspaceEditMode}
+                        setPaletteOpen={setPaletteOpen}
+                        setNotificationsOpen={setNotificationsOpen}
+                        setProfileOpen={setProfileOpen}
+                    />
+                )}
 
                 {isImpersonating && canImpersonate && (
                     <Suspense fallback={null}>
@@ -647,25 +649,15 @@ export function AppShell({
                     ref={mainRef}
                     data-skin-slot="main"
                     className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
-                        isRadarRoute
+                        isRadarRoute || isAssistantRoute
                             ? "flex flex-col overflow-hidden p-0"
-                            : isAssistantRoute
-                              ? `flex flex-col overflow-hidden px-0 pt-0 ${
-                                    keyboardOpen
-                                        ? "pb-1"
-                                        : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
-                                } md:px-6 md:pt-3 ${showDesktopDock ? "md:pb-24" : "md:pb-4"}`
-                              : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
-                                    keyboardOpen ? "pb-6" : "pb-28"
-                                } sm:px-6 md:pt-4 ${
-                                    showDesktopDock
-                                        ? "md:pb-28"
-                                        : showDesktopAiFooter
-                                          ? "md:pb-20"
-                                          : "md:pb-8"
-                                }`
+                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
+                                  keyboardOpen ? "pb-6" : "pb-28"
+                              } sm:px-6 md:pt-4 ${
+                                  showDesktopDock ? "md:pb-28" : showDesktopAiFooter ? "md:pb-20" : "md:pb-8"
+                              }`
                     } ${
-                        isRadarRoute
+                        isRadarRoute || isAssistantRoute
                             ? ""
                             : !showTopNavBar && headerStyle !== "minimal"
                               ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
@@ -676,13 +668,11 @@ export function AppShell({
 
                     <div
                         data-skin-slot="main-inner"
-                        data-full-bleed={isRadarRoute ? "true" : undefined}
+                        data-full-bleed={isRadarRoute || isAssistantRoute ? "true" : undefined}
                         className={
-                            isRadarRoute
+                            isRadarRoute || isAssistantRoute
                                 ? "flex h-full min-h-0 min-w-0 w-full flex-1 flex-col"
-                                : `mx-auto min-w-0 w-full max-w-[1600px] ${
-                                      isAssistantRoute ? "flex min-h-0 flex-1 flex-col" : ""
-                                  }`
+                                : "mx-auto min-w-0 w-full max-w-[1600px]"
                         }
                     >
                         {children}
@@ -701,78 +691,82 @@ export function AppShell({
                         />
                     )}
 
-                <ShellCommandRailAndDocks
-                    session={session}
-                    pathname={pathname}
-                    kioskMode={kioskMode}
-                    showDesktopAiFooter={showDesktopAiFooter}
-                    showSidebar={showSidebar}
-                    isRightSidebar={isRightSidebar}
-                    isAssistantRoute={isAssistantRoute}
-                    desktopAiShortcutLabel={desktopAiShortcutLabel}
-                    overrides={overrides}
-                    aiWindowOffsetClass={aiWindowOffsetClass}
-                    updateReady={pwa.updateReady}
-                    isStandalone={pwa.isStandalone}
-                    onApplyUpdate={() => applyPwaUpdate()}
-                    onInstallApp={() => void handleInstallApp()}
-                    showTopNavBar={showTopNavBar}
-                    headerStyle={headerStyle}
-                    showDesktopDock={showDesktopDock}
-                    wsStatus={wsStatus}
-                    wsTone={wsTone}
-                    clockText={clockText}
-                    weatherOpen={weatherOpen}
-                    setWeatherOpen={setWeatherOpen}
-                    themeMenuOpen={themeMenuOpen}
-                    setThemeMenuOpen={setThemeMenuOpen}
-                    weatherConfigured={weatherConfigured}
-                    weatherData={weatherData}
-                    weatherLoc={weatherLoc}
-                    WeatherIcon={WeatherIcon}
-                    canAccessAssistant={canAccessAssistant}
-                    aiDockOpen={aiDockOpen}
-                    toggleAiDock={toggleAiDock}
-                    notificationsOpen={notificationsOpen}
-                    setNotificationsOpen={setNotificationsOpen}
-                    unreadNotifCount={unreadNotifCount}
-                    setPaletteOpen={setPaletteOpen}
-                    wrappedSeason={wrappedSeason}
-                    wrappedUnopened={wrappedUnopened}
-                    onOpenWrapped={() =>
-                        void navigate({
-                            to: "/stats",
-                            search: { wrapped: "1" },
-                        })
-                    }
-                    setGuestWifiOpen={setGuestWifiOpen}
-                    activeThemeName={activeTheme.name}
-                    handleToggleKiosk={handleToggleKiosk}
-                    setShortcutsOpen={setShortcutsOpen}
-                    primaryItems={topbarPrimaryItems}
-                    moreGroups={topbarMoreGroups}
-                    isItemActive={isItemActive}
-                    setProfileOpen={setProfileOpen}
-                />
+                {!isAssistantRoute && (
+                    <ShellCommandRailAndDocks
+                        session={session}
+                        pathname={pathname}
+                        kioskMode={kioskMode}
+                        showDesktopAiFooter={showDesktopAiFooter}
+                        showSidebar={showSidebar}
+                        isRightSidebar={isRightSidebar}
+                        isAssistantRoute={isAssistantRoute}
+                        desktopAiShortcutLabel={desktopAiShortcutLabel}
+                        overrides={overrides}
+                        aiWindowOffsetClass={aiWindowOffsetClass}
+                        updateReady={pwa.updateReady}
+                        isStandalone={pwa.isStandalone}
+                        onApplyUpdate={() => applyPwaUpdate()}
+                        onInstallApp={() => void handleInstallApp()}
+                        showTopNavBar={showTopNavBar}
+                        headerStyle={headerStyle}
+                        showDesktopDock={showDesktopDock}
+                        wsStatus={wsStatus}
+                        wsTone={wsTone}
+                        clockText={clockText}
+                        weatherOpen={weatherOpen}
+                        setWeatherOpen={setWeatherOpen}
+                        themeMenuOpen={themeMenuOpen}
+                        setThemeMenuOpen={setThemeMenuOpen}
+                        weatherConfigured={weatherConfigured}
+                        weatherData={weatherData}
+                        weatherLoc={weatherLoc}
+                        WeatherIcon={WeatherIcon}
+                        canAccessAssistant={canAccessAssistant}
+                        aiDockOpen={aiDockOpen}
+                        toggleAiDock={toggleAiDock}
+                        notificationsOpen={notificationsOpen}
+                        setNotificationsOpen={setNotificationsOpen}
+                        unreadNotifCount={unreadNotifCount}
+                        setPaletteOpen={setPaletteOpen}
+                        wrappedSeason={wrappedSeason}
+                        wrappedUnopened={wrappedUnopened}
+                        onOpenWrapped={() =>
+                            void navigate({
+                                to: "/stats",
+                                search: { wrapped: "1" },
+                            })
+                        }
+                        setGuestWifiOpen={setGuestWifiOpen}
+                        activeThemeName={activeTheme.name}
+                        handleToggleKiosk={handleToggleKiosk}
+                        setShortcutsOpen={setShortcutsOpen}
+                        primaryItems={topbarPrimaryItems}
+                        moreGroups={topbarMoreGroups}
+                        isItemActive={isItemActive}
+                        setProfileOpen={setProfileOpen}
+                    />
+                )}
             </div>
 
-            {/* Mobile Floating Glass Dock + Swipe-Down Bottom Sheet */}
-            <MobileNavSheet
-                pathname={pathname}
-                open={mobileMenuOpen}
-                onOpenChange={setMobileMenuOpen}
-                keyboardOpen={keyboardOpen}
-                onScrollToTop={scrollMainToTop}
-                session={session}
-                navItems={navItems}
-                showInstallButton={!pwa.isStandalone}
-                onOpenSearch={() => setPaletteOpen(true)}
-                onOpenGuestWifi={() => setGuestWifiOpen(true)}
-                onToggleWallView={handleToggleKiosk}
-                onInstallApp={() => void handleInstallApp()}
-                onOpenProfile={() => setProfileOpen(true)}
-                onLogout={onLogout}
-            />
+            {/* Mobile Floating Glass Dock + Swipe-Down Bottom Sheet (hidden in full-screen native chat) */}
+            {!isAssistantRoute && (
+                <MobileNavSheet
+                    pathname={pathname}
+                    open={mobileMenuOpen}
+                    onOpenChange={setMobileMenuOpen}
+                    keyboardOpen={keyboardOpen}
+                    onScrollToTop={scrollMainToTop}
+                    session={session}
+                    navItems={navItems}
+                    showInstallButton={!pwa.isStandalone}
+                    onOpenSearch={() => setPaletteOpen(true)}
+                    onOpenGuestWifi={() => setGuestWifiOpen(true)}
+                    onToggleWallView={handleToggleKiosk}
+                    onInstallApp={() => void handleInstallApp()}
+                    onOpenProfile={() => setProfileOpen(true)}
+                    onLogout={onLogout}
+                />
+            )}
 
             <ToastViewport />
             {installSheetOpen && (

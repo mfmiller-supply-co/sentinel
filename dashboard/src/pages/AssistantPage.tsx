@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     ArrowDown,
+    ArrowLeft,
     BookOpen,
     Bot,
     Brain,
@@ -1328,11 +1330,21 @@ export function AssistantPage() {
     const canSend = inputText.trim().length > 0 && liveStream === null;
 
     return (
-        <div className="flex h-full min-h-0 w-full flex-col lg:gap-3">
-            {/* Slim, Non-Overlapping Sub-Header Bar */}
-            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)] px-3 lg:h-auto lg:border-0 lg:bg-transparent lg:px-0">
-                {/* Left: Conversations Drawer Trigger + Compact Auto-Shrinking Model Pill */}
+        <div className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-canvas)] lg:gap-3 lg:p-3">
+            {/* Native Full-Screen Chat Header (safe-area aware on iOS/Android PWAs, sleek 1-tap exit to Sentinel Home) */}
+            <div className="safe-pt-header flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)] px-3 pb-2.5 lg:border-0 lg:bg-transparent lg:px-1 lg:pt-0 lg:pb-0">
+                {/* Left: Back to Home + Conversations Drawer Trigger (mobile) + Compact Model Pill */}
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <Link
+                        to="/"
+                        aria-label="Back to Sentinel Home"
+                        title="Back to Sentinel Home"
+                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:px-3"
+                    >
+                        <ArrowLeft className="h-4 w-4 shrink-0" />
+                        <span className="hidden sm:inline">Home</span>
+                    </Link>
+
                     <button
                         type="button"
                         onClick={() => {
@@ -1800,7 +1812,13 @@ export function AssistantPage() {
                                                     Sentinel
                                                 </span>
                                             </div>
-                                            <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
+                                            <div
+                                                className={
+                                                    liveStream.partialText
+                                                        ? "min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3"
+                                                        : "min-w-0 flex-1 space-y-2.5"
+                                                }
+                                            >
                                                 <AgentThoughtTimeline
                                                     isLive
                                                     hasReplyStarted={liveStream.partialText.length > 0}

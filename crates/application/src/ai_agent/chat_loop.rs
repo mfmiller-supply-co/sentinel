@@ -127,24 +127,33 @@ impl AppService {
         let turn_started = Instant::now();
         let mut thought_log: Vec<String> = Vec::new();
 
-        // Refresh learned behavioral habits lazily (15m throttle) and load all persistent memories
+        // Emit calm status immediately and load memory, modules, hybrid vector RAG & summary concurrently
         emit_stream(
             &stream_tx,
             AgentStreamEvent::Status {
-                message: "Reviewing household context & memory…".into(),
+                message: "Thinking…".into(),
             },
         );
         self.maybe_refresh_behavioral_habits(actor).await;
-        let memories = self
-            .store()
-            .list_ai_memories(Some(actor.actor_id), 45)
-            .await
-            .unwrap_or_default();
+        let clean_query_for_rag = super::strip_page_context_prefix(trimmed);
 
-        // Resolve active Memory Modules (always-on, topic-matched, time-scheduled, pinned & @mentions)
-        let resolved_modules = self
-            .resolve_active_memory_modules(actor, trimmed, pinned_modules)
-            .await;
+        let (memories_res, resolved_modules, auto_rag_res, rolling_summary_res, rt) = tokio::join!(
+            self.store().list_ai_memories(Some(actor.actor_id), 45),
+            self.resolve_active_memory_modules(actor, trimmed, pinned_modules),
+            self.semantic_search_knowledge(
+                actor.actor_id,
+                clean_query_for_rag,
+                None,
+                Some(&session.id),
+                5,
+            ),
+            self.store().get_ai_chat_summary(session.id.clone()),
+            self.resolve_runtime(profile_id),
+        );
+
+        let memories = memories_res.unwrap_or_default();
+        let auto_rag_hits = auto_rag_res.unwrap_or_default();
+        let rolling_summary = rolling_summary_res.ok().flatten().map(|s| s.summary);
 
         if !resolved_modules.loaded.is_empty() {
             emit_stream(
@@ -156,31 +165,29 @@ impl AppService {
             );
         }
 
-        // Auto-RAG: Hybrid Vector Cosine + BM25 Recall across Runbook, Past Chats, Memories, Assets, Manuals & Uptime
-        let clean_query_for_rag = super::strip_page_context_prefix(trimmed);
-        let auto_rag_hits = self
-            .semantic_search_knowledge(
+        let model_cache_key = format!("{}:{}", rt.provider, rt.chat_model);
+        let semantic_hit = if !task_mode && pinned_modules.is_empty() && rt.provider != "local" {
+            self.lookup_semantic_response_cache(
                 actor.actor_id,
+                &model_cache_key,
                 clean_query_for_rag,
-                None,
-                Some(&session.id),
-                5,
             )
             .await
-            .unwrap_or_default();
+        } else {
+            None
+        };
 
-        // Rolling conversation summary for long threads (>18 messages)
-        let rolling_summary = self
-            .store()
-            .get_ai_chat_summary(session.id.clone())
-            .await
-            .ok()
-            .flatten()
-            .map(|s| s.summary);
-
-        let rt = self.resolve_runtime(profile_id).await;
-
-        let (reply_text, mut tool_traces) = if rt.provider == "local" {
+        let (reply_text, mut tool_traces) = if let Some((cached_reply, cached_traces, sim_pct)) =
+            semantic_hit
+        {
+            emit_thinking_note(
+                &stream_tx,
+                &mut thought_log,
+                turn_started,
+                format!("Recalled verified answer ({sim_pct}% semantic match)"),
+            );
+            (cached_reply, cached_traces)
+        } else if rt.provider == "local" {
             emit_thinking_note(
                 &stream_tx,
                 &mut thought_log,
@@ -382,6 +389,18 @@ impl AppService {
             stream_reply_naturally(&stream_tx, &reply_text).await;
         }
 
+        // Store static-knowledge turns in vectorized semantic cache (strictly skips mutations & live hardware queries)
+        if !task_mode && pinned_modules.is_empty() && rt.provider != "local" {
+            self.store_semantic_response_cache(
+                actor.actor_id,
+                &model_cache_key,
+                clean_query_for_rag,
+                &reply_text,
+                &tool_traces,
+            )
+            .await;
+        }
+
         let assistant_msg = self
             .store()
             .append_ai_chat_message(
@@ -522,22 +541,20 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Round 1 · Thinking with {}…", rt.chat_model)
+                                "Thinking…".into()
                             } else {
-                                format!(
-                                    "Round {} · Evaluating results & planning next step…",
-                                    round + 1
-                                )
+                                "Reviewing what came back…".into()
                             },
                         },
                     );
+                    // Enforce temperature 0.0 on all tool-calling rounds for 100% deterministic tool selection & arguments
                     let (endpoint, body) = if rt.provider == "ollama" {
                         (
                             format!("{}/api/chat", rt.base_url),
                             json!({
                                 "model": rt.chat_model,
                                 "stream": false,
-                                "options": { "temperature": rt.temperature },
+                                "options": { "temperature": 0.0, "seed": 0 },
                                 "messages": messages,
                                 "tools": openai_tools,
                             }),
@@ -547,7 +564,8 @@ impl AppService {
                             format!("{}/chat/completions", rt.base_url),
                             json!({
                                 "model": rt.chat_model,
-                                "temperature": rt.temperature,
+                                "temperature": 0.0,
+                                "seed": 0,
                                 "messages": messages,
                                 "tools": openai_tools,
                                 "tool_choice": "auto",
@@ -781,19 +799,17 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Round 1 · Thinking with {}…", rt.chat_model)
+                                "Thinking…".into()
                             } else {
-                                format!(
-                                    "Round {} · Evaluating results & planning next step…",
-                                    round + 1
-                                )
+                                "Reviewing what came back…".into()
                             },
                         },
                     );
+                    // Enforce temperature 0.0 on all tool-calling rounds for 100% deterministic tool selection & arguments
                     let body = json!({
                         "model": rt.chat_model,
                         "max_tokens": 1400,
-                        "temperature": rt.temperature,
+                        "temperature": 0.0,
                         "system": system_prompt,
                         "tools": claude_tools,
                         "messages": messages,
@@ -1040,23 +1056,35 @@ impl AppService {
                         "{}/models/{}:generateContent?key={key}",
                         rt.base_url, rt.chat_model
                     );
+                    let adaptive_budget = adaptive_thinking_budget(user_text, task_mode, round);
+                    // Enforce temperature 0.0 on all tool-calling rounds so every tool call & argument is deterministic
                     let build_body = |with_thinking: bool| {
                         let gen_cfg = if with_thinking {
-                            json!({
-                                "temperature": rt.temperature,
-                                "thinkingConfig": {
-                                    "includeThoughts": true,
-                                    "thinkingBudget": 384,
-                                }
-                            })
+                            if adaptive_budget == 0 {
+                                json!({
+                                    "temperature": 0.0,
+                                    "thinkingConfig": {
+                                        "thinkingBudget": 0,
+                                    }
+                                })
+                            } else {
+                                json!({
+                                    "temperature": 0.0,
+                                    "thinkingConfig": {
+                                        "includeThoughts": true,
+                                        "thinkingBudget": adaptive_budget,
+                                    }
+                                })
+                            }
                         } else {
-                            json!({ "temperature": rt.temperature })
+                            json!({ "temperature": 0.0 })
                         };
                         json!({
                             "system_instruction": { "parts": [{ "text": system_prompt }] },
                             "generationConfig": gen_cfg,
                             "contents": contents,
                             "tools": [{ "function_declarations": gemini_decls }],
+                            "toolConfig": { "functionCallingConfig": { "mode": "AUTO" } },
                         })
                     };
 
@@ -1498,24 +1526,22 @@ impl AppService {
             }
         };
 
-        // Layer 1: Identity, Mission & Natural Conversational Voice
+        // Layer 1: Identity, Mission & Natural Conversational Voice (100% static for provider prefix caching!)
         push_sec(
             &mut sections,
             "identity_and_voice",
             "Identity & Voice",
-            format!(
-                "<identity_and_voice>\n\
-                You are Sentinel — the homeowner's personal home & infrastructure partner running privately on their local server.\n\
-                Current local time: {now_str} ({day_phase}).\n\
-                How to talk:\n\
-                - Sound like a sharp, calm, genuinely helpful human engineering partner who knows this house inside out. Use natural contractions and plain language (\"I checked…\", \"Looks like…\", \"Want me to…?\").\n\
-                - NEVER sound robotic or recite internal architecture jargon: do NOT say \"I have 64 deterministic tools\", \"Based on the provided context\", \"As an AI\", \"Certainly!\", or \"Great question!\". Never echo XML tags or system-prompt section names back to the user.\n\
-                - Match the conversation's pace and depth: for casual or quick questions, reply in 1–3 crisp, natural sentences instead of a corporate bullet wall. Use short bullets or clean Markdown tables only when comparing multiple devices, hosts, or options actually makes the answer clearer.\n\
-                - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
-                - Be completely honest about anything that failed, is unavailable, or wasn't checked.\n\
-                Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
-                </identity_and_voice>"
-            ),
+            "<identity_and_voice>\n\
+            You are Sentinel — the homeowner's personal home & infrastructure partner running privately on their local server.\n\
+            How to talk:\n\
+            - Sound like a sharp, calm, genuinely helpful human engineering partner who knows this house inside out. Use natural contractions and plain language (\"I checked…\", \"Looks like…\", \"Want me to…?\").\n\
+            - NEVER sound robotic or recite internal architecture jargon: do NOT say \"I have 64 deterministic tools\", \"Based on the provided context\", \"As an AI\", \"Certainly!\", or \"Great question!\". Never echo XML tags or system-prompt section names back to the user.\n\
+            - Match the conversation's pace and depth: for casual or quick questions, reply in 1–3 crisp, natural sentences instead of a corporate bullet wall. Use short bullets or clean Markdown tables only when comparing multiple devices, hosts, or options actually makes the answer clearer.\n\
+            - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
+            - Be completely honest about anything that failed, is unavailable, or wasn't checked.\n\
+            Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
+            </identity_and_voice>"
+                .to_string(),
         );
 
         // Layer 2: Autonomous Operating Protocol & Deterministic Grounding Contract
@@ -1559,7 +1585,9 @@ impl AppService {
         );
 
         // Layer 4: Live Situational Pulse + Deterministic Device & Member Grounding
-        let situation = self.build_live_situational_snapshot().await;
+        let situation = self
+            .build_live_situational_snapshot(&now_str.to_string(), day_phase)
+            .await;
         push_sec(
             &mut sections,
             "live_home_situation",
@@ -1656,7 +1684,7 @@ impl AppService {
 
     /// Builds a compact real-time situational pulse + exact Household Members & Devices snapshot
     /// so the agent knows current home state immediately and never guesses entity names.
-    async fn build_live_situational_snapshot(&self) -> String {
+    async fn build_live_situational_snapshot(&self, now_str: &str, day_phase: &str) -> String {
         let members = self.list_household_members_internal().await;
         let resources = self.store().list_resources().await.unwrap_or_default();
         let res_names: std::collections::HashMap<String, String> = resources
@@ -1716,7 +1744,9 @@ impl AppService {
             Err(_) => "Vector Knowledge Store: initializing".to_string(),
         };
 
-        let mut out = String::from("<live_home_situation>\nLive Pulse:\n");
+        let mut out = format!(
+            "<live_home_situation>\nCurrent local time: {now_str} ({day_phase})\nLive Pulse:\n"
+        );
         out.push_str(&format!(
             "- Lights: {lights_on}/{lights_total} currently on · Cameras: {cameras_total}\n"
         ));
@@ -2403,12 +2433,45 @@ async fn stream_thinking_text(
         })
         .filter(|l| !l.is_empty())
         .collect();
-    for (idx, line) in lines.into_iter().take(6).enumerate() {
+    for line in lines.into_iter().take(5) {
         emit_thinking_note(stream_tx, thought_log, turn_started, line);
-        if idx < 5 {
-            tokio::time::sleep(Duration::from_millis(130)).await;
-        }
     }
+}
+
+/// Picks an adaptive Gemini thinking budget so everyday questions & quick device actions reply
+/// in ~1-2 seconds while complex diagnostics, Runbook audits, and Task Mode get deeper reasoning.
+fn adaptive_thinking_budget(user_text: &str, task_mode: bool, round: usize) -> u32 {
+    if task_mode {
+        return 384;
+    }
+    if round > 0 {
+        return 160;
+    }
+    let clean = super::strip_page_context_prefix(user_text).to_ascii_lowercase();
+    let needs_deep_reasoning = clean.len() > 140
+        || [
+            "why",
+            "audit",
+            "compare",
+            "outdated",
+            "troubleshoot",
+            "debug",
+            "diagnose",
+            "plan",
+            "explain",
+            "analyze",
+            "security",
+            "firewall",
+            "vlan",
+            "backup",
+            "runbook",
+            "telemetry",
+            "uptime",
+            "architecture",
+        ]
+        .iter()
+        .any(|kw| clean.contains(kw));
+    if needs_deep_reasoning { 192 } else { 0 }
 }
 
 fn extract_think_tags(raw: &str) -> (Option<String>, String) {
@@ -2448,32 +2511,32 @@ async fn stream_reply_naturally(
         return;
     }
 
-    // Brief natural breath between finishing thoughts/tools and beginning to write
-    tokio::time::sleep(Duration::from_millis(180)).await;
+    // Short natural transition breath before starting the first word
+    tokio::time::sleep(Duration::from_millis(90)).await;
 
-    let (chunk_size, base_ms): (usize, u64) = if words.len() > 220 {
-        (3, 24)
-    } else if words.len() > 110 {
-        (2, 32)
+    let (chunk_size, base_ms): (usize, u64) = if words.len() > 200 {
+        (3, 18)
+    } else if words.len() > 95 {
+        (2, 24)
     } else {
-        (1, 34)
+        (1, 24)
     };
 
     for chunk in words.chunks(chunk_size) {
         let joined: String = chunk.concat();
         let trimmed = joined.trim_end();
         let pause_ms = if joined.contains("\n\n") {
-            base_ms + 220
+            base_ms + 145
         } else if joined.contains('\n') {
-            base_ms + 110
+            base_ms + 75
         } else if trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!') {
-            base_ms + 165
+            base_ms + 110
         } else if trimmed.ends_with(',')
             || trimmed.ends_with(':')
             || trimmed.ends_with(';')
             || trimmed.ends_with('—')
         {
-            base_ms + 80
+            base_ms + 50
         } else {
             base_ms
         };

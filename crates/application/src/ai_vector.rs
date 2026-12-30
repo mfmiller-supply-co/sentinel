@@ -2,7 +2,8 @@
 //! and Rolling Session Summarization for Sentinel AI.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -22,6 +23,144 @@ use crate::ai_agent::{EffectiveModelRuntime, ai_http_client};
 const LOCAL_EMBEDDER_ID: &str = "local:hybrid-ngram-256";
 const LOCAL_EMBED_DIM: usize = 256;
 const PROVIDER_EMBED_DIM: usize = 768;
+const QUERY_EMBED_CACHE_MAX: usize = 512;
+const QUERY_EMBED_CACHE_TTL_SECS: u64 = 3600;
+const SEMANTIC_CACHE_MAX: usize = 128;
+const SEMANTIC_CACHE_TTL_SECS: u64 = 900;
+const SEMANTIC_CACHE_COSINE_THRESHOLD: f32 = 0.94;
+
+static KNOWLEDGE_CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+struct CachedQueryEmbedding {
+    embedder_id: String,
+    unit_vec: Vec<f32>,
+    cached_at: Instant,
+}
+
+#[derive(Clone)]
+struct SemanticResponseCacheEntry {
+    actor_id: ActorId,
+    model_key: String,
+    knowledge_epoch: u64,
+    embedder_id: String,
+    query_blob: Vec<u8>,
+    reply_text: String,
+    tool_traces: Vec<Value>,
+    cached_at: Instant,
+}
+
+static QUERY_EMBED_CACHE: OnceLock<Mutex<HashMap<String, CachedQueryEmbedding>>> = OnceLock::new();
+static SEMANTIC_RESPONSE_CACHE: OnceLock<Mutex<Vec<SemanticResponseCacheEntry>>> = OnceLock::new();
+
+/// Bumps the knowledge epoch so any cached Runbook/manual/memory answers automatically invalidate
+/// whenever underlying knowledge changes.
+pub fn bump_knowledge_cache_epoch() {
+    KNOWLEDGE_CACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+fn current_knowledge_epoch() -> u64 {
+    KNOWLEDGE_CACHE_EPOCH.load(Ordering::Relaxed)
+}
+
+fn query_embed_cache() -> &'static Mutex<HashMap<String, CachedQueryEmbedding>> {
+    QUERY_EMBED_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn semantic_response_cache() -> &'static Mutex<Vec<SemanticResponseCacheEntry>> {
+    SEMANTIC_RESPONSE_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn normalize_cache_query(q: &str) -> String {
+    q.trim()
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Strictly gates the semantic response cache to static/documentation knowledge answers ONLY.
+/// Never caches device mutations or live-state queries (lights, climate, cameras, uptime, telemetry).
+pub fn is_turn_eligible_for_semantic_cache(user_text: &str, tool_traces: &[Value]) -> bool {
+    let clean = normalize_cache_query(user_text);
+    if clean.len() < 12 || clean.len() > 360 {
+        return false;
+    }
+    const LIVE_OR_MUTATING_CUES: &[&str] = &[
+        "right now",
+        "currently",
+        "turn on",
+        "turn off",
+        "switch ",
+        "toggle ",
+        "set ",
+        "dim ",
+        "bright",
+        "warm",
+        "cool",
+        "color",
+        "today",
+        "tonight",
+        "yesterday",
+        "last hour",
+        "recent",
+        "latest",
+        "status",
+        "uptime",
+        "online",
+        "offline",
+        "temperature",
+        "temp ",
+        "thermostat",
+        "weather",
+        "camera",
+        "front door",
+        "driveway",
+        "spotted",
+        "who ",
+        "remember ",
+        "forget ",
+        "update ",
+        "delete ",
+        "add ",
+        "create ",
+        "run ",
+        "backup",
+        "telemetry",
+        "cpu",
+        "ram",
+        "power",
+        "ups",
+    ];
+    if LIVE_OR_MUTATING_CUES.iter().any(|cue| clean.contains(cue)) {
+        return false;
+    }
+
+    const CACHEABLE_TOOLS: &[&str] = &[
+        "runbook_list",
+        "runbook_search",
+        "runbook_read",
+        "search_house_manuals",
+        "search_house_registry",
+        "semantic_recall",
+        "knowledge_recall",
+        "memory_modules",
+        "guardrail_audit",
+        "thinking_summary",
+        "task_loop_summary",
+    ];
+    for tr in tool_traces {
+        let name = tr.get("tool").and_then(Value::as_str).unwrap_or("");
+        let status = tr.get("status").and_then(Value::as_str).unwrap_or("ok");
+        if status == "error" || status == "pending_approval" || status == "warn" {
+            return false;
+        }
+        if !CACHEABLE_TOOLS.contains(&name) {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorSearchHit {
@@ -597,6 +736,10 @@ impl AppService {
             }
         }
 
+        if embedded_count > 0 || pruned_stale > 0 {
+            bump_knowledge_cache_epoch();
+        }
+
         let stats = self
             .store()
             .get_ai_vector_stats()
@@ -985,15 +1128,7 @@ impl AppService {
 
         let local_q = local_ngram_embed(trimmed);
         let provider_q: Option<(String, Vec<f32>)> = if dominant != LOCAL_EMBEDDER_ID {
-            let rt = self.resolve_runtime(None).await;
-            embed_batch_with_provider(&rt, &[trimmed.to_string()], true)
-                .await
-                .and_then(|(eid, mut vs)| {
-                    vs.pop().map(|v| {
-                        let unit = unpack_f32_embedding(&pack_f32_embedding(&v));
-                        (eid, unit)
-                    })
-                })
+            self.embed_query_cached(trimmed, &dominant).await
         } else {
             None
         };
@@ -1177,41 +1312,38 @@ impl AppService {
         assistant_text: &str,
     ) {
         let trimmed = user_text.trim();
-        if trimmed.len() < 18 {
+        if trimmed.len() < 14 {
             return;
         }
         let lower = trimmed.to_ascii_lowercase();
-
-        // Skip transient commands/queries that aren't durable preferences or facts
-        let looks_like_preference_or_fact = lower.contains("remember")
-            || lower.contains("prefer")
-            || lower.contains("always ")
-            || lower.contains("never ")
-            || lower.contains("when i say")
-            || lower.contains("my room")
-            || lower.contains("bedtime")
-            || lower.contains("wake up")
-            || lower.contains("setpoint")
-            || lower.contains("allerg")
-            || lower.contains("schedule")
-            || lower.contains("is called")
-            || lower.contains("named ")
-            || lower.contains("lives in")
-            || lower.contains("we use ")
-            || lower.contains("actually ")
-            || lower.contains("correction");
-
-        if !looks_like_preference_or_fact {
+        let word_count = trimmed.split_whitespace().count();
+        // Skip trivial social filler or pure greetings
+        if word_count <= 2
+            || matches!(
+                lower.trim_end_matches(['!', '.', '?']),
+                "hi" | "hello"
+                    | "hey"
+                    | "thanks"
+                    | "thank you"
+                    | "ok"
+                    | "okay"
+                    | "cool"
+                    | "got it"
+                    | "yes"
+                    | "no"
+                    | "sure"
+            )
+        {
             return;
         }
 
         let existing = self
             .store()
-            .list_ai_memories(Some(actor.actor_id), 60)
+            .list_ai_memories(Some(actor.actor_id), 80)
             .await
             .unwrap_or_default();
 
-        // Extract via lightweight LLM JSON call when an external provider is available
+        // Learn continuously from natural conversation via fast LLM extraction (or deterministic cues offline)
         let extracted = if rt.provider != "local" {
             extract_durable_facts_via_llm(rt, trimmed, assistant_text)
                 .await
@@ -1225,20 +1357,27 @@ impl AppService {
             if content_clean.len() < 8 {
                 continue;
             }
-            // Semantic dedupe against existing memories
+            // Semantic dedupe & reinforcement against existing memories
             let new_vec = local_ngram_embed(content_clean);
-            let duplicate = existing.iter().any(|m| {
-                if m.memory_key.eq_ignore_ascii_case(&key)
-                    && m.content.eq_ignore_ascii_case(content_clean)
-                {
+            let existing_match = existing.iter().find(|m| {
+                if m.memory_key.eq_ignore_ascii_case(&key) {
                     return true;
                 }
                 let prev_blob = pack_f32_embedding(&local_ngram_embed(&m.content));
-                cosine_similarity_packed(&new_vec, &prev_blob) > 0.88
+                cosine_similarity_packed(&new_vec, &prev_blob) > 0.82
             });
-            if duplicate {
-                continue;
-            }
+
+            let (resolved_key, next_conf, next_evidence) = if let Some(prev) = existing_match {
+                // Reinforce confirmed habits/preferences instead of duplicating
+                (
+                    prev.memory_key.clone(),
+                    (prev.confidence + 0.06).min(0.96),
+                    prev.evidence_count.saturating_add(1),
+                )
+            } else {
+                (key, 0.78, 1)
+            };
+
             let _ = self
                 .store()
                 .upsert_ai_memory(UpsertAiMemory {
@@ -1248,13 +1387,182 @@ impl AppService {
                         Some(actor.actor_id)
                     },
                     category,
-                    memory_key: key,
+                    memory_key: resolved_key,
                     content: content_clean.to_string(),
-                    confidence: 0.78,
+                    confidence: next_conf,
                     source: "auto_distilled".into(),
-                    evidence_count: 1,
+                    evidence_count: next_evidence,
                 })
                 .await;
+            bump_knowledge_cache_epoch();
+        }
+    }
+
+    /// Cached query vector lookup (512-entry LRU/TTL) so repeat/similar queries cost 0ms and zero API calls.
+    pub(crate) async fn embed_query_cached(
+        &self,
+        query: &str,
+        preferred_embedder: &str,
+    ) -> Option<(String, Vec<f32>)> {
+        let norm = normalize_cache_query(query);
+        if norm.is_empty() {
+            return None;
+        }
+        let cache_key = format!("{preferred_embedder}::{norm}");
+        if let Ok(guard) = query_embed_cache().lock()
+            && let Some(hit) = guard.get(&cache_key)
+            && hit.cached_at.elapsed() < Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS)
+        {
+            return Some((hit.embedder_id.clone(), hit.unit_vec.clone()));
+        }
+
+        let rt = self.resolve_runtime(None).await;
+        let computed = tokio::time::timeout(
+            Duration::from_millis(1200),
+            embed_batch_with_provider(&rt, &[query.to_string()], true),
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|(eid, mut vs)| {
+            vs.pop().map(|v| {
+                let unit = unpack_f32_embedding(&pack_f32_embedding(&v));
+                (eid, unit)
+            })
+        })?;
+
+        if let Ok(mut guard) = query_embed_cache().lock() {
+            if guard.len() >= QUERY_EMBED_CACHE_MAX {
+                guard.retain(|_, v| {
+                    v.cached_at.elapsed() < Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS)
+                });
+                if guard.len() >= QUERY_EMBED_CACHE_MAX
+                    && let Some(oldest_k) = guard
+                        .iter()
+                        .min_by_key(|(_, v)| v.cached_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_k);
+                }
+            }
+            guard.insert(
+                cache_key,
+                CachedQueryEmbedding {
+                    embedder_id: computed.0.clone(),
+                    unit_vec: computed.1.clone(),
+                    cached_at: Instant::now(),
+                },
+            );
+        }
+        Some(computed)
+    }
+
+    /// Checks the vectorized semantic response cache for an equivalent static-knowledge question
+    /// (cosine similarity >= 0.94, same actor, unchanged knowledge epoch, TTL <= 15 min).
+    pub(crate) async fn lookup_semantic_response_cache(
+        &self,
+        actor_id: ActorId,
+        model_key: &str,
+        query: &str,
+    ) -> Option<(String, Vec<Value>, u8)> {
+        if !is_turn_eligible_for_semantic_cache(query, &[]) {
+            return None;
+        }
+        let epoch = current_knowledge_epoch();
+        let local_q = local_ngram_embed(query);
+
+        let candidates: Vec<SemanticResponseCacheEntry> = {
+            let guard = semantic_response_cache().lock().ok()?;
+            guard
+                .iter()
+                .filter(|e| {
+                    e.actor_id == actor_id
+                        && e.model_key == model_key
+                        && e.knowledge_epoch == epoch
+                        && e.cached_at.elapsed() < Duration::from_secs(SEMANTIC_CACHE_TTL_SECS)
+                })
+                .cloned()
+                .collect()
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let dominant_emb = candidates
+            .first()
+            .map(|c| c.embedder_id.as_str())
+            .unwrap_or(LOCAL_EMBEDDER_ID);
+        let provider_q = if dominant_emb != LOCAL_EMBEDDER_ID {
+            self.embed_query_cached(query, dominant_emb).await
+        } else {
+            None
+        };
+
+        let mut best: Option<(&SemanticResponseCacheEntry, f32)> = None;
+        for entry in &candidates {
+            let sim = if let Some((ref peid, ref pq)) = provider_q
+                && &entry.embedder_id == peid
+            {
+                cosine_similarity_packed(pq, &entry.query_blob)
+            } else if entry.embedder_id == LOCAL_EMBEDDER_ID {
+                cosine_similarity_packed(&local_q, &entry.query_blob)
+            } else {
+                0.0
+            };
+            if sim >= SEMANTIC_CACHE_COSINE_THRESHOLD && best.is_none_or(|(_, s)| sim > s) {
+                best = Some((entry, sim));
+            }
+        }
+
+        best.map(|(e, sim)| {
+            let pct = (sim.clamp(0.0, 1.0) * 100.0).round() as u8;
+            (e.reply_text.clone(), e.tool_traces.clone(), pct)
+        })
+    }
+
+    /// Stores a verified static-knowledge answer into the vectorized semantic response cache.
+    pub(crate) async fn store_semantic_response_cache(
+        &self,
+        actor_id: ActorId,
+        model_key: &str,
+        query: &str,
+        reply_text: &str,
+        tool_traces: &[Value],
+    ) {
+        if reply_text.trim().is_empty() || !is_turn_eligible_for_semantic_cache(query, tool_traces)
+        {
+            return;
+        }
+        let stats = self.store().get_ai_vector_stats().await.ok();
+        let dominant = stats
+            .and_then(|s| s.dominant_embedder)
+            .unwrap_or_else(|| LOCAL_EMBEDDER_ID.to_string());
+        let (embedder_id, unit_vec) = if dominant != LOCAL_EMBEDDER_ID {
+            match self.embed_query_cached(query, &dominant).await {
+                Some(pair) => pair,
+                None => (LOCAL_EMBEDDER_ID.to_string(), local_ngram_embed(query)),
+            }
+        } else {
+            (LOCAL_EMBEDDER_ID.to_string(), local_ngram_embed(query))
+        };
+
+        let entry = SemanticResponseCacheEntry {
+            actor_id,
+            model_key: model_key.to_string(),
+            knowledge_epoch: current_knowledge_epoch(),
+            embedder_id,
+            query_blob: pack_f32_embedding(&unit_vec),
+            reply_text: reply_text.to_string(),
+            tool_traces: tool_traces.to_vec(),
+            cached_at: Instant::now(),
+        };
+
+        if let Ok(mut guard) = semantic_response_cache().lock() {
+            guard.retain(|e| e.cached_at.elapsed() < Duration::from_secs(SEMANTIC_CACHE_TTL_SECS));
+            if guard.len() >= SEMANTIC_CACHE_MAX {
+                guard.remove(0);
+            }
+            guard.push(entry);
         }
     }
 
@@ -1483,10 +1791,12 @@ async fn extract_durable_facts_via_llm(
     assistant_text: &str,
 ) -> Option<Vec<(String, String, String, bool)>> {
     let prompt = format!(
-        "Extract at most 2 DURABLE personal or household preferences/facts/corrections from this homeowner message that are worth remembering in future conversations. Ignore one-off questions or temporary device commands.\n\
-        Return ONLY valid JSON array of objects: [{{\"category\":\"preference|fact|alias|habit\",\"key\":\"short_snake_key\",\"content\":\"concise factual sentence\",\"household_wide\":true|false}}]. Return [] if nothing durable.\n\n\
+        "You are Sentinel's background memory learner. From this exchange, extract at most 2 DURABLE personal or household preferences, lighting/climate style choices, room/device nicknames, schedules, habits, or corrections that will help Sentinel personalize future conversations.\n\
+        Examples worth saving: favorite room color temperature (e.g. 'Homeowner likes Living Room and Master lights warm white 2700K'), room aliases ('My lights means Master bedroom'), sleep temperatures, pet/family details, infrastructure preferences.\n\
+        Do NOT save one-off status questions ('are lights on?', 'what can you do?').\n\
+        Return ONLY valid JSON array: [{{\"category\":\"preference|fact|alias|habit\",\"key\":\"short_snake_key\",\"content\":\"concise factual sentence\",\"household_wide\":true|false}}]. Return [] if nothing durable.\n\n\
         Homeowner: {}\n\
-        Assistant: {}",
+        Sentinel: {}",
         user_text.chars().take(600).collect::<String>(),
         assistant_text.chars().take(400).collect::<String>()
     );
@@ -1569,5 +1879,25 @@ mod tests {
             s_rel > s_unrel + 0.15,
             "expected relevant ({s_rel}) > unrelated ({s_unrel})"
         );
+    }
+
+    #[test]
+    fn semantic_cache_gate_allows_static_docs_and_blocks_live_or_mutating_turns() {
+        assert!(is_turn_eligible_for_semantic_cache(
+            "how is vlan 40 isolated in our runbook?",
+            &[json!({ "tool": "runbook_read", "status": "ok" })]
+        ));
+        assert!(!is_turn_eligible_for_semantic_cache(
+            "are the bedroom lights on right now?",
+            &[]
+        ));
+        assert!(!is_turn_eligible_for_semantic_cache(
+            "check home architecture",
+            &[json!({ "tool": "control_lights", "status": "ok" })]
+        ));
+        assert!(!is_turn_eligible_for_semantic_cache(
+            "check home architecture",
+            &[json!({ "tool": "get_uptime_status", "status": "ok" })]
+        ));
     }
 }

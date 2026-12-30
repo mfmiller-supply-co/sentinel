@@ -413,18 +413,34 @@ impl AppService {
                 match client.get(&url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         let body = resp.json::<Value>().await.unwrap_or(Value::Null);
-                        let models: Vec<String> = body
+                        let mut models: Vec<String> = body
                             .get("models")
                             .and_then(Value::as_array)
                             .map(|arr| {
                                 arr.iter()
+                                    .filter(|m| {
+                                        m.get("supportedGenerationMethods")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|methods| {
+                                                methods.iter().any(|v| {
+                                                    v.as_str() == Some("generateContent")
+                                                })
+                                            })
+                                    })
                                     .filter_map(|m| m.get("name").and_then(Value::as_str))
                                     .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
-                                    .filter(|m| m.contains("gemini"))
-                                    .take(30)
+                                    .filter(|m| {
+                                        m.starts_with("gemini-")
+                                            && !m.contains("embedding")
+                                            && !m.contains("1.0")
+                                            && !m.contains("1.5")
+                                    })
                                     .collect()
                             })
                             .unwrap_or_default();
+                        models.sort();
+                        models.reverse();
+                        models.truncate(30);
                         AiProviderTestResult {
                             ok: true,
                             provider: rt.provider,

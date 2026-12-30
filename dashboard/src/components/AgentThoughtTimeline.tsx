@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Check, ChevronDown, ChevronRight, Loader2, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ShieldAlert, Sparkles } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 
 const META_TOOLS = new Set([
@@ -10,8 +10,58 @@ const META_TOOLS = new Set([
     "thinking_summary",
 ]);
 
-function humanizeToolName(tool: string): string {
-    return tool.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+const FRIENDLY_ACTION_LABELS: Record<string, string> = {
+    get_home_overview: "Checked home status",
+    list_devices: "Looked up your devices",
+    get_light_status: "Checked lights",
+    control_lights: "Updated lights",
+    activate_hue_scene: "Applied lighting scene",
+    list_unified_scenes: "Checked lighting scenes",
+    activate_unified_scene: "Activated scene",
+    create_unified_scene: "Saved new scene",
+    set_adaptive_lighting: "Adjusted adaptive lighting",
+    get_climate_status: "Checked thermostats",
+    set_thermostat: "Adjusted thermostat",
+    search_camera_events: "Checked camera timeline",
+    analyze_camera_live: "Checked live camera view",
+    snooze_camera_alerts: "Updated camera alerts",
+    send_doorbell_message: "Updated doorbell message",
+    get_energy_and_cost: "Checked energy usage",
+    get_home_stats: "Checked household stats",
+    search_house_registry: "Checked house records",
+    search_house_manuals: "Searched appliance manuals",
+    list_automations: "Checked automations",
+    toggle_automation: "Updated automation",
+    search_rss_articles: "Checked reading feed",
+    remember_fact: "Saved to memory",
+    forget_memory: "Updated memory",
+    list_memories: "Reviewed saved memories",
+    control_appliance: "Updated appliance",
+    get_network_status: "Checked home network",
+    get_guest_wifi: "Checked Wi-Fi settings",
+    get_daily_briefing: "Pulled daily briefing",
+    get_security_posture: "Reviewed home security",
+    control_hatch: "Updated Hatch sound machine",
+    runbook_list: "Browsed your Runbook",
+    runbook_search: "Searched your Runbook",
+    runbook_read: "Read Runbook page",
+    runbook_upsert: "Prepared Runbook update",
+    runbook_delete: "Prepared Runbook removal",
+    get_homelab_pulse: "Checked homelab status",
+    telemetry_summary: "Checked live system metrics",
+    get_uptime_status: "Checked service uptime",
+    semantic_recall: "Recalled past context",
+    list_launcher_apps: "Checked your apps",
+    manage_launcher_app: "Updated launcher apps",
+    list_integrations: "Checked integrations",
+    trigger_discovery_scan: "Scanned local network",
+    get_homekit_status: "Checked Apple HomeKit",
+    list_vision_subjects: "Checked known people & pets",
+    run_system_backup: "Prepared backup check",
+};
+
+function friendlyActionName(tool: string): string {
+    return FRIENDLY_ACTION_LABELS[tool] ?? tool.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
 
 export function extractThinkingSummary(traces?: AiToolTrace[] | null): {
@@ -40,15 +90,26 @@ export function extractThinkingSummary(traces?: AiToolTrace[] | null): {
     return { thoughts: rawThoughts, thinkingMs: ms, model };
 }
 
-function formatSeconds(ms: number): string {
-    const secs = Math.max(0.1, ms / 1000);
-    return secs < 10 ? `${secs.toFixed(1)}s` : `${Math.round(secs)}s`;
+function formatCleanDuration(ms: number): string {
+    const secs = ms / 1000;
+    if (secs < 1.5) return "a moment";
+    return `${Math.round(secs)}s`;
+}
+
+function cleanHumanThought(line: string): string | null {
+    const trimmed = line.trim();
+    if (!trimmed) return null;
+    // Hide raw internal routing/step labels from the user-facing thought summary
+    if (/^Step \d+:/i.test(trimmed) || /^Round \d+/i.test(trimmed)) {
+        return null;
+    }
+    return trimmed.replace(/^\*+|\*+$/g, "").trim();
 }
 
 interface AgentThoughtTimelineProps {
     /** Live streaming mode while the turn is still in progress. */
     isLive?: boolean;
-    /** Whether reply tokens have started streaming (collapses the live panel neatly). */
+    /** Whether reply tokens have started streaming. */
     hasReplyStarted?: boolean;
     startedAtMs?: number;
     thinkingMs?: number | null;
@@ -68,164 +129,180 @@ export function AgentThoughtTimeline({
     activeTool = null,
     completedTraces = [],
 }: AgentThoughtTimelineProps) {
-    const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-    const [nowMs, setNowMs] = useState<number>(() => Date.now());
+    // Always collapsed by default — tap/click the bubble or subtle label to inspect thought
+    const [expanded, setExpanded] = useState(false);
 
     const isActivelyThinking = isLive && !hasReplyStarted;
-
-    // Smooth live elapsed counter while thinking or running tools
-    useEffect(() => {
-        if (!isActivelyThinking || !startedAtMs) return;
-        const id = window.setInterval(() => {
-            setNowMs(Date.now());
-        }, 100);
-        return () => window.clearInterval(id);
-    }, [isActivelyThinking, startedAtMs]);
-
     const stepTraces = completedTraces.filter((t) => !META_TOOLS.has(t.tool));
-    const recallTrace = completedTraces.find((t) => t.tool === "knowledge_recall");
-    const recalledCount = typeof recallTrace?.result?.count === "number" ? recallTrace.result.count : 0;
-    const totalSteps = stepTraces.length + (activeTool ? 1 : 0);
+    const cleanThoughts = thoughts
+        .map(cleanHumanThought)
+        .filter((t): t is string => Boolean(t))
+        .slice(0, 4);
+    const hasInspectableDetails = cleanThoughts.length > 0 || stepTraces.length > 0 || Boolean(activeTool);
 
-    // Nothing meaningful to show on simple instant turns with no thoughts or steps
-    if (!isLive && thoughts.length === 0 && stepTraces.length === 0 && !thinkingMs) {
+    // Nothing to show on completed simple turns with no reasoning or tool activity
+    if (!isLive && !hasInspectableDetails && (!thinkingMs || thinkingMs < 900)) {
         return null;
     }
 
-    // Default open while actively thinking/running tools; smoothly auto-collapse once reply starts
-    const expanded = userExpanded !== null ? userExpanded : isActivelyThinking;
+    const liveLabel = activeTool
+        ? activeTool.label.replace(/…$/, "")
+        : status
+          ? status.replace(/^Round \d+\s*·\s*/i, "").replace(/…$/, "")
+          : "Thinking";
 
-    const effectiveMs =
-        thinkingMs !== null ? thinkingMs : startedAtMs ? Math.max(100, nowMs - startedAtMs) : null;
+    const completedLabel =
+        thinkingMs && thinkingMs >= 1500
+            ? `Thought for ${formatCleanDuration(thinkingMs)}`
+            : stepTraces.length > 0
+              ? friendlyActionName(stepTraces[stepTraces.length - 1]?.tool ?? "")
+              : "Thought for a moment";
 
-    const headerLabel = isActivelyThinking
-        ? activeTool
-            ? activeTool.label
-            : status?.replace(/…$/, "") || "Thinking"
-        : effectiveMs !== null
-          ? `Thought for ${formatSeconds(effectiveMs)}`
-          : "Thought process";
+    // Keep signature backwards-compatible with callers passing startedAtMs
+    void startedAtMs;
 
-    const suffixParts: string[] = [];
-    if (totalSteps > 0) {
-        suffixParts.push(`${totalSteps} ${totalSteps === 1 ? "step" : "steps"}`);
+    if (isActivelyThinking) {
+        return (
+            <div className="space-y-2">
+                {/* Clean, modern clickable thinking chat bubble */}
+                <button
+                    type="button"
+                    onClick={() => setExpanded((v) => !v)}
+                    aria-expanded={expanded}
+                    className="group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] rounded-tl-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-left shadow-xs transition hover:border-[var(--accent)]/45 active:scale-[0.99]"
+                >
+                    <span className="flex items-center gap-1" aria-hidden="true">
+                        <span
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/85"
+                            style={{ animationDelay: "0ms", animationDuration: "1.1s" }}
+                        />
+                        <span
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/65"
+                            style={{ animationDelay: "160ms", animationDuration: "1.1s" }}
+                        />
+                        <span
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/45"
+                            style={{ animationDelay: "320ms", animationDuration: "1.1s" }}
+                        />
+                    </span>
+                    <span className="truncate text-[13.5px] font-medium text-[var(--text-secondary)]">
+                        {liveLabel}
+                    </span>
+                    {hasInspectableDetails && (
+                        <span className="shrink-0 text-[var(--text-muted)]/75 transition group-hover:text-[var(--text-primary)]">
+                            {expanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                        </span>
+                    )}
+                </button>
+
+                {expanded && (
+                    <div className="max-w-xl space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
+                        {cleanThoughts.length > 0 ? (
+                            <div className="space-y-1.5">
+                                {cleanThoughts.map((line, i) => (
+                                    <p
+                                        key={`th-${i}`}
+                                        className="leading-relaxed text-[var(--text-secondary)]"
+                                    >
+                                        {line}
+                                    </p>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-[var(--text-muted)]">
+                                Gathering what’s needed to answer clearly…
+                            </p>
+                        )}
+                        {stepTraces.length > 0 && (
+                            <div className="space-y-1 border-t border-[var(--border-subtle)]/60 pt-2">
+                                {stepTraces.map((tr, i) => (
+                                    <div
+                                        key={`live-st-${i}-${tr.tool}`}
+                                        className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]"
+                                    >
+                                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                                        <span className="truncate">{friendlyActionName(tr.tool)}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+        );
     }
-    if (recalledCount > 0) {
-        suffixParts.push(`${recalledCount} recalled`);
-    }
-    const stepCountSuffix = suffixParts.length > 0 ? ` · ${suffixParts.join(" · ")}` : "";
 
+    // Completed turn: whisper-quiet, non-technical clickable disclosure link
     return (
         <div className="space-y-1.5">
             <button
                 type="button"
-                onClick={() => setUserExpanded((prev) => (prev === null ? !expanded : !prev))}
-                className={`group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
-                    isActivelyThinking
-                        ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/45 text-[var(--text-primary)]"
-                        : "border-[var(--border-subtle)]/75 bg-[var(--bg-surface)]/75 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                onClick={() => hasInspectableDetails && setExpanded((v) => !v)}
+                disabled={!hasInspectableDetails}
+                className={`inline-flex max-w-full items-center gap-1 text-[12px] font-medium text-[var(--text-muted)] transition ${
+                    hasInspectableDetails
+                        ? "cursor-pointer hover:text-[var(--text-primary)]"
+                        : "cursor-default opacity-80"
                 }`}
             >
-                {isActivelyThinking ? (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--accent)]" />
-                ) : (
-                    <Brain className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                )}
-                <span className="truncate">
-                    {headerLabel}
-                    {isActivelyThinking && effectiveMs !== null
-                        ? ` · ${formatSeconds(effectiveMs)}`
-                        : stepCountSuffix}
-                </span>
-                {expanded ? (
-                    <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-                ) : (
-                    <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
-                )}
+                <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]/80" />
+                <span className="truncate">{completedLabel}</span>
+                {hasInspectableDetails &&
+                    (expanded ? (
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                    ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
+                    ))}
             </button>
 
-            {expanded && (
-                <div className="ml-1.5 space-y-2 border-l-2 border-[var(--border-subtle)]/80 pl-3 pt-0.5 pb-1 text-[12px]">
-                    {thoughts.length > 0 && (
-                        <div className="space-y-1">
-                            {thoughts.map((line, i) => (
-                                <p
-                                    key={`th-${i}`}
-                                    className="leading-relaxed text-[var(--text-secondary)]/90 italic"
-                                >
+            {expanded && hasInspectableDetails && (
+                <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
+                    {cleanThoughts.length > 0 && (
+                        <div className="space-y-1.5">
+                            {cleanThoughts.map((line, i) => (
+                                <p key={`th-${i}`} className="leading-relaxed text-[var(--text-secondary)]">
                                     {line}
                                 </p>
                             ))}
                         </div>
                     )}
-
-                    {(stepTraces.length > 0 || activeTool) && (
-                        <div className="space-y-1.5">
+                    {stepTraces.length > 0 && (
+                        <div
+                            className={`space-y-1 ${
+                                cleanThoughts.length > 0
+                                    ? "border-t border-[var(--border-subtle)]/60 pt-2"
+                                    : ""
+                            }`}
+                        >
                             {stepTraces.map((tr, i) => {
-                                const isWarn = tr.status === "warn" || tr.status === "pending_approval";
                                 const isErr = tr.status === "error";
-                                const summary =
-                                    typeof tr.summary === "string" && tr.summary.trim().length > 0
-                                        ? tr.summary.trim()
-                                        : null;
+                                const isWarn = tr.status === "warn" || tr.status === "pending_approval";
                                 return (
                                     <div
                                         key={`st-${i}-${tr.tool}`}
-                                        className="flex items-start gap-2 text-[11.5px] text-[var(--text-secondary)]"
+                                        className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]"
                                     >
                                         {isErr || isWarn ? (
                                             <ShieldAlert
-                                                className={`mt-0.5 h-3 w-3 shrink-0 ${
+                                                className={`h-3.5 w-3.5 shrink-0 ${
                                                     isErr
                                                         ? "text-[var(--status-err)]"
                                                         : "text-[var(--status-warn)]"
                                                 }`}
                                             />
                                         ) : (
-                                            <Check className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+                                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                                         )}
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex items-center gap-2">
-                                                <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                                                    {i + 1}.
-                                                </span>
-                                                <span className="truncate font-medium text-[var(--text-primary)]">
-                                                    {humanizeToolName(tr.tool)}
-                                                </span>
-                                                {typeof tr.duration_ms === "number" && tr.duration_ms > 0 && (
-                                                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                                                        {tr.duration_ms}ms
-                                                    </span>
-                                                )}
-                                            </div>
-                                            {summary && (
-                                                <div className="mt-0.5 truncate pl-4 text-[11px] text-[var(--text-muted)]">
-                                                    {summary}
-                                                </div>
-                                            )}
-                                        </div>
+                                        <span className="truncate">{friendlyActionName(tr.tool)}</span>
                                     </div>
                                 );
                             })}
-
-                            {activeTool && (
-                                <div className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--accent)]">
-                                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                                    <Wrench className="h-3 w-3 shrink-0 opacity-75" />
-                                    <span className="truncate">{activeTool.label}…</span>
-                                </div>
-                            )}
                         </div>
                     )}
-
-                    {isActivelyThinking &&
-                        thoughts.length === 0 &&
-                        stepTraces.length === 0 &&
-                        !activeTool && (
-                            <p className="text-[11.5px] text-[var(--text-muted)] italic">
-                                {status || "Reviewing household state & planning next step…"}
-                            </p>
-                        )}
                 </div>
             )}
         </div>
@@ -233,8 +310,8 @@ export function AgentThoughtTimeline({
 }
 
 /**
- * Smooths incoming SSE chunks onto a steady 60fps animation cadence so assistant replies
- * glide onto the screen naturally instead of jumping in jagged bursts.
+ * Smooths incoming SSE chunks onto a calm 60fps word glide so assistant replies
+ * appear naturally without jumping in jagged bursts.
  */
 export function SmoothStreamingReply({
     text,
@@ -261,8 +338,7 @@ export function SmoothStreamingReply({
                 const target = targetRef.current.length;
                 if (prev >= target) return target;
                 const backlog = target - prev;
-                // Calm, natural 60fps word glide (~110–210 chars/sec) matching backend conversational pacing
-                const charsPerMs = backlog > 180 ? 0.28 : backlog > 70 ? 0.19 : 0.13;
+                const charsPerMs = backlog > 180 ? 0.34 : backlog > 70 ? 0.22 : 0.16;
                 const step = Math.max(1, Math.round(dt * charsPerMs));
                 return Math.min(target, prev + step);
             });
