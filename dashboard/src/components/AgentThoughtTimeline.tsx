@@ -246,9 +246,9 @@ export function SmoothStreamingReply({
                 const target = targetRef.current.length;
                 if (prev >= target) return target;
                 const backlog = target - prev;
-                // Gentle calm pace (~75 chars/sec baseline), smoothly easing faster if a larger burst queues up
-                const charsPerMs = backlog > 120 ? 0.22 : backlog > 45 ? 0.13 : 0.075;
-                const step = Math.max(1, Math.round(dt * charsPerMs));
+                // Crisp, responsive streaming pace (~260–520 chars/sec) so replies appear fluidly without dragging
+                const charsPerMs = backlog > 160 ? 0.55 : backlog > 60 ? 0.36 : 0.24;
+                const step = Math.max(2, Math.round(dt * charsPerMs));
                 return Math.min(target, prev + step);
             });
             rafId = window.requestAnimationFrame(tick);

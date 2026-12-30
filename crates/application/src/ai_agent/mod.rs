@@ -32,7 +32,7 @@ pub use types::*;
 
 pub(super) fn ai_http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(90))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }

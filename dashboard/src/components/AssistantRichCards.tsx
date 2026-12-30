@@ -4,17 +4,23 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SentinelQrCode } from "./SentinelQrCode";
 import {
     Activity,
+    BatteryCharging,
     BookOpen,
     Brain,
     Camera,
     Check,
     CheckCircle2,
+    ChevronDown,
+    ChevronRight,
     Copy,
     Cpu,
     ExternalLink,
     Eye,
     EyeOff,
+    FileEdit,
+    FileText,
     Flame,
+    Gauge,
     Lightbulb,
     ListChecks,
     Loader2,
@@ -1440,22 +1446,352 @@ function HatchActionCard({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function RunbookPagesCard({ data }: { data: Record<string, unknown> }) {
+    const pages = Array.isArray(data.pages) ? (data.pages as Array<Record<string, unknown>>) : [];
+    if (pages.length === 0) return null;
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+                    <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Infrastructure Runbook
+                    </span>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                        {pages.length} {pages.length === 1 ? "page" : "pages"}
+                    </span>
+                </div>
+                <Link
+                    to="/runbook"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Browse All</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {pages.slice(0, 6).map((p, i) => {
+                    const slug = typeof p.slug === "string" ? p.slug : "home";
+                    const title = typeof p.title === "string" ? p.title : slug;
+                    const category = typeof p.category === "string" ? p.category : "Docs";
+                    const updated = typeof p.updated === "string" ? p.updated : "";
+                    const desc =
+                        (typeof p.snippet === "string" && p.snippet.trim()) ||
+                        (typeof p.summary === "string" && p.summary.trim()) ||
+                        "";
+                    return (
+                        <Link
+                            key={`${slug}-${i}`}
+                            to="/runbook/$slug"
+                            params={{ slug }}
+                            className="group flex min-w-0 flex-col gap-0.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 px-2.5 py-2 transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-canvas)]"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                    <FileText className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                    <span className="truncate text-[12px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                        {title}
+                                    </span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                                    {category}
+                                </span>
+                            </div>
+                            {desc && (
+                                <p className="m-0 line-clamp-1 text-[11px] text-[var(--text-muted)]">
+                                    {desc}
+                                </p>
+                            )}
+                            {updated && (
+                                <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]/80">
+                                    Updated {updated}
+                                </span>
+                            )}
+                        </Link>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function RunbookPageCard({ data }: { data: Record<string, unknown> }) {
+    const slug = typeof data.slug === "string" ? data.slug : "home";
+    const title = typeof data.title === "string" ? data.title : slug;
+    const filename = typeof data.filename === "string" ? data.filename : "";
+    const category = typeof data.category === "string" ? data.category : "Runbook";
+    const updated = typeof data.updated === "string" ? data.updated : "";
+    const summary = typeof data.summary === "string" ? data.summary : "";
+
+    return (
+        <Link
+            to="/runbook/$slug"
+            params={{ slug }}
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+        >
+            <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <BookOpen className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[13px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                            {title}
+                        </span>
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                            {category}
+                        </span>
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--text-muted)]">
+                        {summary || filename}
+                        {updated ? ` · Updated ${updated}` : ""}
+                    </div>
+                </div>
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                <span>Open</span>
+                <ExternalLink className="h-3 w-3" />
+            </span>
+        </Link>
+    );
+}
+
+function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
+    const qc = useQueryClient();
+    const data = trace.result ?? {};
+    const isPendingInitially = trace.status === "pending_approval" || data.pending_approval === true;
+    const [savedSlug, setSavedSlug] = useState<string | null>(
+        !isPendingInitially && data.ok === true && typeof data.slug === "string" ? data.slug : null,
+    );
+    const [savedUpdated, setSavedUpdated] = useState<string | null>(
+        typeof data.updated === "string" ? data.updated : null,
+    );
+    const [previewOpen, setPreviewOpen] = useState(false);
+
+    const slug = savedSlug ?? (typeof data.slug === "string" && data.slug ? data.slug : "home");
+    const title = typeof data.title === "string" && data.title ? data.title : slug;
+    const category = typeof data.category === "string" && data.category ? data.category : "Runbook";
+    const filename = typeof data.filename === "string" ? data.filename : "";
+    const changeNote = typeof data.change_note === "string" ? data.change_note : "";
+    const bodyPreview = typeof data.body_preview === "string" ? data.body_preview : "";
+    const isUpdate = data.is_update === true;
+
+    const saveMut = useMutation({
+        mutationFn: () => {
+            const args = (data.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {};
+            return api.executeAgentAction("runbook_upsert", args);
+        },
+        onSuccess: (res) => {
+            if (res.error) {
+                toast.err(String(res.error));
+                return;
+            }
+            const nextSlug = typeof res.slug === "string" ? res.slug : slug;
+            setSavedSlug(nextSlug);
+            if (typeof res.updated === "string") setSavedUpdated(res.updated);
+            toast.ok(`Saved Runbook page “${title}” to NAS`);
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            void qc.invalidateQueries({ queryKey: ["runbook-page", nextSlug] });
+            onApproved?.();
+        },
+        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not save Runbook update"),
+    });
+
+    const isSaved = Boolean(savedSlug);
+
+    return (
+        <div
+            className={`space-y-2.5 rounded-2xl border p-3.5 shadow-sm ${
+                isSaved
+                    ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)]/35"
+                    : "border-[var(--accent)]/45 bg-[var(--bg-surface)]"
+            }`}
+        >
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                    <span
+                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                            isSaved
+                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                : "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        }`}
+                    >
+                        {isSaved ? <CheckCircle2 className="h-4 w-4" /> : <FileEdit className="h-4 w-4" />}
+                    </span>
+                    <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                {isSaved
+                                    ? `Saved to Runbook: ${title}`
+                                    : isUpdate
+                                      ? `Proposed Update: ${title}`
+                                      : `Proposed New Page: ${title}`}
+                            </span>
+                            <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                {category}
+                            </span>
+                        </div>
+                        {changeNote && (
+                            <p className="mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)]">
+                                {changeNote}
+                            </p>
+                        )}
+                        <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {filename || `${slug}.md`}
+                            {savedUpdated ? ` · Updated ${savedUpdated}` : ""}
+                        </div>
+                    </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {isSaved ? (
+                        <Link
+                            to="/runbook/$slug"
+                            params={{ slug }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110"
+                        >
+                            <span>Open Page</span>
+                            <ExternalLink className="h-3 w-3" />
+                        </Link>
+                    ) : (
+                        <button
+                            type="button"
+                            disabled={saveMut.isPending}
+                            onClick={() => saveMut.mutate()}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                        >
+                            {saveMut.isPending ? (
+                                <>
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    <span>Saving…</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>Approve & Save to NAS</span>
+                                </>
+                            )}
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            {bodyPreview && !isSaved && (
+                <div>
+                    <button
+                        type="button"
+                        onClick={() => setPreviewOpen((v) => !v)}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                    >
+                        {previewOpen ? (
+                            <ChevronDown className="h-3 w-3" />
+                        ) : (
+                            <ChevronRight className="h-3 w-3" />
+                        )}
+                        <span>{previewOpen ? "Hide proposed Markdown" : "Preview proposed Markdown"}</span>
+                    </button>
+                    {previewOpen && (
+                        <pre className="mt-1.5 max-h-56 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                            {bodyPreview}
+                        </pre>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function TelemetrySummaryCard({ data }: { data: Record<string, unknown> }) {
+    const scraper = (data.scraper_health ?? {}) as Record<string, unknown>;
+    const hosts = Array.isArray(data.hosts) ? (data.hosts as Array<Record<string, unknown>>) : [];
+    const net = (data.network ?? {}) as Record<string, unknown>;
+    const upsUnits = Array.isArray(data.ups_units) ? (data.ups_units as Array<Record<string, unknown>>) : [];
+    const primaryUps = upsUnits[0];
+    const up = typeof scraper.up === "number" ? scraper.up : 0;
+    const total = typeof scraper.total === "number" ? scraper.total : 0;
+
+    return (
+        <Link
+            to="/telemetry"
+            className="group flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+        >
+            <div className="flex flex-wrap items-center gap-3 text-[12px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <Gauge className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Telemetry</span>
+                    {total > 0 && (
+                        <span className="rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--status-ok)]">
+                            {up}/{total} UP
+                        </span>
+                    )}
+                </span>
+                {hosts.slice(0, 3).map((h, i) => (
+                    <span
+                        key={i}
+                        className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]"
+                    >
+                        <Cpu className="h-3 w-3" />
+                        {String(h.host ?? "host")}{" "}
+                        {typeof h.cpu_pct === "number" ? `${Math.round(h.cpu_pct)}%` : "—"}
+                    </span>
+                ))}
+                {typeof net.wan_rx_mbps === "number" && (
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        ↓{net.wan_rx_mbps.toFixed(1)} ↑
+                        {typeof net.wan_tx_mbps === "number" ? net.wan_tx_mbps.toFixed(1) : "0"} Mbps
+                    </span>
+                )}
+                {primaryUps && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        <BatteryCharging className="h-3 w-3 text-[var(--status-ok)]" />
+                        UPS{" "}
+                        {typeof primaryUps.battery_charge_pct === "number"
+                            ? `${Math.round(primaryUps.battery_charge_pct)}%`
+                            : String(primaryUps.status ?? "OK")}
+                    </span>
+                )}
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                <span>Dashboard</span>
+                <ExternalLink className="h-3 w-3" />
+            </span>
+        </Link>
+    );
+}
+
 export function AssistantRichCards({
     traces,
     onOpenMemory,
+    onApproved,
 }: {
     traces: AiToolTrace[];
     onOpenMemory: () => void;
+    onApproved?: () => void;
 }) {
     if (!traces || traces.length === 0) return null;
 
     const cards: React.ReactNode[] = [];
 
     traces.forEach((tr, idx) => {
-        if (tr.status === "error" || tr.status === "pending_approval" || !tr.result) return;
+        if (tr.status === "error" || !tr.result) return;
         const r = tr.result;
 
-        if (tr.tool === "task_loop_summary") {
+        // Interactive Runbook Update / Proposal Card renders for both pending_approval AND saved ok!
+        if (tr.tool === "runbook_upsert") {
+            cards.push(<RunbookUpdateCard key={`rb-upsert-${idx}`} trace={tr} onApproved={onApproved} />);
+            return;
+        }
+
+        if (tr.status === "pending_approval") return;
+
+        if (tr.tool === "runbook_list" || tr.tool === "runbook_search") {
+            cards.push(<RunbookPagesCard key={`rb-list-${idx}`} data={r} />);
+        } else if (tr.tool === "runbook_read" && r.ok) {
+            cards.push(<RunbookPageCard key={`rb-read-${idx}`} data={r} />);
+        } else if (tr.tool === "telemetry_summary" && r.ok) {
+            cards.push(<TelemetrySummaryCard key={`tel-${idx}`} data={r} />);
+        } else if (tr.tool === "task_loop_summary") {
             cards.push(<TaskWorkflowCard key={`task-loop-${idx}`} data={r} />);
         } else if (tr.tool === "list_devices") {
             cards.push(<DeviceInventoryCard key={`inv-${idx}`} data={r} />);

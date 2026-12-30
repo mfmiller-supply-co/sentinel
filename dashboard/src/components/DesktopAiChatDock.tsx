@@ -3,9 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowUp,
-    CheckCircle2,
-    ChevronDown,
-    ChevronRight,
+    Check,
     Compass,
     ExternalLink,
     History,
@@ -13,76 +11,47 @@ import {
     Maximize2,
     Minimize2,
     Plus,
+    ShieldAlert,
     Sparkles,
     Square,
-    Wrench,
     X,
 } from "lucide-react";
 import { api, type AiChatMessage, type AiToolTrace, type LoadedModuleBadge } from "../api/client";
 import { useAiDockStore } from "../store/aiDockStore";
 import { toast } from "../store/toastStore";
+import { AgentMarkdownMessage } from "./AgentMarkdownMessage";
+import { AgentThoughtTimeline, SmoothStreamingReply, extractThinkingSummary } from "./AgentThoughtTimeline";
 import { AssistantRichCards } from "./AssistantRichCards";
 import { DesktopAiFooterBar, describePageAiContext, type PageAiContext } from "./DesktopAiFooterBar";
-import { Badge } from "./ui";
 
 export { DesktopAiFooterBar, describePageAiContext, type PageAiContext };
 
 interface TabStreamState {
     userText: string;
+    startedAtMs: number;
+    thinkingMs: number | null;
     status: string;
+    thoughts: string[];
+    activeTool: { tool: string; label: string } | null;
     loadedModules: LoadedModuleBadge[];
     traces: AiToolTrace[];
     deltaText: string;
 }
 
-function renderDockMarkdown(text: string) {
-    const paragraphs = text.split(/\n{2,}/);
-    return (
-        <div className="space-y-1.5 text-[12.5px] leading-relaxed break-words">
-            {paragraphs.map((para, idx) => {
-                const lines = para.split("\n");
-                return (
-                    <div key={idx} className="space-y-0.5">
-                        {lines.map((line, lIdx) => {
-                            const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-                            return (
-                                <p key={lIdx} className="m-0">
-                                    {parts.map((part, pIdx) => {
-                                        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-                                            return (
-                                                <strong
-                                                    key={pIdx}
-                                                    className="font-semibold text-[var(--text-primary)]"
-                                                >
-                                                    {part.slice(2, -2)}
-                                                </strong>
-                                            );
-                                        }
-                                        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-                                            return (
-                                                <code
-                                                    key={pIdx}
-                                                    className="rounded bg-[var(--bg-canvas)]/80 px-1 py-0.5 font-mono text-[11px] text-[var(--accent)]"
-                                                >
-                                                    {part.slice(1, -1)}
-                                                </code>
-                                            );
-                                        }
-                                        return <span key={pIdx}>{part}</span>;
-                                    })}
-                                </p>
-                            );
-                        })}
-                    </div>
-                );
-            })}
-        </div>
-    );
+function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
+    const seen = new Map<string, AiChatMessage>();
+    for (const msg of list) {
+        seen.set(msg.id, msg);
+    }
+    return Array.from(seen.values());
 }
 
-function CompactToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: () => void }) {
-    const [open, setOpen] = useState(trace.status === "pending_approval");
-    const [approvedResult, setApprovedResult] = useState<string | null>(null);
+function stripContextPrefix(content: string): string {
+    return content.replace(/^\[Page context:[^\]]+\]\s*/i, "");
+}
+
+function PendingActionStrip({ trace, onApproved }: { trace: AiToolTrace; onApproved: () => void }) {
+    const [done, setDone] = useState(false);
 
     const execMut = useMutation({
         mutationFn: () =>
@@ -92,85 +61,53 @@ function CompactToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApp
             ),
         onSuccess: (res) => {
             if (res.error) {
-                setApprovedResult(`Error: ${String(res.error)}`);
                 toast.err(String(res.error));
-            } else {
-                setApprovedResult("Executed");
-                toast.ok(`Executed ${trace.tool}`);
-                onApproved();
+                return;
             }
+            setDone(true);
+            toast.ok(`Executed ${trace.tool.replace(/_/g, " ")}`);
+            onApproved();
         },
         onError: () => toast.err("Action execution failed"),
     });
 
-    const isPending = trace.status === "pending_approval" && !approvedResult;
-
     return (
-        <div
-            className={`rounded-xl border text-[11px] ${
-                isPending
-                    ? "border-amber-500/45 bg-amber-500/10"
-                    : trace.status === "error"
-                      ? "border-rose-500/35 bg-rose-500/8"
-                      : "border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60"
-            }`}
-        >
-            <button
-                type="button"
-                onClick={() => setOpen((v) => !v)}
-                className="flex min-h-[30px] w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1 text-left"
-            >
-                <span className="flex min-w-0 items-center gap-1.5">
-                    {open ? (
-                        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                    ) : (
-                        <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                    )}
-                    <Wrench className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate font-mono font-semibold text-[var(--text-primary)]">
-                        {trace.tool}
-                    </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/45 px-3 py-2 text-[11.5px]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" />
+                <span className="truncate">{trace.summary || trace.tool.replace(/_/g, " ")}</span>
+            </span>
+            {done ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-ok)]">
+                    <Check className="h-3.5 w-3.5" />
+                    Executed
                 </span>
-                <span className="flex shrink-0 items-center gap-1.5">
-                    {approvedResult ? (
-                        <Badge tone="ok">{approvedResult}</Badge>
-                    ) : isPending ? (
-                        <Badge tone="warn">Approve</Badge>
-                    ) : trace.status === "error" ? (
-                        <Badge tone="err">Error</Badge>
+            ) : (
+                <button
+                    type="button"
+                    disabled={execMut.isPending}
+                    onClick={() => execMut.mutate()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-50"
+                >
+                    {execMut.isPending ? (
+                        <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <span>Running…</span>
+                        </>
                     ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Approve & Run</span>
                     )}
-                </span>
-            </button>
-
-            {open && (
-                <div className="space-y-1.5 border-t border-[var(--border-subtle)]/60 px-2.5 py-2">
-                    {isPending && (
-                        <button
-                            type="button"
-                            disabled={execMut.isPending}
-                            onClick={() => execMut.mutate()}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)] disabled:opacity-50"
-                        >
-                            {execMut.isPending ? "Running…" : "Approve & Run"}
-                        </button>
-                    )}
-                    {trace.result !== undefined && (
-                        <pre className="max-h-36 overflow-auto rounded-lg bg-[var(--bg-canvas)]/80 p-2 font-mono text-[10px] text-[var(--text-secondary)]">
-                            {JSON.stringify(trace.result, null, 2)}
-                        </pre>
-                    )}
-                </div>
+                </button>
             )}
         </div>
     );
 }
 
 /**
- * Floating Persistent Desktop AI Chat Window anchored cleanly above the Linear-style
- * footer. Persists across every page navigation and automatically injects current-page
- * context into Sentinel AI turns. Desktop only (`hidden md:flex`).
+ * Floating Persistent Desktop AI Chat Window anchored cleanly above the footer.
+ * Persists across page navigation (auto-hidden when already on `/assistant`),
+ * uses shared AgentThoughtTimeline + AgentMarkdownMessage + AssistantRichCards,
+ * and deduplicates live user messages cleanly. Desktop only (`hidden md:flex`).
  */
 export function DesktopAiChatWindow({
     pathname,
@@ -199,6 +136,7 @@ export function DesktopAiChatWindow({
     const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) ?? tabs[0], [activeTabId, tabs]);
     const activeSessionId = activeTab?.sessionId ?? null;
     const pageCtx = useMemo(() => describePageAiContext(pathname), [pathname]);
+    const isOnAssistantPage = pathname.startsWith("/assistant");
 
     const [input, setInput] = useState("");
     const [historyOpen, setHistoryOpen] = useState(false);
@@ -210,43 +148,40 @@ export function DesktopAiChatWindow({
     const { data: sessions = [] } = useQuery({
         queryKey: ["ai-chat-sessions"],
         queryFn: api.listAiChatSessions,
-        enabled: open,
+        enabled: open && !isOnAssistantPage,
         staleTime: 20_000,
     });
 
     const { data: messages = [], isLoading: messagesLoading } = useQuery({
         queryKey: ["ai-chat-messages", activeSessionId],
         queryFn: () => (activeSessionId ? api.listAiChatMessages(activeSessionId) : Promise.resolve([])),
-        enabled: open && Boolean(activeSessionId),
+        enabled: open && !isOnAssistantPage && Boolean(activeSessionId),
         staleTime: 5_000,
     });
 
     const activeStream = activeTab ? streamsByTab[activeTab.id] : undefined;
 
-    const scrollTrigger = `${messages.length}:${activeStream?.traces.length ?? 0}:${activeStream?.deltaText.length ?? 0}`;
+    const scrollTrigger = `${messages.length}:${activeStream?.traces.length ?? 0}:${activeStream?.thoughts.length ?? 0}:${activeStream?.deltaText.length ?? 0}`;
 
-    // Auto-scroll to newest message / streaming chunk
     useEffect(() => {
-        if (!open || !scrollTrigger) return;
+        if (!open || isOnAssistantPage || !scrollTrigger) return;
         scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }, [open, scrollTrigger]);
+    }, [open, isOnAssistantPage, scrollTrigger]);
 
-    // Focus input when opening chat window or switching tabs
     useEffect(() => {
-        if (!open || !activeTabId) return;
+        if (!open || isOnAssistantPage || !activeTabId) return;
         const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
         return () => window.clearTimeout(timer);
-    }, [open, activeTabId]);
+    }, [open, isOnAssistantPage, activeTabId]);
 
-    // Close on Escape when focus is inside the chat window
     useEffect(() => {
-        if (!open) return;
+        if (!open || isOnAssistantPage) return;
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") closeChat();
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, closeChat]);
+    }, [open, isOnAssistantPage, closeChat]);
 
     const handleStop = useCallback(
         (tabId: string) => {
@@ -270,13 +205,21 @@ export function DesktopAiChatWindow({
 
             const tabId = activeTab.id;
             setInput("");
+            if (inputRef.current) {
+                inputRef.current.style.height = "auto";
+            }
             setHistoryOpen(false);
             setTabStreaming(tabId, true);
+            const startedAtMs = Date.now();
             setStreamsByTab((prev) => ({
                 ...prev,
                 [tabId]: {
                     userText: text,
+                    startedAtMs,
+                    thinkingMs: null,
                     status: "Thinking…",
+                    thoughts: [],
+                    activeTool: null,
                     loadedModules: [],
                     traces: [],
                     deltaText: "",
@@ -288,30 +231,65 @@ export function DesktopAiChatWindow({
 
             try {
                 let sessionId = activeTab.sessionId;
-                const shortTitle = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+                const shortTitle = text.length > 32 ? `${text.slice(0, 32)}…` : text;
                 if (!sessionId) {
                     const created = await api.createAiChatSession(shortTitle);
                     sessionId = created.id;
+                    await qc.cancelQueries({ queryKey: ["ai-chat-messages", sessionId] });
+                    qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", sessionId], []);
                     bindTabSession(tabId, sessionId, created.title || shortTitle);
                     void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
-                } else if (activeTab.title === "New chat") {
-                    bindTabSession(tabId, sessionId, shortTitle);
+                } else {
+                    await qc.cancelQueries({ queryKey: ["ai-chat-messages", sessionId] });
+                    if (activeTab.title === "New chat") {
+                        bindTabSession(tabId, sessionId, shortTitle);
+                    }
                 }
 
                 const payloadMessage = includePageContext
                     ? `[Page context: User is currently viewing "${pageCtx.label}" (${pathname}) — ${pageCtx.summary}]\n\n${text}`
                     : text;
 
+                let receivedDone = false;
                 await api.streamAiChatMessage(
                     sessionId,
                     payloadMessage,
                     null,
                     (ev) => {
+                        if (ev.type === "done") {
+                            receivedDone = true;
+                            const res = ev.response;
+                            qc.setQueryData<AiChatMessage[]>(
+                                ["ai-chat-messages", res.session.id],
+                                (prev = []) =>
+                                    dedupeMessages([...prev, res.user_message, res.assistant_message]),
+                            );
+                            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+                            void qc.invalidateQueries({ queryKey: ["resources"] });
+                            setStreamsByTab((prev) => {
+                                const copy = { ...prev };
+                                delete copy[tabId];
+                                return copy;
+                            });
+                            return;
+                        }
                         setStreamsByTab((prev) => {
                             const cur = prev[tabId];
                             if (!cur) return prev;
                             if (ev.type === "status") {
                                 return { ...prev, [tabId]: { ...cur, status: ev.message } };
+                            }
+                            if (ev.type === "thinking") {
+                                return {
+                                    ...prev,
+                                    [tabId]: {
+                                        ...cur,
+                                        thinkingMs: ev.elapsed_ms,
+                                        thoughts: ev.text.trim()
+                                            ? [...cur.thoughts, ev.text.trim()]
+                                            : cur.thoughts,
+                                    },
+                                };
                             }
                             if (ev.type === "modules_loaded") {
                                 return { ...prev, [tabId]: { ...cur, loadedModules: ev.modules } };
@@ -319,19 +297,32 @@ export function DesktopAiChatWindow({
                             if (ev.type === "tool_start") {
                                 return {
                                     ...prev,
-                                    [tabId]: { ...cur, status: ev.label || `Running ${ev.tool}…` },
+                                    [tabId]: {
+                                        ...cur,
+                                        status: ev.label || `Running ${ev.tool}…`,
+                                        activeTool: { tool: ev.tool, label: ev.label || ev.tool },
+                                    },
                                 };
                             }
                             if (ev.type === "tool_done") {
                                 return {
                                     ...prev,
-                                    [tabId]: { ...cur, traces: [...cur.traces, ev.trace] },
+                                    [tabId]: {
+                                        ...cur,
+                                        activeTool: null,
+                                        traces: [...cur.traces, ev.trace],
+                                    },
                                 };
                             }
                             if (ev.type === "delta") {
                                 return {
                                     ...prev,
-                                    [tabId]: { ...cur, status: "", deltaText: cur.deltaText + ev.text },
+                                    [tabId]: {
+                                        ...cur,
+                                        status: "",
+                                        thinkingMs: cur.thinkingMs ?? Date.now() - cur.startedAtMs,
+                                        deltaText: cur.deltaText + ev.text,
+                                    },
                                 };
                             }
                             if (ev.type === "error") {
@@ -346,8 +337,10 @@ export function DesktopAiChatWindow({
                         : undefined,
                 );
 
-                await qc.invalidateQueries({ queryKey: ["ai-chat-messages", sessionId] });
-                void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+                if (!receivedDone) {
+                    await qc.invalidateQueries({ queryKey: ["ai-chat-messages", sessionId] });
+                    void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+                }
             } catch (err) {
                 if ((err as Error)?.name !== "AbortError") {
                     toast.err((err as Error)?.message || "Sentinel AI request failed");
@@ -377,16 +370,21 @@ export function DesktopAiChatWindow({
         ],
     );
 
-    if (!open || !activeTab) return null;
+    if (!open || !activeTab || isOnAssistantPage) return null;
 
-    const stripContextPrefix = (content: string) => content.replace(/^\[Page context:[^\]]+\]\s*/i, "");
+    // Prevent double-rendering the user's message if messages query already includes it
+    const lastMessage = messages[messages.length - 1];
+    const hideLiveUserBubble =
+        Boolean(activeStream) &&
+        lastMessage?.role === "user" &&
+        stripContextPrefix(lastMessage.content).trim() === activeStream?.userText.trim();
 
     return (
         <section
-            aria-label="Sentinel AI Persistent Chat Window"
-            className={`sentinel-modal-in fixed bottom-[46px] z-[65] hidden flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 bg-[var(--bg-surface)]/96 text-[var(--text-primary)] shadow-[0_20px_60px_rgba(0,0,0,0.52)] backdrop-blur-2xl transition-[width] duration-200 md:flex ${sidebarOffsetClass} ${
-                wide ? "w-[min(560px,calc(100vw-6rem))]" : "w-[min(430px,calc(100vw-6rem))]"
-            } max-w-[calc(100vw-2rem)] h-[min(620px,calc(100dvh-104px))]`}
+            aria-label="Sentinel AI Chat"
+            className={`sentinel-modal-in fixed bottom-[46px] z-[65] hidden flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-[0_20px_60px_rgba(0,0,0,0.45)] transition-[width] duration-200 md:flex ${sidebarOffsetClass} ${
+                wide ? "w-[min(580px,calc(100vw-6rem))]" : "w-[min(450px,calc(100vw-6rem))]"
+            } h-[min(640px,calc(100dvh-104px))] max-w-[calc(100vw-2rem)]`}
         >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-2.5">
@@ -409,7 +407,7 @@ export function DesktopAiChatWindow({
                             }`}
                         >
                             <Compass className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">Context: {pageCtx.label}</span>
+                            <span className="truncate">{pageCtx.label}</span>
                         </button>
                     </div>
                 </div>
@@ -502,7 +500,7 @@ export function DesktopAiChatWindow({
             )}
 
             {/* Message Feed */}
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3.5 py-3">
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 py-3.5">
                 {messagesLoading && messages.length === 0 ? (
                     <div className="space-y-2.5">
                         <div className="h-12 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
@@ -510,29 +508,26 @@ export function DesktopAiChatWindow({
                     </div>
                 ) : messages.length === 0 && !activeStream ? (
                     <div className="flex h-full flex-col justify-between py-2">
-                        <div className="space-y-1.5 text-center pt-4">
+                        <div className="space-y-1.5 pt-4 text-center">
                             <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
                                 <Sparkles className="h-5 w-5" />
                             </span>
-                            <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                                Ask about {pageCtx.label}
+                            <h3 className="text-[14.5px] font-bold text-[var(--text-primary)]">
+                                Sentinel AI
                             </h3>
-                            <p className="mx-auto max-w-[280px] text-[11.5px] text-[var(--text-muted)]">
-                                This chat stays open while you switch pages and automatically draws context
-                                from what you&apos;re viewing.
+                            <p className="mx-auto max-w-[300px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+                                Control devices, inspect live Telemetry, or reference and update your
+                                Infrastructure Runbook.
                             </p>
                         </div>
 
                         <div className="space-y-1.5 pt-4">
-                            <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                                Suggested for {pageCtx.label}
-                            </div>
                             {pageCtx.prompts.map((prompt) => (
                                 <button
                                     key={prompt}
                                     type="button"
                                     onClick={() => void handleSend(prompt)}
-                                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-subtle)]/55 px-3 py-2 text-left text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
                                     <span className="truncate">{prompt}</span>
                                     <ArrowUp className="h-3.5 w-3.5 shrink-0 rotate-45 text-[var(--accent)]" />
@@ -545,49 +540,55 @@ export function DesktopAiChatWindow({
                         {messages.map((msg: AiChatMessage) => {
                             const isUser = msg.role === "user";
                             const displayContent = isUser ? stripContextPrefix(msg.content) : msg.content;
+                            if (isUser) {
+                                return (
+                                    <div key={msg.id} className="flex justify-end">
+                                        <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
+                                            {displayContent}
+                                        </div>
+                                    </div>
+                                );
+                            }
+                            const thinkingSummary = extractThinkingSummary(msg.tool_calls);
+                            const nonRunbookPending = (msg.tool_calls ?? []).filter(
+                                (tr) => tr.status === "pending_approval" && tr.tool !== "runbook_upsert",
+                            );
                             return (
-                                <div
-                                    key={msg.id}
-                                    className={`flex flex-col gap-1.5 ${isUser ? "items-end" : "items-start"}`}
-                                >
-                                    {!isUser && msg.tool_calls && msg.tool_calls.length > 0 && (
-                                        <div className="w-full space-y-1">
-                                            {msg.tool_calls.map((tr, i) => (
-                                                <CompactToolTraceChip
-                                                    key={`${msg.id}-tr-${i}`}
-                                                    trace={tr}
-                                                    onApproved={() =>
-                                                        void qc.invalidateQueries({
-                                                            queryKey: ["ai-chat-messages", activeSessionId],
-                                                        })
-                                                    }
-                                                />
-                                            ))}
-                                            <AssistantRichCards
-                                                traces={msg.tool_calls}
-                                                onOpenMemory={() => {
-                                                    closeChat();
-                                                    void navigate({ to: "/assistant" });
-                                                }}
-                                            />
+                                <div key={msg.id} className="space-y-2">
+                                    <AgentThoughtTimeline
+                                        thoughts={thinkingSummary.thoughts}
+                                        thinkingMs={thinkingSummary.thinkingMs}
+                                        completedTraces={msg.tool_calls ?? []}
+                                    />
+                                    {displayContent && (
+                                        <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
+                                            <AgentMarkdownMessage text={displayContent} compact />
                                         </div>
                                     )}
-                                    {displayContent && (
-                                        <div
-                                            className={`max-w-[90%] rounded-2xl px-3 py-2 ${
-                                                isUser
-                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                    : "border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/70 text-[var(--text-primary)]"
-                                            }`}
-                                        >
-                                            {isUser ? (
-                                                <p className="m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed">
-                                                    {displayContent}
-                                                </p>
-                                            ) : (
-                                                renderDockMarkdown(displayContent)
-                                            )}
-                                        </div>
+                                    {nonRunbookPending.map((tr, i) => (
+                                        <PendingActionStrip
+                                            key={`${msg.id}-pend-${i}`}
+                                            trace={tr}
+                                            onApproved={() =>
+                                                void qc.invalidateQueries({
+                                                    queryKey: ["ai-chat-messages", activeSessionId],
+                                                })
+                                            }
+                                        />
+                                    ))}
+                                    {msg.tool_calls && msg.tool_calls.length > 0 && (
+                                        <AssistantRichCards
+                                            traces={msg.tool_calls}
+                                            onOpenMemory={() => {
+                                                closeChat();
+                                                void navigate({ to: "/assistant" });
+                                            }}
+                                            onApproved={() =>
+                                                void qc.invalidateQueries({
+                                                    queryKey: ["ai-chat-messages", activeSessionId],
+                                                })
+                                            }
+                                        />
                                     )}
                                 </div>
                             );
@@ -595,39 +596,42 @@ export function DesktopAiChatWindow({
 
                         {activeStream && (
                             <div className="space-y-2.5">
-                                <div className="flex justify-end">
-                                    <div className="max-w-[90%] rounded-2xl bg-[var(--accent)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--accent-fg)]">
-                                        {activeStream.userText}
+                                {!hideLiveUserBubble && (
+                                    <div className="flex justify-end">
+                                        <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
+                                            {activeStream.userText}
+                                        </div>
                                     </div>
-                                </div>
-                                <div className="space-y-1.5">
-                                    {activeStream.traces.length > 0 && (
-                                        <div className="space-y-1">
-                                            {activeStream.traces.map((tr, idx) => (
-                                                <CompactToolTraceChip
-                                                    key={`live-tr-${idx}`}
-                                                    trace={tr}
-                                                    onApproved={() => undefined}
-                                                />
-                                            ))}
-                                            <AssistantRichCards
-                                                traces={activeStream.traces}
-                                                onOpenMemory={() => {
-                                                    closeChat();
-                                                    void navigate({ to: "/assistant" });
-                                                }}
+                                )}
+                                <div className="space-y-2">
+                                    <AgentThoughtTimeline
+                                        isLive
+                                        hasReplyStarted={activeStream.deltaText.length > 0}
+                                        startedAtMs={activeStream.startedAtMs}
+                                        thinkingMs={activeStream.thinkingMs}
+                                        status={activeStream.status}
+                                        thoughts={activeStream.thoughts}
+                                        activeTool={activeStream.activeTool}
+                                        completedTraces={activeStream.traces}
+                                    />
+                                    {activeStream.deltaText && (
+                                        <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
+                                            <SmoothStreamingReply
+                                                text={activeStream.deltaText}
+                                                render={(shown) => (
+                                                    <AgentMarkdownMessage text={shown} compact />
+                                                )}
                                             />
                                         </div>
                                     )}
-                                    {activeStream.deltaText ? (
-                                        <div className="max-w-[92%] rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/70 px-3 py-2 text-[var(--text-primary)]">
-                                            {renderDockMarkdown(activeStream.deltaText)}
-                                        </div>
-                                    ) : (
-                                        <div className="inline-flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--text-muted)]">
-                                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                            <span>{activeStream.status || "Thinking…"}</span>
-                                        </div>
+                                    {activeStream.traces.length > 0 && (
+                                        <AssistantRichCards
+                                            traces={activeStream.traces}
+                                            onOpenMemory={() => {
+                                                closeChat();
+                                                void navigate({ to: "/assistant" });
+                                            }}
+                                        />
                                     )}
                                 </div>
                             </div>
@@ -637,44 +641,53 @@ export function DesktopAiChatWindow({
                 <div ref={scrollEndRef} />
             </div>
 
-            {/* Composer */}
-            <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 p-2.5">
-                <div className="flex items-end gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 focus-within:border-[var(--accent)]/60">
+            {/* Clean Single-Surface Composer */}
+            <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 py-2.5">
+                <form
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleSend();
+                    }}
+                    className="flex items-end gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 py-1.5 pr-1.5 pl-3.5 transition-colors focus-within:border-[var(--accent)]/65"
+                >
                     <textarea
                         ref={inputRef}
                         rows={1}
                         value={input}
-                        onChange={(e) => setInput(e.target.value)}
+                        onChange={(e) => {
+                            setInput(e.target.value);
+                            e.target.style.height = "auto";
+                            e.target.style.height = `${Math.min(110, e.target.scrollHeight)}px`;
+                        }}
                         onKeyDown={(e) => {
                             if (e.key === "Enter" && !e.shiftKey) {
                                 e.preventDefault();
                                 void handleSend();
                             }
                         }}
-                        placeholder={`Ask Sentinel about ${pageCtx.label}…`}
-                        className="max-h-28 min-h-[24px] flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                        placeholder={`Message Sentinel (${pageCtx.label})…`}
+                        className="max-h-28 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                     />
                     {activeStream ? (
                         <button
                             type="button"
                             onClick={() => handleStop(activeTab.id)}
                             aria-label="Stop response"
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--status-err)] text-white"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
                         >
-                            <Square className="h-3 w-3 fill-current" />
+                            <Square className="h-3.5 w-3.5 fill-current" />
                         </button>
                     ) : (
                         <button
-                            type="button"
+                            type="submit"
                             disabled={!input.trim()}
-                            onClick={() => void handleSend()}
                             aria-label="Send message"
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:cursor-default disabled:bg-[var(--bg-subtle)] disabled:text-[var(--text-muted)] disabled:opacity-55"
                         >
-                            <ArrowUp className="h-4 w-4" />
+                            <ArrowUp className="h-4 w-4" strokeWidth={2.3} />
                         </button>
                     )}
-                </div>
+                </form>
             </div>
         </section>
     );

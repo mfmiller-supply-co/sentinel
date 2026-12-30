@@ -98,6 +98,31 @@ export function describePageAiContext(pathname: string): PageAiContext {
             ],
         };
     }
+    if (pathname.startsWith("/runbook")) {
+        return {
+            label: "Runbook",
+            summary:
+                "Live NAS-backed Infrastructure Runbook wiki — Sentinel can search, cross-check against live telemetry, and propose updates",
+            pinnedModules: [],
+            prompts: [
+                "Check if any Runbook page is outdated compared to live Telemetry",
+                "Summarize our backup & recovery strategy from the Runbook",
+                "Look up our VLANs and firewall rules in the Runbook",
+            ],
+        };
+    }
+    if (pathname.startsWith("/telemetry")) {
+        return {
+            label: "Telemetry",
+            summary: "Live Prometheus compute hosts, UniFi Wi-Fi 7 & PoE switch metrics, and NUT UPS power",
+            pinnedModules: [],
+            prompts: [
+                "Summarize live host CPU, WAN throughput, and UPS status",
+                "Compare live Telemetry specs against our Runbook and flag anything outdated",
+                "Which PoE ports or APs have the highest load right now?",
+            ],
+        };
+    }
     if (pathname.startsWith("/house")) {
         return {
             label: "House Operations",

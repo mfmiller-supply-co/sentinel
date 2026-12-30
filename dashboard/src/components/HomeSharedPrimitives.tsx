@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
     ArrowUp,
@@ -17,87 +17,13 @@ import {
 import { api, type AiToolTrace, type Resource, type VisionEventMatchView } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { AgentMarkdownMessage } from "./AgentMarkdownMessage";
 import { AgentThoughtTimeline, SmoothStreamingReply } from "./AgentThoughtTimeline";
 import { asBool, asNum, asState } from "./LightControls";
 
 const AssistantRichCards = lazy(() =>
     import("./AssistantRichCards").then((m) => ({ default: m.AssistantRichCards })),
 );
-
-function renderInlineFormattedText(raw: string): ReactNode[] {
-    const out: ReactNode[] = [];
-    const rx = /`([^`]+)`|\*\*((?:(?!\*\*).)+?)\*\*/g;
-    let last = 0;
-    let m: RegExpExecArray | null = rx.exec(raw);
-    let idx = 0;
-    while (m !== null) {
-        if (m.index > last) out.push(raw.slice(last, m.index));
-        if (m[1] !== undefined) {
-            out.push(
-                <code
-                    key={`c-${idx++}`}
-                    className="rounded border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/80 px-1 py-0.5 font-mono text-[0.86em] text-[var(--text-primary)]"
-                >
-                    {m[1]}
-                </code>,
-            );
-        } else if (m[2] !== undefined) {
-            out.push(
-                <strong key={`b-${idx++}`} className="font-semibold text-[var(--text-primary)]">
-                    {m[2]}
-                </strong>,
-            );
-        }
-        last = m.index + m[0].length;
-        m = rx.exec(raw);
-    }
-    if (last < raw.length) out.push(raw.slice(last));
-    return out;
-}
-
-function FormattedInlineReply({ text }: { text: string }) {
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
-    return (
-        <div className="space-y-1.5 text-[13px] leading-[1.6] text-[var(--text-primary)]">
-            {lines.map((line, i) => {
-                const trimmed = line.trim();
-                if (!trimmed) return <div key={i} className="h-1" />;
-                const bullet = /^[-*•]\s+(.*)$/.exec(trimmed);
-                if (bullet) {
-                    return (
-                        <div key={i} className="flex items-start gap-2 pl-1">
-                            <span
-                                aria-hidden="true"
-                                className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]/80"
-                            />
-                            <span className="min-w-0 flex-1 break-words">
-                                {renderInlineFormattedText(bullet[1] ?? "")}
-                            </span>
-                        </div>
-                    );
-                }
-                const numbered = /^(\d+)\.\s+(.*)$/.exec(trimmed);
-                if (numbered) {
-                    return (
-                        <div key={i} className="flex items-start gap-2 pl-1">
-                            <span className="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--accent)]">
-                                {numbered[1]}.
-                            </span>
-                            <span className="min-w-0 flex-1 break-words">
-                                {renderInlineFormattedText(numbered[2] ?? "")}
-                            </span>
-                        </div>
-                    );
-                }
-                return (
-                    <p key={i} className="m-0 break-words">
-                        {renderInlineFormattedText(trimmed)}
-                    </p>
-                );
-            })}
-        </div>
-    );
-}
 
 function asStr(v: unknown): string | null {
     return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
@@ -455,6 +381,10 @@ interface InlineAgentRun {
 
 const QUICK_PROMPTS = [
     {
+        label: "Audit Runbook",
+        prompt: "Check my Infrastructure Runbook against live Prometheus Telemetry and network status. Flag anything outdated and propose updates.",
+    },
+    {
         label: "Household status",
         prompt: "Give me a quick household status summary across lights, climate, and cameras.",
     },
@@ -462,19 +392,21 @@ const QUICK_PROMPTS = [
         label: "Who was outside?",
         prompt: "Summarize recent camera detections and who was spotted outside today.",
     },
-    {
-        label: "Bedtime check",
-        prompt: "Run a quick bedtime check: what lights are on, what are the thermostats set to, and how is the sound machine?",
-    },
 ] as const;
 
 /**
  * Inline conversational Sentinel Agentic Loop bar for both Desktop and Mobile Home.
  * Runs true multi-step autonomous loops (`taskMode: true`), keeps multi-turn follow-ups
  * in the same session, renders live thinking/tool-observation traces + formatted Markdown +
- * rich interactive cards (including QR codes & inline approvals), with 1-tap handoff to `/assistant`.
+ * rich interactive cards (including Runbook citations/updates & QR codes), with 1-tap handoff to `/assistant`.
  */
-export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
+export function HomeAgentInlineBar({
+    compact = false,
+    queuedPrompt,
+}: {
+    compact?: boolean;
+    queuedPrompt?: { id: number; text: string } | null;
+}) {
     const navigate = useNavigate();
     const [draft, setDraft] = useState("");
     const [turns, setTurns] = useState<InlineAgentRun[]>([]);
@@ -482,6 +414,7 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
     const [approvingKey, setApprovingKey] = useState<string | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const sessionIdRef = useRef<string | null>(null);
+    const lastQueuedIdRef = useRef<number | null>(null);
 
     const activeTurn = turns[turns.length - 1] ?? null;
     const isAnyLive = turns.some((t) => t.isLive);
@@ -642,55 +575,61 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
         [updateTurn],
     );
 
+    // Allow Home widgets (e.g. Runbook "Audit with AI") to trigger a live agent run smoothly
+    useEffect(() => {
+        if (!queuedPrompt || queuedPrompt.id === lastQueuedIdRef.current) return;
+        lastQueuedIdRef.current = queuedPrompt.id;
+        void sendPrompt(queuedPrompt.text);
+    }, [queuedPrompt, sendPrompt]);
+
     return (
         <section
-            aria-label="Ask Sentinel Agent"
+            aria-label="Sentinel AI Command Bar"
             className={`sentinel-surface-card rounded-2xl border border-[var(--border-subtle)] transition-colors focus-within:border-[var(--accent)]/60 ${
-                compact ? "space-y-2 p-3" : "space-y-2.5 px-4 py-3"
+                compact ? "space-y-2 p-3" : "space-y-2.5 px-3.5 py-2.5"
             }`}
         >
             <div className="flex flex-wrap items-center gap-2">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                    <Sparkles className="h-4 w-4" />
-                </span>
-
                 <form
                     onSubmit={(e) => {
                         e.preventDefault();
                         void sendPrompt(draft);
                     }}
-                    className="flex min-w-[180px] flex-1 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 px-3 py-1.5 focus-within:border-[var(--accent)]/55"
+                    className="flex min-w-[200px] flex-1 items-center gap-2"
                 >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Sparkles className="h-4 w-4" />
+                    </span>
                     <input
                         type="text"
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         placeholder={
                             turns.length > 0
-                                ? "Ask a follow-up or run the next step…"
+                                ? "Ask a follow-up…"
                                 : compact
-                                  ? "Ask Sentinel anything…"
-                                  : "Ask Sentinel to investigate, check your Runbook, or run a multi-step routine…"
+                                  ? "Message Sentinel…"
+                                  : "Ask Sentinel about your home, live Telemetry, or Infrastructure Runbook…"
                         }
-                        className="h-6 min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                     />
                     {isAnyLive ? (
                         <button
                             type="button"
                             onClick={stopStream}
                             aria-label="Stop response"
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
                         >
-                            <Square className="h-3 w-3 fill-current" />
+                            <Square className="h-3.5 w-3.5 fill-current" />
                         </button>
                     ) : (
                         <button
                             type="submit"
                             disabled={!draft.trim()}
                             aria-label="Send to Sentinel Agent"
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] transition active:scale-95 disabled:cursor-default disabled:opacity-35"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:cursor-default disabled:bg-[var(--bg-subtle)] disabled:text-[var(--text-muted)] disabled:opacity-50"
                         >
-                            <ArrowUp className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-4 w-4" strokeWidth={2.3} />
                         </button>
                     )}
                 </form>
@@ -703,7 +642,7 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                                 type="button"
                                 disabled={isAnyLive}
                                 onClick={() => void sendPrompt(q.prompt)}
-                                className="h-8 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 px-3 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/55 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
+                                className="h-7 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/55 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
                             >
                                 {q.label}
                             </button>
@@ -772,7 +711,10 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                         {turns.map((turn) => {
                             const pendingTraces = turn.traces
                                 .map((tr, idx) => ({ tr, idx }))
-                                .filter(({ tr }) => tr.status === "pending_approval");
+                                .filter(
+                                    ({ tr }) =>
+                                        tr.status === "pending_approval" && tr.tool !== "runbook_upsert",
+                                );
                             return (
                                 <div key={turn.id} className="space-y-2">
                                     <div className="text-[11.5px] font-medium text-[var(--text-muted)]">
@@ -800,10 +742,12 @@ export function HomeAgentInlineBar({ compact = false }: { compact?: boolean }) {
                                         (turn.isLive ? (
                                             <SmoothStreamingReply
                                                 text={turn.replyText}
-                                                render={(shown) => <FormattedInlineReply text={shown} />}
+                                                render={(shown) => (
+                                                    <AgentMarkdownMessage text={shown} compact />
+                                                )}
                                             />
                                         ) : (
-                                            <FormattedInlineReply text={turn.replyText} />
+                                            <AgentMarkdownMessage text={turn.replyText} compact />
                                         ))}
 
                                     {pendingTraces.length > 0 && (

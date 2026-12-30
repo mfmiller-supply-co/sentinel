@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::header::{CACHE_CONTROL, HeaderName};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::IntoResponse;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -476,7 +478,7 @@ async fn post_chat_message_stream(
     method: Method,
     Path(id): Path<String>,
     Json(body): Json<SendChatMessageBody>,
-) -> Result<Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let (actor, _corr) = authenticate(&state, &headers, &method).await?;
     let (tx, rx) = mpsc::unbounded_channel();
     let app = state.app.clone();
@@ -495,10 +497,26 @@ async fn post_chat_message_stream(
 
     let stream = UnboundedReceiverStream::new(rx).map(|ev| {
         let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-        Ok(SseEvent::default().data(data))
+        Ok::<SseEvent, Infallible>(SseEvent::default().data(data))
     });
 
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(10))
+            .text("ping"),
+    );
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp_headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+
+    Ok((resp_headers, sse))
 }
 
 // ── Memory Modules ("Brain Cartridges") ──────────────────────────────────────

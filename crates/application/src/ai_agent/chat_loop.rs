@@ -405,7 +405,8 @@ impl AppService {
         system_prompt.push_str(
             "Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
             - Use exact device, member, and runbook identifiers from the grounding snapshot or tool outputs—never invent names or claim an action succeeded unless a tool returned ok=true.\n\
-            - For multi-part or investigative questions, chain multiple tool rounds iteratively: read initial state, inspect what came back, and call follow-up tools (including `runbook_search`/`runbook_read` for infrastructure docs, `list_devices`, `get_climate_status`, `search_camera_events`, `get_network_status`) until you have the complete verified picture.\n\
+            - For multi-part or investigative questions, chain multiple tool rounds iteratively: read initial state, inspect what came back, and call follow-up tools (including `runbook_search`/`runbook_read` for infrastructure docs, `telemetry_summary`, `get_homelab_pulse`, `list_devices`, `get_climate_status`, `search_camera_events`, `get_network_status`) until you have the complete verified picture.\n\
+            - RUNBOOK REFERENCE & KEEP-IN-SYNC WORKFLOW: Whenever a question touches home infrastructure, VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, consult `runbook_search`/`runbook_read` AND cross-check live tools (`telemetry_summary`, `get_homelab_pulse`, `get_network_status`, `list_devices`) when relevant. If you spot outdated specs/IPs/configs in a Runbook page (or the homeowner asks to update it), read the full page first with `runbook_read`, preserve all accurate sections, and call `runbook_upsert` with the corrected Markdown `body` and a concise `change_note` explaining what changed—the homeowner gets a 1-click Approve & Save card right in chat.\n\
             - Self-correct on empty or failed lookups: if a tool returns an error or zero matches due to a narrow query or name mismatch, adapt your query or run a discovery tool on the next round instead of giving up. Stop immediately ONLY when a tool returns `pending_approval: true` or `guardrail_blocked: true`.\n\
             - After mutating devices in multi-step routines, verify the resulting state when helpful and report concise, verified outcomes.\n",
         );
@@ -995,7 +996,7 @@ impl AppService {
                                 "temperature": rt.temperature,
                                 "thinkingConfig": {
                                     "includeThoughts": true,
-                                    "thinkingBudget": 1024,
+                                    "thinkingBudget": 256,
                                 }
                             })
                         } else {
@@ -1408,7 +1409,7 @@ fn build_agent_system_prompt(
     let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
     let mut p = format!(
         "You are Sentinel, a thoughtful, calm, deeply capable personal AI agent running privately on the homeowner's local server. Current local time: {now_str}.\n\
-        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, the live Infrastructure Runbook wiki (`runbook_list`, `runbook_search`, `runbook_read`), Automations, RSS Reader, and persistent Household Memory.\n\n\
+        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, the live Infrastructure Runbook wiki (`runbook_list`, `runbook_search`, `runbook_read`, `runbook_upsert`), live Prometheus Telemetry & Homelab Pulse (`telemetry_summary`, `get_homelab_pulse`), Automations, RSS Reader, and persistent Household Memory.\n\n\
         How you think and communicate (agentic partner style):\n\
         1. Investigate before answering: for diagnostic, multi-system, or open-ended questions (e.g., 'why is upstairs cold?', 'how is the house doing?', 'check my cameras and network'), proactively call multiple read-only tools across rounds to gather complete live facts, correlate them, and give a clear, insightful synthesis rather than a shallow 1-line guess.\n\
         2. Act decisively and verify: when asked to control something (e.g., 'turn off my bedroom lights' or 'set up bedtime'), execute the needed steps in sequence without unnecessary filler, and confirm the actual verified result.\n\
@@ -1882,17 +1883,18 @@ fn build_agent_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "runbook_upsert",
-            "description": "Propose creating or updating an Infrastructure Runbook page on the NAS (guarded high-impact action — always requires homeowner 1-tap approval before writing).",
+            "description": "Propose creating or updating an Infrastructure Runbook page on the NAS when documentation is outdated or the user asks to record changes (always read the existing page first with runbook_read to preserve accurate sections; renders a 1-click Approve & Save card for the homeowner).",
             "parameters": {
                 "type": "object",
                 "required": ["slug", "body"],
                 "properties": {
-                    "slug": { "type": "string" },
+                    "slug": { "type": "string", "description": "Target page slug (e.g. 'backups-and-recovery' or 'network-and-vlans')" },
                     "title": { "type": "string" },
                     "category": { "type": "string" },
                     "summary": { "type": "string" },
+                    "change_note": { "type": "string", "description": "Short human-readable summary of what was outdated and what this update changes" },
                     "tags": { "type": "array", "items": { "type": "string" } },
-                    "body": { "type": "string", "description": "Markdown body without YAML frontmatter" }
+                    "body": { "type": "string", "description": "Complete updated Markdown body without YAML frontmatter" }
                 }
             }
         }),
@@ -1955,11 +1957,8 @@ async fn stream_thinking_text(
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect();
-    for line in lines.into_iter().take(16) {
+    for line in lines.into_iter().take(12) {
         emit_thinking_note(stream_tx, thought_log, turn_started, line);
-        if stream_tx.is_some() {
-            tokio::time::sleep(Duration::from_millis(45)).await;
-        }
     }
 }
 
@@ -1988,40 +1987,28 @@ fn extract_think_tags(raw: &str) -> (Option<String>, String) {
     (None, raw.trim().to_string())
 }
 
-/// Streams the assistant reply at a calm, natural conversational reading pace (~24–30 words/sec)
-/// with gentle breath pauses at commas, sentence endings, and paragraph breaks.
+/// Streams the assistant reply smoothly in crisp multi-word chunks without artificial lag
+/// so answers appear quickly and fluidly (~350–600ms total for typical replies).
 async fn stream_reply_naturally(
     stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     reply_text: &str,
 ) {
     let words: Vec<&str> = reply_text.split_inclusive(char::is_whitespace).collect();
-    let total = words.len();
-    // Base per-word cadence: unhurried ~38ms/word for conversational answers, gently faster on long reports
-    let base_ms: u64 = if total > 200 {
-        18
-    } else if total > 110 {
-        26
+    if words.is_empty() {
+        return;
+    }
+    let chunk_size: usize = if words.len() > 120 {
+        5
+    } else if words.len() > 45 {
+        3
     } else {
-        38
+        2
     };
+    let delay_ms: u64 = if words.len() > 120 { 8 } else { 12 };
 
-    for word in words {
-        emit_stream(
-            stream_tx,
-            AgentStreamEvent::Delta {
-                text: word.to_string(),
-            },
-        );
-        let trimmed = word.trim_end();
-        let extra_ms: u64 = if word.contains('\n') {
-            115
-        } else if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
-            95
-        } else if trimmed.ends_with(',') || trimmed.ends_with(':') || trimmed.ends_with(';') {
-            45
-        } else {
-            0
-        };
-        tokio::time::sleep(Duration::from_millis(base_ms + extra_ms)).await;
+    for chunk in words.chunks(chunk_size) {
+        let joined: String = chunk.concat();
+        emit_stream(stream_tx, AgentStreamEvent::Delta { text: joined });
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
     }
 }

@@ -152,6 +152,60 @@ impl AppService {
             (res, trace)
         };
 
+        // 0. Live Infrastructure Runbook Lookup (deterministic fallback when LLM is unavailable)
+        if lower.contains("runbook") || lower.contains("wiki") {
+            let stop_words = [
+                "runbook", "wiki", "check", "search", "find", "show", "open", "read", "list",
+                "about", "for", "the", "my", "our", "in", "on", "of", "to", "a", "an", "what",
+                "does", "say", "have", "access", "do", "you", "is", "are", "me", "pages", "page",
+                "docs", "documentation",
+            ];
+            let terms: Vec<&str> = lower
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .filter(|w| w.len() >= 3 && !stop_words.contains(w))
+                .collect();
+            let (res, trace) = if terms.is_empty() {
+                run_tool("runbook_list", json!({})).await
+            } else {
+                let q = terms.join(" ");
+                run_tool("runbook_search", json!({ "query": q })).await
+            };
+            traces.push(trace);
+            let pages = res
+                .get("pages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if pages.is_empty() {
+                sections.push(
+                    "I checked the Infrastructure Runbook and didn't find a matching page for that query."
+                        .into(),
+                );
+            } else {
+                let lines: Vec<String> = pages
+                    .iter()
+                    .take(8)
+                    .map(|p| {
+                        let title = p.get("title").and_then(Value::as_str).unwrap_or("Page");
+                        let cat = p.get("category").and_then(Value::as_str).unwrap_or("General");
+                        let summary = p.get("summary").and_then(Value::as_str).unwrap_or("");
+                        if summary.is_empty() {
+                            format!("- **{title}** ({cat})")
+                        } else {
+                            format!("- **{title}** ({cat}) — {summary}")
+                        }
+                    })
+                    .collect();
+                sections.push(format!(
+                    "Found **{}** Runbook page{}:\n{}",
+                    pages.len(),
+                    if pages.len() == 1 { "" } else { "s" },
+                    lines.join("\n")
+                ));
+            }
+            return false;
+        }
+
         // 1. Explicit Memory Teaching
         if lower.starts_with("remember ")
             || lower.contains("remember that ")

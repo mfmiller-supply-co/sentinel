@@ -35,6 +35,7 @@ import {
 import { toast } from "../store/toastStore";
 import { CompactRoomTile, type CompactRoomTileData } from "./CompactRoomTile";
 import { HomeAppLauncherCard } from "./HomeAppLauncherCard";
+import { HomeRunbookCard } from "./HomeRunbookCard";
 import {
     HatchEqualizerCard,
     HomeAgentInlineBar,
@@ -105,6 +106,7 @@ export function HomeCommandBento({
     const [editingLightId, setEditingLightId] = useState<string | null>(null);
     const [showAllRooms, setShowAllRooms] = useState(false);
     const [selectedCamId, setSelectedCamId] = useState<string | null>(null);
+    const [queuedAgentPrompt, setQueuedAgentPrompt] = useState<{ id: number; text: string } | null>(null);
     const [familyMode, setFamilyMode] = useState<boolean>(() => {
         try {
             return window.localStorage.getItem("sentinel:family-home-mode") === "1";
@@ -924,8 +926,15 @@ export function HomeCommandBento({
             {/* 3. First-Class Quick Apps & Bookmarks Launcher (with real favicons & health dots) */}
             {!familyMode && <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} />}
 
-            {/* 4. Inline Conversational Sentinel Agentic Loop Bar */}
-            <HomeAgentInlineBar />
+            {/* 4. Infrastructure Runbook Quick Widget (live NAS-backed docs + 1-click AI Audit) */}
+            {!familyMode && (
+                <HomeRunbookCard
+                    onAuditWithAi={(prompt) => setQueuedAgentPrompt({ id: Date.now(), text: prompt })}
+                />
+            )}
+
+            {/* 5. Inline Conversational Sentinel Agentic Loop Bar */}
+            <HomeAgentInlineBar queuedPrompt={queuedAgentPrompt} />
 
             {/* 5. Quiet Infrastructure Status Ribbon (hidden in calm Family View) */}
             {!familyMode && (

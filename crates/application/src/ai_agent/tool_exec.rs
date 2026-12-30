@@ -1815,19 +1815,57 @@ impl AppService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let summary_label = format!(
-                    "Update Runbook page '{}'",
-                    title
-                        .as_deref()
-                        .or(slug.as_deref())
-                        .unwrap_or("new-page")
-                );
+                let change_note = args
+                    .get("change_note")
+                    .or_else(|| args.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let existing = match slug.as_deref() {
+                    Some(s) => self.runbook_get_page(actor, s).await.ok(),
+                    None => None,
+                };
+                let resolved_title = title
+                    .clone()
+                    .or_else(|| existing.as_ref().map(|e| e.title.clone()))
+                    .or_else(|| slug.clone())
+                    .unwrap_or_else(|| "New Runbook Page".into());
+                let resolved_category = args
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| existing.as_ref().map(|e| e.category.clone()))
+                    .unwrap_or_else(|| "Operations".into());
+                let summary_label = if existing.is_some() {
+                    format!("Update Runbook page “{resolved_title}”")
+                } else {
+                    format!("Create Runbook page “{resolved_title}”")
+                };
                 if !explicit_approval {
+                    let body_text = args
+                        .get("body")
+                        .or_else(|| args.get("raw_markdown"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let body_preview: String = body_text.chars().take(1200).collect();
+                    let body_chars = body_text.chars().count();
                     return json!({
                         "pending_approval": true,
                         "tool_name": "runbook_upsert",
                         "arguments": args,
                         "summary": summary_label,
+                        "slug": existing.as_ref().map(|e| e.slug.as_str()).or(slug.as_deref()).unwrap_or(""),
+                        "title": resolved_title,
+                        "category": resolved_category,
+                        "filename": existing.as_ref().map(|e| e.filename.as_str()),
+                        "existing_updated": existing.as_ref().map(|e| e.updated.as_str()),
+                        "is_update": existing.is_some(),
+                        "change_note": change_note,
+                        "body_preview": body_preview,
+                        "body_chars": body_chars,
                     });
                 }
                 let tags = args.get("tags").and_then(Value::as_array).map(|arr| {
@@ -1870,7 +1908,10 @@ impl AppService {
                         "slug": saved.slug,
                         "filename": saved.filename,
                         "title": saved.title,
+                        "category": saved.category,
                         "updated": saved.updated,
+                        "tags": saved.tags,
+                        "change_note": change_note,
                         "summary": format!("Saved Runbook page “{}” ({})", saved.title, saved.filename),
                     }),
                     Err(e) => json!({ "error": e.to_string() }),

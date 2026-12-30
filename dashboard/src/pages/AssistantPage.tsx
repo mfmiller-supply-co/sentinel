@@ -54,6 +54,7 @@ import {
     SmoothStreamingReply,
     extractThinkingSummary,
 } from "../components/AgentThoughtTimeline";
+import { AgentMarkdownMessage } from "../components/AgentMarkdownMessage";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
@@ -94,6 +95,12 @@ const QUICK_PROMPTS: QuickPromptItem[] = [
         subtitle: "PoE & HVAC cost",
         prompt: "How much are my rack PoE and HVAC costing this month?",
         icon: Zap,
+    },
+    {
+        title: "Audit Runbook",
+        subtitle: "Cross-check vs live ops",
+        prompt: "Check my Infrastructure Runbook against live Prometheus Telemetry and network state. Flag anything outdated and propose updates.",
+        icon: BookOpen,
     },
     {
         title: "House manuals",
@@ -192,55 +199,7 @@ function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
 }
 
 function renderFormattedText(text: string) {
-    const lines = text.split("\n");
-    return (
-        <div className="space-y-1.5 text-[15px] leading-[1.55] text-[var(--text-primary)] sm:text-[14px] sm:leading-relaxed">
-            {lines.map((line, i) => {
-                const trimmed = line.trim();
-                if (!trimmed) return <div key={i} className="h-1" />;
-                const isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ");
-                const content = isBullet ? trimmed.slice(2) : line;
-                const parts = content.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
-                const rendered = parts.map((p, idx) => {
-                    if (p.startsWith("**") && p.endsWith("**") && p.length > 4) {
-                        return (
-                            <strong key={idx} className="font-semibold text-[var(--text-primary)]">
-                                {p.slice(2, -2)}
-                            </strong>
-                        );
-                    }
-                    if (p.startsWith("*") && p.endsWith("*") && p.length > 2) {
-                        return (
-                            <em key={idx} className="text-[var(--text-secondary)] italic">
-                                {p.slice(1, -1)}
-                            </em>
-                        );
-                    }
-                    if (p.startsWith("`") && p.endsWith("`") && p.length > 2) {
-                        return (
-                            <code
-                                key={idx}
-                                className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--accent)]"
-                            >
-                                {p.slice(1, -1)}
-                            </code>
-                        );
-                    }
-                    return <span key={idx}>{p}</span>;
-                });
-
-                if (isBullet) {
-                    return (
-                        <div key={i} className="flex items-start gap-2 pl-0.5">
-                            <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                            <div className="min-w-0 flex-1">{rendered}</div>
-                        </div>
-                    );
-                }
-                return <p key={i}>{rendered}</p>;
-            })}
-        </div>
-    );
+    return <AgentMarkdownMessage text={text} />;
 }
 
 function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: () => void }) {
@@ -394,7 +353,9 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
             t.tool !== "task_loop_summary" &&
             t.tool !== "thinking_summary",
     );
-    const needsAttention = actionTraces.some((t) => t.status === "pending_approval" || t.status === "error");
+    const needsAttention = actionTraces.some(
+        (t) => (t.status === "pending_approval" && t.tool !== "runbook_upsert") || t.status === "error",
+    );
     const [expanded, setExpanded] = useState(needsAttention);
 
     const verdict =
@@ -1594,11 +1555,18 @@ export function AssistantPage() {
                                 {/* Real-Time Streaming Turn UI */}
                                 {liveStream && (
                                     <>
-                                        <div className="flex justify-end">
-                                            <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
-                                                {liveStream.userText}
+                                        {!(
+                                            messages[messages.length - 1]?.role === "user" &&
+                                            messages[messages.length - 1]?.content
+                                                .replace(/^\[Page context:[^\]]+\]\s*/i, "")
+                                                .trim() === liveStream.userText.trim()
+                                        ) && (
+                                            <div className="flex justify-end">
+                                                <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
+                                                    {liveStream.userText}
+                                                </div>
                                             </div>
-                                        </div>
+                                        )}
 
                                         <div className="flex items-start gap-2.5">
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -1705,8 +1673,8 @@ export function AssistantPage() {
                                 e.preventDefault();
                                 void handleSend();
                             }}
-                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-[24px] border bg-[var(--bg-surface-solid)] py-1.5 pr-1.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.18)] transition-colors focus-within:border-[var(--accent)]/65 ${
-                                taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]/90"
+                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-2xl border bg-[var(--bg-canvas)]/90 py-1.5 pr-1.5 pl-4 shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
+                                taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]"
                             }`}
                         >
                             <textarea
