@@ -59,7 +59,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "runbook_list"
         | "runbook_search"
         | "runbook_read"
-        | "get_homelab_pulse" => Some(ToolRiskClass::ReadOnly),
+        | "get_homelab_pulse"
+        | "telemetry_summary" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"

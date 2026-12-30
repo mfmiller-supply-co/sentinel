@@ -1876,6 +1876,34 @@ impl AppService {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "telemetry_summary" => match self.telemetry_summary_json(actor).await {
+                Ok(mut val) => {
+                    let up = val
+                        .pointer("/scraper_health/up")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let tot = val
+                        .pointer("/scraper_health/total")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let hosts = val
+                        .get("hosts")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let ups = val
+                        .get("ups_units")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "summary".into(),
+                            json!(format!("Prometheus {up}/{tot} UP · {hosts} hosts · {ups} UPS")),
+                        );
+                    }
+                    val
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
             "get_homelab_pulse" => match self.get_homelab_pulse(actor).await {
                 Ok(pulse) => {
                     let summary = format!(

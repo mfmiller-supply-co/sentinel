@@ -18,6 +18,7 @@ pub mod runbook;
 pub mod runtime_state;
 pub mod schema_validate;
 pub mod service;
+pub mod telemetry_obs;
 pub mod vision_recognition;
 pub mod watchdog;
 
@@ -110,6 +111,12 @@ pub use vision_recognition::{
     BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, NormalizedCropBox, SaveVisionSubjectRequest,
     TagVisionEventRequest, VisionEventMatchView, VisionRecognitionOutcome, VisionReindexReport,
     VisionSampleView, VisionStatusResponse, VisionSubjectView,
+};
+pub use telemetry_obs::{
+    AccessPointTelemetry, GrafanaDashboardLinks, HostTelemetrySummary, NetworkTelemetrySummary,
+    OBSERVABILITY_PREF_KEY, PoePortTelemetry, PrometheusTargetView, ScraperHealthSummary,
+    TelemetryObsConfig, TelemetryOverviewResponse, TimeSeriesSample, UpsTelemetrySummary,
+    WifiBandTelemetry,
 };
 pub use watchdog::{
     BACKUP_RESTORE_DRILL_PREF_KEY, BackupRestoreDrillReport, WatchdogCheck,

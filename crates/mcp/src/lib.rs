@@ -1416,6 +1416,19 @@ impl SentinelMcpServer {
     }
 
     #[tool(
+        name = "telemetry_summary",
+        description = "Get live Prometheus observability telemetry snapshot: host CPU/RAM/disk/load/network, UniFi gateway WAN throughput & latency, Wi-Fi AP clients/utilization/retries, switch PoE draw, NUT UPS battery/runtime/voltage/load, and Prometheus scraper target health."
+    )]
+    async fn telemetry_summary(&self) -> Result<CallToolResult, McpError> {
+        let res = self
+            .app
+            .telemetry_summary_json(&self.actor)
+            .await
+            .map_err(domain_to_mcp)?;
+        json_tool_result(&res)
+    }
+
+    #[tool(
         name = "runbook_list",
         description = "List all live Markdown infrastructure runbook pages grouped by category and sorted by order (with README/home pinned first)."
     )]

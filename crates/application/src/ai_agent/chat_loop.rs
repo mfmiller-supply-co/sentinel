@@ -1897,6 +1897,11 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "telemetry_summary",
+            "description": "Query live Prometheus observability telemetry: compute host CPU/RAM/disk/network, UniFi gateway WAN throughput & latency, Wi-Fi AP clients/utilization/retries, switch PoE draw, and NUT UPS battery/runtime/voltage/load.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
             "name": "get_homelab_pulse",
             "description": "Get live Homelab & UPS Pulse: Uptime Kuma probe statuses & latency, NUT UPS battery %, runtime, load & online/battery state, Proxmox reachability, and UniFi PoE switch ports.",
             "parameters": { "type": "object", "properties": {} }

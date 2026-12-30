@@ -73,6 +73,9 @@ const AssistantPage = lazyRoute(() =>
 );
 const ReaderPage = lazyRoute(() => import("./pages/ReaderPage").then((m) => ({ default: m.ReaderPage })));
 const RunbookPage = lazyRoute(() => import("./pages/RunbookPage").then((m) => ({ default: m.RunbookPage })));
+const TelemetryPage = lazyRoute(() =>
+    import("./pages/TelemetryPage").then((m) => ({ default: m.TelemetryPage })),
+);
 const ThemesPage = lazyRoute(() => import("./pages/ThemesPage").then((m) => ({ default: m.ThemesPage })));
 const OverviewPage = lazyRoute(() =>
     import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
@@ -527,6 +530,11 @@ function buildRouter(onLogout: () => void) {
             return <RunbookPage initialSlug={slug} />;
         },
     });
+    const telemetryRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/telemetry",
+        component: TelemetryPage,
+    });
     const statsRoute = createRoute({
         getParentRoute: () => rootRoute,
         path: "/stats",
@@ -566,6 +574,7 @@ function buildRouter(onLogout: () => void) {
         houseTwinRoute,
         runbookIndexRoute,
         runbookPageRoute,
+        telemetryRoute,
         statsRoute,
         overviewRoute,
         resourcesRoute,

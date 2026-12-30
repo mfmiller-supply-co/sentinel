@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+    Activity,
+    BatteryCharging,
     BookOpen,
     ChevronRight,
+    Cpu,
     Flame,
     Home,
     Lightbulb,
@@ -21,6 +24,7 @@ import {
     Workflow,
 } from "lucide-react";
 import { api, sentinelQueries, type Resource, type Workspace } from "../api/client";
+import { telemetryObsApi } from "../api/telemetryObsApi";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
 import {
     buildRoomPresetCommands,
@@ -132,6 +136,14 @@ export function HomeCommandBento({
         queryKey: ["vision-matches", "home-spotlight"],
         queryFn: () => api.listVisionMatches({ limit: 40 }),
         staleTime: 25_000,
+        retry: false,
+    });
+    const { data: telemetryPulse } = useQuery({
+        queryKey: ["telemetry-obs-overview", "1h"],
+        queryFn: () => telemetryObsApi.getOverview("1h"),
+        enabled: !familyMode,
+        staleTime: 30_000,
+        refetchInterval: 30_000,
         retry: false,
     });
     const { presets: customPresets } = useCustomLightPresets();
@@ -945,6 +957,48 @@ export function HomeCommandBento({
                             </span>
                             <span className="text-[11.5px] text-[var(--text-muted)]">automations</span>
                         </Link>
+                        {telemetryPulse?.available && (
+                            <Link
+                                to="/telemetry"
+                                className="inline-flex flex-wrap items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
+                                title="Open live Telemetry dashboard"
+                            >
+                                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                                    <Activity className="h-3 w-3 text-[var(--status-ok)]" />
+                                    {telemetryPulse.network.wan_rx_mbps != null
+                                        ? `↓${telemetryPulse.network.wan_rx_mbps.toFixed(1)} ↑${(telemetryPulse.network.wan_tx_mbps ?? 0).toFixed(1)} Mbps`
+                                        : `${telemetryPulse.scraper_health.up}/${telemetryPulse.scraper_health.total} UP`}
+                                </span>
+                                {telemetryPulse.hosts.length > 0 && (
+                                    <span className="hidden items-center gap-1 font-mono tabular-nums text-[var(--text-muted)] sm:inline-flex">
+                                        <Cpu className="h-3 w-3" />
+                                        {telemetryPulse.hosts
+                                            .slice(0, 2)
+                                            .map((h) => `${h.host} ${Math.round(h.cpu_pct ?? 0)}%`)
+                                            .join(" · ")}
+                                    </span>
+                                )}
+                                {(() => {
+                                    const primaryUps = telemetryPulse.ups_units[0];
+                                    if (!primaryUps) return null;
+                                    return (
+                                        <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--text-muted)]">
+                                            <BatteryCharging
+                                                className={`h-3 w-3 ${
+                                                    primaryUps.on_battery
+                                                        ? "text-[var(--status-warn)]"
+                                                        : "text-[var(--status-ok)]"
+                                                }`}
+                                            />
+                                            {primaryUps.on_battery ? "On Battery" : "UPS"}{" "}
+                                            {primaryUps.battery_charge_pct != null
+                                                ? `${Math.round(primaryUps.battery_charge_pct)}%`
+                                                : primaryUps.status_label}
+                                        </span>
+                                    );
+                                })()}
+                            </Link>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-2.5">

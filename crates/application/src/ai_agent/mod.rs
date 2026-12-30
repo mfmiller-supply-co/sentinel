@@ -100,6 +100,7 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "runbook_read" => "Reading Runbook page",
         "runbook_upsert" => "Proposing Runbook page update",
         "get_homelab_pulse" => "Checking Homelab, Uptime Kuma & UPS pulse",
+        "telemetry_summary" => "Querying live Prometheus telemetry",
         "power_cycle_poe_port" => "Power-cycling UniFi PoE port",
         _ => "Running Sentinel tool",
     }

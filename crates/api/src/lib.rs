@@ -478,6 +478,11 @@ pub fn build_router_with_guest_info(
         .route("/system/diagnostics", get(get_system_diagnostics))
         .route("/system/architecture", get(get_system_architecture))
         .route("/telemetry/ingest", post(post_telemetry_ingest))
+        .route("/telemetry/overview", get(get_telemetry_overview_api))
+        .route(
+            "/telemetry/observability/config",
+            get(get_telemetry_obs_config_api).put(put_telemetry_obs_config_api),
+        )
         .route(
             "/telemetry/weather-station",
             get(get_local_weather_stations).post(post_weather_station_ingest),
@@ -709,9 +714,17 @@ pub fn build_router_with_guest_info(
             demo_sandbox_guard,
         ));
 
+    let telemetry_api = telemetry_routes::telemetry_obs_router()
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            demo_sandbox_guard,
+        ));
+
     let mut router = Router::new()
         .route("/skill.md", get(get_agent_skill_md))
         .nest("/api/runbook", runbook_api)
+        .nest("/api/telemetry", telemetry_api)
         .nest("/api/v1", nested_api);
     if mcp_http_enabled && !state.demo_mode {
         router = router.merge(

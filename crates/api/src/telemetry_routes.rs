@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method};
+use axum::routing::get;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use sentinel_application::TelemetrySeriesQuery;
+use sentinel_application::{
+    TelemetryObsConfig, TelemetryOverviewResponse, TelemetrySeriesQuery,
+};
 use sentinel_core::{
     DomainError, MetricValue, NormalizedLanClient, TelemetrySample, canonicalize_metric_name,
 };
@@ -590,4 +594,62 @@ pub(crate) async fn post_weather_station_ingest(
         accepted_metrics,
         received_at: now,
     }))
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TelemetryOverviewQuery {
+    pub range: Option<String>,
+}
+
+pub(crate) async fn get_telemetry_overview_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<TelemetryOverviewQuery>,
+) -> Result<Json<TelemetryOverviewResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let resp = state
+        .app
+        .get_telemetry_overview(&actor, q.range.as_deref())
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(resp))
+}
+
+pub(crate) async fn get_telemetry_obs_config_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<TelemetryObsConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let cfg = state
+        .app
+        .get_telemetry_obs_config(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(cfg))
+}
+
+pub(crate) async fn put_telemetry_obs_config_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<TelemetryObsConfig>,
+) -> Result<Json<TelemetryObsConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let cfg = state
+        .app
+        .save_telemetry_obs_config(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(cfg))
+}
+
+pub(crate) fn telemetry_obs_router() -> Router<ApiState> {
+    Router::new()
+        .route("/overview", get(get_telemetry_overview_api))
+        .route(
+            "/config",
+            get(get_telemetry_obs_config_api).put(put_telemetry_obs_config_api),
+        )
 }
