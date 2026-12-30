@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
     Activity,
@@ -15,6 +16,9 @@ import {
 } from "lucide-react";
 import type { AiChatMessage, AiConfigView } from "../api/client";
 import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
+import { hapticTap } from "../pwa/nativeCapabilities";
 
 export interface AssistantUsageRingProps {
     messages: AiChatMessage[];
@@ -56,6 +60,19 @@ export function AssistantUsageRing({
     onNewChat,
 }: AssistantUsageRingProps) {
     const [open, setOpen] = useState(false);
+
+    const handleClose = useCallback(() => {
+        setOpen(false);
+    }, []);
+
+    const sheetSwipe = useSwipeToDismiss({
+        onDismiss: handleClose,
+        enabled: open,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.22,
+        mobileOnly: true,
+    });
 
     const { data: vectorStats } = useQuery({
         queryKey: ["ai-knowledge-stats"],
@@ -183,11 +200,252 @@ export function AssistantUsageRing({
               ? "stroke-[var(--status-warn)]"
               : "stroke-[var(--accent)]";
 
+    const insightsContent = (closeAction: () => void) => (
+        <div className="space-y-3">
+            {/* Context Window Bar */}
+            <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        Context window
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+                        {formatCompactTokens(metrics.usedTokens)} / {formatCompactTokens(metrics.windowLimit)}
+                        <span className="ml-1 text-[var(--text-muted)]">
+                            ({metrics.pct < 1 ? "<1%" : `${metrics.pct.toFixed(1)}%`})
+                        </span>
+                    </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                    <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                            metrics.pct >= 85
+                                ? "bg-[var(--status-err)]"
+                                : metrics.pct >= 65
+                                  ? "bg-[var(--status-warn)]"
+                                  : "bg-[var(--accent)]"
+                        }`}
+                        style={{ width: `${Math.max(3, Math.min(100, metrics.pct))}%` }}
+                    />
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10.5px]">
+                    <div>
+                        <div className="text-[var(--text-muted)]">Instructions</div>
+                        <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            ~{formatCompactTokens(metrics.systemTokens)}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="text-[var(--text-muted)]">Tools (64)</div>
+                        <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            ~{formatCompactTokens(metrics.toolSchemaTokens)}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="text-[var(--text-muted)]">Thread</div>
+                        <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            ~{formatCompactTokens(metrics.historyTokens + metrics.summaryTokens)}
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {/* Live Provider Rate Limits (Gemini RPM / TPM / RPD) */}
+            {liveUsage && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                            <Activity className="h-3 w-3 text-[var(--accent)]" />
+                            <span className="capitalize">{liveUsage.provider} API Rates</span>
+                        </span>
+                        {liveUsage.rate_limit_retries_today > 0 ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[var(--status-warn)]">
+                                <AlertTriangle className="h-3 w-3" />
+                                {liveUsage.rate_limit_retries_today} retr
+                                {liveUsage.rate_limit_retries_today === 1 ? "y" : "ies"}
+                            </span>
+                        ) : (
+                            <span className="font-mono text-[10px] text-[var(--status-ok)]">Healthy</span>
+                        )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                        {[
+                            {
+                                label: "RPM (60s)",
+                                used: liveUsage.rpm_used,
+                                limit: liveUsage.rpm_limit,
+                                text: `${liveUsage.rpm_used} / ${liveUsage.rpm_limit}`,
+                            },
+                            {
+                                label: "TPM (60s)",
+                                used: liveUsage.tpm_used,
+                                limit: liveUsage.tpm_limit,
+                                text: `${formatCompactTokens(liveUsage.tpm_used)} / ${formatCompactTokens(liveUsage.tpm_limit)}`,
+                            },
+                            {
+                                label: "Daily (RPD)",
+                                used: liveUsage.rpd_used,
+                                limit: liveUsage.rpd_limit,
+                                text: `${liveUsage.rpd_used} / ${formatCompactTokens(liveUsage.rpd_limit)}`,
+                            },
+                        ].map((row) => {
+                            const ratio = row.limit > 0 ? Math.min(100, (row.used / row.limit) * 100) : 0;
+                            const barColor =
+                                ratio >= 85
+                                    ? "bg-[var(--status-err)]"
+                                    : ratio >= 60
+                                      ? "bg-[var(--status-warn)]"
+                                      : "bg-[var(--accent)]";
+                            return (
+                                <div key={row.label} className="space-y-0.5">
+                                    <div className="flex items-center justify-between text-[10.5px]">
+                                        <span className="text-[var(--text-muted)]">{row.label}</span>
+                                        <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                                            {row.text}
+                                        </span>
+                                    </div>
+                                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                        <div
+                                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                                            style={{
+                                                width: `${row.used > 0 ? Math.max(4, ratio) : 0}%`,
+                                            }}
+                                        />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                        <span>
+                            Today: {formatCompactTokens(liveUsage.today_prompt_tokens)} in ·{" "}
+                            {formatCompactTokens(liveUsage.today_output_tokens)} out
+                        </span>
+                        {liveUsage.today_cached_tokens > 0 && (
+                            <span className="text-[var(--status-ok)]">
+                                {formatCompactTokens(liveUsage.today_cached_tokens)} cached
+                            </span>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Live Session & Knowledge Grid */}
+            <div className="grid grid-cols-2 gap-1.5">
+                <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
+                        <MessageSquare className="h-3 w-3 text-[var(--accent)]" />
+                        <span>Turns</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {metrics.turnCount}
+                        {metrics.isCompacted && (
+                            <span className="ml-1 text-[10px] font-normal text-[var(--status-ok)]">
+                                compacted
+                            </span>
+                        )}
+                    </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
+                        <Wrench className="h-3 w-3 text-[var(--accent)]" />
+                        <span>Actions</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {metrics.toolCalls}
+                        {metrics.avgSecs !== null && (
+                            <span className="ml-1.5 text-[10px] font-normal text-[var(--text-muted)]">
+                                avg {metrics.avgSecs.toFixed(1)}s
+                            </span>
+                        )}
+                    </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
+                        <Database className="h-3 w-3 text-[var(--accent)]" />
+                        <span>Vector DB</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {vectorStats?.total_chunks ?? "—"}
+                        {vectorStats?.embedding_dim ? (
+                            <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
+                                {vectorStats.embedding_dim}d
+                            </span>
+                        ) : null}
+                    </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
+                        <Brain className="h-3 w-3 text-[var(--accent)]" />
+                        <span>Memories</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {memoriesCount}
+                        {metrics.recallHits > 0 && (
+                            <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
+                                · {metrics.recallHits} hit{metrics.recallHits === 1 ? "" : "s"}
+                            </span>
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {/* Caching & Prompt Layers Badge Strip */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2 py-0.5">
+                    <Layers className="h-2.5 w-2.5 text-[var(--accent)]" />
+                    <span>
+                        Cache hits:{" "}
+                        {(liveUsage?.semantic_cache_hits ?? 0) + (liveUsage?.embed_cache_hits ?? 0)}
+                    </span>
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2 py-0.5">
+                    <Cpu className="h-2.5 w-2.5 text-[var(--status-ok)]" />
+                    <span>Adaptive Thinking</span>
+                </span>
+            </div>
+
+            {/* Quick Actions */}
+            <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
+                <button
+                    type="button"
+                    onClick={() => {
+                        closeAction();
+                        onOpenBrain();
+                    }}
+                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
+                >
+                    <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Inspect Brain</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        closeAction();
+                        onNewChat();
+                    }}
+                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
+                >
+                    <SquarePen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Fresh Thread</span>
+                </button>
+            </div>
+        </div>
+    );
+
     return (
         <div className="relative">
             <button
                 type="button"
-                onClick={() => setOpen((v) => !v)}
+                onClick={() => {
+                    hapticTap("light");
+                    if (!open) dismissMobileKeyboard();
+                    setOpen((v) => !v);
+                }}
                 aria-expanded={open}
                 aria-label={`Context usage ${metrics.pct < 1 ? "<1" : Math.round(metrics.pct)}% — tap for insights`}
                 title={`Context usage: ${formatCompactTokens(metrics.usedTokens)} / ${formatCompactTokens(metrics.windowLimit)} tokens`}
@@ -223,14 +481,11 @@ export function AssistantUsageRing({
                 </span>
             </button>
 
+            {/* Desktop Popover (sm and above) */}
             {open && (
-                <>
-                    <div
-                        className="fixed inset-0 z-[70] bg-black/25 sm:bg-transparent"
-                        onClick={() => setOpen(false)}
-                    />
-                    <div className="sentinel-elevated-panel fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-[80] mx-auto max-h-[72dvh] max-w-sm space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-full sm:z-50 sm:mx-0 sm:mb-2.5 sm:w-[21rem] sm:max-w-none sm:max-h-[80dvh]">
-                        {/* Header */}
+                <div className="hidden sm:block">
+                    <div className="fixed inset-0 z-40" onClick={handleClose} />
+                    <div className="sentinel-elevated-panel absolute right-0 bottom-full z-50 mb-2.5 max-h-[80dvh] w-[21rem] space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                                 <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -247,256 +502,83 @@ export function AssistantUsageRing({
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setOpen(false)}
+                                onClick={handleClose}
                                 aria-label="Close usage insights"
                                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
                                 <X className="h-3.5 w-3.5" />
                             </button>
                         </div>
-
-                        {/* Context Window Bar */}
-                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-2.5">
-                            <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                                    Context window
-                                </span>
-                                <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
-                                    {formatCompactTokens(metrics.usedTokens)} /{" "}
-                                    {formatCompactTokens(metrics.windowLimit)}
-                                    <span className="ml-1 text-[var(--text-muted)]">
-                                        ({metrics.pct < 1 ? "<1%" : `${metrics.pct.toFixed(1)}%`})
-                                    </span>
-                                </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                <div
-                                    className={`h-full rounded-full transition-all duration-300 ${
-                                        metrics.pct >= 85
-                                            ? "bg-[var(--status-err)]"
-                                            : metrics.pct >= 65
-                                              ? "bg-[var(--status-warn)]"
-                                              : "bg-[var(--accent)]"
-                                    }`}
-                                    style={{ width: `${Math.max(3, Math.min(100, metrics.pct))}%` }}
-                                />
-                            </div>
-                            <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10.5px]">
-                                <div>
-                                    <div className="text-[var(--text-muted)]">Instructions</div>
-                                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        ~{formatCompactTokens(metrics.systemTokens)}
-                                    </div>
-                                </div>
-                                <div>
-                                    <div className="text-[var(--text-muted)]">Tools (64)</div>
-                                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        ~{formatCompactTokens(metrics.toolSchemaTokens)}
-                                    </div>
-                                </div>
-                                <div>
-                                    <div className="text-[var(--text-muted)]">Thread</div>
-                                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                        ~{formatCompactTokens(metrics.historyTokens + metrics.summaryTokens)}
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Live Provider Rate Limits (Gemini RPM / TPM / RPD) */}
-                        {liveUsage && (
-                            <div className="space-y-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-2.5">
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                                        <Activity className="h-3 w-3 text-[var(--accent)]" />
-                                        <span className="capitalize">{liveUsage.provider} API Rates</span>
-                                    </span>
-                                    {liveUsage.rate_limit_retries_today > 0 ? (
-                                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[var(--status-warn)]">
-                                            <AlertTriangle className="h-3 w-3" />
-                                            {liveUsage.rate_limit_retries_today} retr
-                                            {liveUsage.rate_limit_retries_today === 1 ? "y" : "ies"}
-                                        </span>
-                                    ) : (
-                                        <span className="font-mono text-[10px] text-[var(--status-ok)]">
-                                            Healthy
-                                        </span>
-                                    )}
-                                </div>
-
-                                <div className="space-y-1.5">
-                                    {[
-                                        {
-                                            label: "RPM (60s)",
-                                            used: liveUsage.rpm_used,
-                                            limit: liveUsage.rpm_limit,
-                                            text: `${liveUsage.rpm_used} / ${liveUsage.rpm_limit}`,
-                                        },
-                                        {
-                                            label: "TPM (60s)",
-                                            used: liveUsage.tpm_used,
-                                            limit: liveUsage.tpm_limit,
-                                            text: `${formatCompactTokens(liveUsage.tpm_used)} / ${formatCompactTokens(liveUsage.tpm_limit)}`,
-                                        },
-                                        {
-                                            label: "Daily (RPD)",
-                                            used: liveUsage.rpd_used,
-                                            limit: liveUsage.rpd_limit,
-                                            text: `${liveUsage.rpd_used} / ${formatCompactTokens(liveUsage.rpd_limit)}`,
-                                        },
-                                    ].map((row) => {
-                                        const ratio =
-                                            row.limit > 0 ? Math.min(100, (row.used / row.limit) * 100) : 0;
-                                        const barColor =
-                                            ratio >= 85
-                                                ? "bg-[var(--status-err)]"
-                                                : ratio >= 60
-                                                  ? "bg-[var(--status-warn)]"
-                                                  : "bg-[var(--accent)]";
-                                        return (
-                                            <div key={row.label} className="space-y-0.5">
-                                                <div className="flex items-center justify-between text-[10.5px]">
-                                                    <span className="text-[var(--text-muted)]">
-                                                        {row.label}
-                                                    </span>
-                                                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                                        {row.text}
-                                                    </span>
-                                                </div>
-                                                <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                                    <div
-                                                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                                                        style={{
-                                                            width: `${row.used > 0 ? Math.max(4, ratio) : 0}%`,
-                                                        }}
-                                                    />
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                                    <span>
-                                        Today: {formatCompactTokens(liveUsage.today_prompt_tokens)} in ·{" "}
-                                        {formatCompactTokens(liveUsage.today_output_tokens)} out
-                                    </span>
-                                    {liveUsage.today_cached_tokens > 0 && (
-                                        <span className="text-[var(--status-ok)]">
-                                            {formatCompactTokens(liveUsage.today_cached_tokens)} cached
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Live Session & Knowledge Grid */}
-                        <div className="grid grid-cols-2 gap-1.5">
-                            <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
-                                <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
-                                    <MessageSquare className="h-3 w-3 text-[var(--accent)]" />
-                                    <span>Turns</span>
-                                </div>
-                                <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
-                                    {metrics.turnCount}
-                                    {metrics.isCompacted && (
-                                        <span className="ml-1 text-[10px] font-normal text-[var(--status-ok)]">
-                                            compacted
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
-                                <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
-                                    <Wrench className="h-3 w-3 text-[var(--accent)]" />
-                                    <span>Actions</span>
-                                </div>
-                                <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
-                                    {metrics.toolCalls}
-                                    {metrics.avgSecs !== null && (
-                                        <span className="ml-1.5 text-[10px] font-normal text-[var(--text-muted)]">
-                                            avg {metrics.avgSecs.toFixed(1)}s
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
-                                <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
-                                    <Database className="h-3 w-3 text-[var(--accent)]" />
-                                    <span>Vector DB</span>
-                                </div>
-                                <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
-                                    {vectorStats?.total_chunks ?? "—"}
-                                    {vectorStats?.embedding_dim ? (
-                                        <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
-                                            {vectorStats.embedding_dim}d
-                                        </span>
-                                    ) : null}
-                                </div>
-                            </div>
-
-                            <div className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-surface)] px-2.5 py-2">
-                                <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)]">
-                                    <Brain className="h-3 w-3 text-[var(--accent)]" />
-                                    <span>Memories</span>
-                                </div>
-                                <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
-                                    {memoriesCount}
-                                    {metrics.recallHits > 0 && (
-                                        <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
-                                            · {metrics.recallHits} hit{metrics.recallHits === 1 ? "" : "s"}
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Caching & Prompt Layers Badge Strip */}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2 py-0.5">
-                                <Layers className="h-2.5 w-2.5 text-[var(--accent)]" />
-                                <span>
-                                    Cache hits:{" "}
-                                    {(liveUsage?.semantic_cache_hits ?? 0) +
-                                        (liveUsage?.embed_cache_hits ?? 0)}
-                                </span>
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2 py-0.5">
-                                <Cpu className="h-2.5 w-2.5 text-[var(--status-ok)]" />
-                                <span>Adaptive Thinking</span>
-                            </span>
-                        </div>
-
-                        {/* Quick Actions */}
-                        <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setOpen(false);
-                                    onOpenBrain();
-                                }}
-                                className="flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60"
-                            >
-                                <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                <span>Inspect Brain</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setOpen(false);
-                                    onNewChat();
-                                }}
-                                className="flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11.5px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60"
-                            >
-                                <SquarePen className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                <span>Fresh Thread</span>
-                            </button>
-                        </div>
+                        {insightsContent(handleClose)}
                     </div>
-                </>
+                </div>
             )}
+
+            {/* Mobile Native Glass Bottom Sheet Drawer (swipe-to-dismiss, portal to body so never clipped) */}
+            {open &&
+                typeof document !== "undefined" &&
+                createPortal(
+                    <div
+                        className="fixed inset-0 z-[95] sm:hidden"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Context and Usage"
+                    >
+                        <div
+                            ref={sheetSwipe.overlayRef}
+                            className="sentinel-backdrop-in fixed inset-0 bg-black/55"
+                            onClick={sheetSwipe.dismissAnimated}
+                            aria-hidden="true"
+                        />
+                        <div
+                            ref={sheetSwipe.sheetRef}
+                            className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[86dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
+                        >
+                            {/* Native Drag Handle & Header */}
+                            <div
+                                ref={sheetSwipe.handleRef}
+                                style={{ touchAction: "none" }}
+                                className="shrink-0 cursor-grab select-none active:cursor-grabbing"
+                            >
+                                <div className="flex justify-center pt-3 pb-2" aria-hidden="true">
+                                    <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
+                                </div>
+                                <div className="flex items-center justify-between gap-2 px-4 pb-3">
+                                    <div className="flex items-center gap-2.5">
+                                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                            <Sparkles className="h-4 w-4" />
+                                        </span>
+                                        <div>
+                                            <div className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
+                                                Context &amp; Usage
+                                            </div>
+                                            <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                                                {activeModelLabel} · temp 0.0 tools
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={sheetSwipe.dismissAnimated}
+                                        aria-label="Close usage drawer"
+                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <X className="h-4 w-4" />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Scrollable Insights Body */}
+                            <div
+                                ref={sheetSwipe.bodyRef}
+                                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-2"
+                            >
+                                {insightsContent(sheetSwipe.dismissAnimated)}
+                            </div>
+                        </div>
+                    </div>,
+                    document.body,
+                )}
         </div>
     );
 }
