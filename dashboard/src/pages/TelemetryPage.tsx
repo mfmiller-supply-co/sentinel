@@ -172,6 +172,7 @@ function TelemetryConfigPanel({
 }) {
     const [promUrl, setPromUrl] = useState(initial.prometheus_url ?? "");
     const [grafUrl, setGrafUrl] = useState(initial.grafana_url ?? "");
+    const [hostsJob, setHostsJob] = useState(initial.hosts_job ?? "");
     const [dashboards, setDashboards] = useState<GrafanaDashboardLinks>(initial.grafana_dashboards);
 
     return (
@@ -188,7 +189,7 @@ function TelemetryConfigPanel({
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="space-y-1">
                     <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         Prometheus Base URL
@@ -210,6 +211,18 @@ function TelemetryConfigPanel({
                         value={grafUrl}
                         onChange={(e) => setGrafUrl(e.target.value)}
                         placeholder="https://metrics.example.local"
+                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                </label>
+                <label className="space-y-1">
+                    <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Hosts Scrape Job (Optional)
+                    </span>
+                    <input
+                        type="text"
+                        value={hostsJob}
+                        onChange={(e) => setHostsJob(e.target.value)}
+                        placeholder="node_hosts"
                         className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 font-mono text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                 </label>
@@ -252,6 +265,7 @@ function TelemetryConfigPanel({
                         onSave({
                             prometheus_url: promUrl.trim() || null,
                             grafana_url: grafUrl.trim() || null,
+                            hosts_job: hostsJob.trim() || null,
                             grafana_dashboards: dashboards,
                         })
                     }
@@ -479,10 +493,11 @@ export function TelemetryPage() {
             {/* Config Panel */}
             {configOpen && (
                 <TelemetryConfigPanel
-                    key={`${data?.prometheus_url ?? ""}:${data?.grafana_url ?? ""}`}
+                    key={`${data?.prometheus_url ?? ""}:${data?.grafana_url ?? ""}:${data?.hosts_job ?? ""}`}
                     initial={{
                         prometheus_url: data?.prometheus_url ?? null,
                         grafana_url: data?.grafana_url ?? null,
+                        hosts_job: data?.hosts_job ?? null,
                         grafana_dashboards: data?.grafana_dashboards ?? {
                             hosts: "/d/rYdddlPWk",
                             unifi_aps: "/d/g5wFWqxZk",
@@ -529,7 +544,7 @@ export function TelemetryPage() {
             )}
 
             {/* Section Tabs */}
-            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
                 {(
                     [
                         { id: "all", label: "Overview", Icon: Activity },
@@ -571,7 +586,7 @@ export function TelemetryPage() {
             </div>
 
             {overviewQuery.isLoading && !data ? (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-4">
                     {[0, 1, 2].map((i) => (
                         <div key={i} className="sentinel-surface-card space-y-3 rounded-2xl p-5">
                             <div className="sentinel-shimmer h-4 w-28 rounded" />
@@ -620,7 +635,7 @@ export function TelemetryPage() {
                             }
                         >
                             <div className="space-y-4">
-                                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                                <div className="grid grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-3">
                                     {filteredHosts.map((h, idx) => {
                                         const memDetail =
                                             h.mem_used_bytes && h.mem_total_bytes
@@ -629,11 +644,11 @@ export function TelemetryPage() {
                                         return (
                                             <div
                                                 key={h.host}
-                                                className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-4"
+                                                className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-4"
                                             >
-                                                <div className="flex items-start justify-between gap-2">
-                                                    <div className="min-w-0">
-                                                        <div className="flex items-center gap-2">
+                                                <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
+                                                    <div className="min-w-0 flex-1 basis-[150px]">
+                                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                                                             <span
                                                                 className="h-2 w-2 shrink-0 rounded-full"
                                                                 style={{
@@ -643,7 +658,7 @@ export function TelemetryPage() {
                                                                         ],
                                                                 }}
                                                             />
-                                                            <span className="truncate font-mono text-[14.5px] font-bold text-[var(--text-primary)]">
+                                                            <span className="break-words font-mono text-[14.5px] font-bold text-[var(--text-primary)]">
                                                                 {h.host}
                                                             </span>
                                                             {h.role && <Badge tone="neutral">{h.role}</Badge>}
@@ -829,7 +844,7 @@ export function TelemetryPage() {
                         >
                             <div className="space-y-4">
                                 {/* Top KPI Tiles */}
-                                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                                <div className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2.5">
                                     {[
                                         {
                                             label: "WAN Down",
@@ -1009,21 +1024,21 @@ export function TelemetryPage() {
 
                                 {/* Access Point Cards */}
                                 {data.network.access_points.length > 0 && (
-                                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                                    <div className="grid grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-3">
                                         {data.network.access_points.map((ap) => (
                                             <div
                                                 key={ap.name}
-                                                className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-3.5"
+                                                className="min-w-0 space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-3.5"
                                             >
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                                                    <span className="inline-flex min-w-0 flex-1 basis-[140px] items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
                                                         <Wifi className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                                                        <span className="truncate">{ap.name}</span>
+                                                        <span className="break-words">{ap.name}</span>
                                                     </span>
                                                     <Badge tone="info">{ap.total_clients} clients</Badge>
                                                 </div>
 
-                                                <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                                                     <span>
                                                         CPU{" "}
                                                         {ap.cpu_pct !== null
@@ -1041,7 +1056,7 @@ export function TelemetryPage() {
                                                 <div className="space-y-2 border-t border-[var(--border-subtle)]/60 pt-2">
                                                     {ap.bands.map((b) => (
                                                         <div key={b.band} className="space-y-1 text-[11.5px]">
-                                                            <div className="flex items-center justify-between gap-2">
+                                                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                                                                 <span className="font-mono font-semibold text-[var(--text-primary)]">
                                                                     {b.band} GHz
                                                                 </span>

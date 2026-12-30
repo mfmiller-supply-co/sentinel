@@ -78,6 +78,8 @@ pub struct TelemetryObsConfig {
     #[serde(default)]
     pub grafana_url: Option<String>,
     #[serde(default)]
+    pub hosts_job: Option<String>,
+    #[serde(default)]
     pub grafana_dashboards: GrafanaDashboardLinks,
 }
 
@@ -195,6 +197,7 @@ pub struct TelemetryOverviewResponse {
     pub cached: bool,
     pub prometheus_url: Option<String>,
     pub grafana_url: Option<String>,
+    pub hosts_job: Option<String>,
     pub grafana_dashboards: GrafanaDashboardLinks,
     pub error: Option<String>,
     pub scraper_health: ScraperHealthSummary,
@@ -556,6 +559,20 @@ impl AppService {
         {
             cfg.grafana_url = Some(env_url.trim().trim_end_matches('/').to_string());
         }
+        if cfg
+            .hosts_job
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+            && let Ok(env_job) = std::env::var("SENTINEL_PROMETHEUS_HOSTS_JOB")
+            && !env_job.trim().is_empty()
+        {
+            cfg.hosts_job = sanitize_prom_label_value(&env_job);
+        } else {
+            cfg.hosts_job = cfg
+                .hosts_job
+                .as_deref()
+                .and_then(sanitize_prom_label_value);
+        }
         Ok(cfg)
     }
 
@@ -577,6 +594,10 @@ impl AppService {
             .grafana_url
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
+        cfg.hosts_job = cfg
+            .hosts_job
+            .as_deref()
+            .and_then(sanitize_prom_label_value);
         let val = serde_json::to_value(&cfg)
             .map_err(|e| DomainError::Internal(format!("serialize telemetry obs config: {e}")))?;
         self.store()
@@ -612,6 +633,7 @@ impl AppService {
                 cached: false,
                 prometheus_url: None,
                 grafana_url: cfg.grafana_url,
+                hosts_job: cfg.hosts_job,
                 grafana_dashboards: cfg.grafana_dashboards,
                 error: Some(
                     "Prometheus URL is not configured yet. Configure it in Telemetry Settings or set SENTINEL_PROMETHEUS_URL."
@@ -628,7 +650,11 @@ impl AppService {
             });
         };
 
-        let cache_key = format!("{prom_url}|{range_label}");
+        let hosts_job = cfg.hosts_job.as_deref().and_then(sanitize_prom_label_value);
+        let cache_key = format!(
+            "{prom_url}|{}|{range_label}",
+            hosts_job.as_deref().unwrap_or("")
+        );
         if let Ok(guard) = cache_store().lock()
             && let Some((ts, cached_resp)) = guard.get(&cache_key)
             && ts.elapsed() < CACHE_TTL
@@ -642,38 +668,44 @@ impl AppService {
         let end_ts = Utc::now().timestamp();
         let start_ts = end_ts - window_secs;
 
+        let host_sel = build_host_selector(hosts_job.as_deref());
         let net_if_filter =
             r#"device!~"lo|veth.*|docker.*|br-.*|fwbr.*|fwpr.*|fwln.*|tap.*|tailscale.*""#;
+        let host_uname_expr = format!("node_uname_info{{{host_sel}}}");
+        let host_cpu_expr = format!(
+            r#"100 - (avg by (host, instance) (rate(node_cpu_seconds_total{{{host_sel},mode="idle"}}[2m])) * 100)"#
+        );
+        let host_mem_total_expr = format!("node_memory_MemTotal_bytes{{{host_sel}}}");
+        let host_mem_used_expr = format!(
+            "node_memory_MemTotal_bytes{{{host_sel}}} - node_memory_MemAvailable_bytes{{{host_sel}}}"
+        );
+        let host_disk_root_expr = format!(
+            r#"100 * (1 - (node_filesystem_avail_bytes{{{host_sel},mountpoint="/",fstype!="tmpfs"}} / node_filesystem_size_bytes{{{host_sel},mountpoint="/",fstype!="tmpfs"}}))"#
+        );
+        let host_load1_expr = format!("node_load1{{{host_sel}}}");
+        let host_load5_expr = format!("node_load5{{{host_sel}}}");
+        let host_load15_expr = format!("node_load15{{{host_sel}}}");
+        let host_uptime_expr = format!("time() - node_boot_time_seconds{{{host_sel}}}");
         let host_net_rx_expr = format!(
-            "sum by (host, instance) (rate(node_network_receive_bytes_total{{{net_if_filter}}}[2m])) * 8"
+            "sum by (host, instance) (rate(node_network_receive_bytes_total{{{host_sel},{net_if_filter}}}[2m])) * 8"
         );
         let host_net_tx_expr = format!(
-            "sum by (host, instance) (rate(node_network_transmit_bytes_total{{{net_if_filter}}}[2m])) * 8"
+            "sum by (host, instance) (rate(node_network_transmit_bytes_total{{{host_sel},{net_if_filter}}}[2m])) * 8"
         );
-        let host_cpu_expr =
-            r#"100 - (avg by (host, instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100)"#;
 
         // Batch 1: Targets + Host instant metrics
         let batch_hosts_fut = async {
             tokio::join!(
                 prom_targets(&client, &prom_url),
-                prom_query_instant(&client, &prom_url, "node_uname_info"),
-                prom_query_instant(&client, &prom_url, host_cpu_expr),
-                prom_query_instant(&client, &prom_url, "node_memory_MemTotal_bytes"),
-                prom_query_instant(
-                    &client,
-                    &prom_url,
-                    "node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes"
-                ),
-                prom_query_instant(
-                    &client,
-                    &prom_url,
-                    r#"100 * (1 - (node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"}))"#
-                ),
-                prom_query_instant(&client, &prom_url, "node_load1"),
-                prom_query_instant(&client, &prom_url, "node_load5"),
-                prom_query_instant(&client, &prom_url, "node_load15"),
-                prom_query_instant(&client, &prom_url, "time() - node_boot_time_seconds"),
+                prom_query_instant(&client, &prom_url, &host_uname_expr),
+                prom_query_instant(&client, &prom_url, &host_cpu_expr),
+                prom_query_instant(&client, &prom_url, &host_mem_total_expr),
+                prom_query_instant(&client, &prom_url, &host_mem_used_expr),
+                prom_query_instant(&client, &prom_url, &host_disk_root_expr),
+                prom_query_instant(&client, &prom_url, &host_load1_expr),
+                prom_query_instant(&client, &prom_url, &host_load5_expr),
+                prom_query_instant(&client, &prom_url, &host_load15_expr),
+                prom_query_instant(&client, &prom_url, &host_uptime_expr),
                 prom_query_instant(&client, &prom_url, &host_net_rx_expr),
                 prom_query_instant(&client, &prom_url, &host_net_tx_expr),
             )
@@ -733,7 +765,7 @@ impl AppService {
         // Batch 4: Downsampled Range Queries for Charts
         let batch_ranges_fut = async {
             tokio::join!(
-                prom_query_range(&client, &prom_url, host_cpu_expr, start_ts, end_ts, step),
+                prom_query_range(&client, &prom_url, &host_cpu_expr, start_ts, end_ts, step),
                 prom_query_range(
                     &client,
                     &prom_url,
@@ -812,6 +844,7 @@ impl AppService {
                 cached: false,
                 prometheus_url: Some(prom_url),
                 grafana_url: cfg.grafana_url,
+                hosts_job: hosts_job.clone(),
                 grafana_dashboards: cfg.grafana_dashboards,
                 error: Some(format!("Prometheus unreachable: {err}")),
                 scraper_health: ScraperHealthSummary {
@@ -954,15 +987,33 @@ impl AppService {
         for s in host_tx_res.unwrap_or_default() {
             ensure_host(&mut hosts_map, &s.metric).net_tx_bps = Some(s.value.max(0.0));
         }
+        // Attach historical range series ONLY to currently active hosts discovered above so
+        // decommissioned / old scrape targets (e.g. initial localhost:9100) never spawn blank cards.
         for ser in cpu_range_res.unwrap_or_default() {
-            ensure_host(&mut hosts_map, &ser.metric).cpu_series = ser.points;
+            let h = host_key(&ser.metric);
+            if let Some(entry) = hosts_map.get_mut(&h) {
+                entry.cpu_series = ser.points;
+            }
         }
         for ser in host_rx_range_res.unwrap_or_default() {
-            ensure_host(&mut hosts_map, &ser.metric).net_rx_series = ser.points;
+            let h = host_key(&ser.metric);
+            if let Some(entry) = hosts_map.get_mut(&h) {
+                entry.net_rx_series = ser.points;
+            }
         }
         for ser in host_tx_range_res.unwrap_or_default() {
-            ensure_host(&mut hosts_map, &ser.metric).net_tx_series = ser.points;
+            let h = host_key(&ser.metric);
+            if let Some(entry) = hosts_map.get_mut(&h) {
+                entry.net_tx_series = ser.points;
+            }
         }
+        hosts_map.retain(|_, h| {
+            !is_loopback_instance(&h.instance)
+                && (h.cpu_pct.is_some()
+                    || h.mem_total_bytes.is_some()
+                    || h.uptime_secs.is_some()
+                    || h.kernel.is_some())
+        });
         let hosts: Vec<HostTelemetrySummary> = hosts_map.into_values().collect();
 
         // ── 2. Assemble UniFi Network & Wi-Fi 7 ──────────────────────────────
@@ -1261,6 +1312,7 @@ impl AppService {
             cached: false,
             prometheus_url: Some(prom_url),
             grafana_url: cfg.grafana_url,
+            hosts_job,
             grafana_dashboards: cfg.grafana_dashboards,
             error: None,
             scraper_health,
@@ -1357,9 +1409,56 @@ impl AppService {
     }
 }
 
+fn sanitize_prom_label_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn build_host_selector(hosts_job: Option<&str>) -> String {
+    let loopback_excl = r#"instance!~"localhost:.*|127\\.0\\.0\\.1:.*""#;
+    match hosts_job.and_then(sanitize_prom_label_value) {
+        Some(job) => format!(r#"job="{job}",{loopback_excl}"#),
+        None => loopback_excl.to_string(),
+    }
+}
+
+fn is_loopback_instance(instance: &str) -> bool {
+    let lower = instance.trim().to_ascii_lowercase();
+    lower.starts_with("localhost:")
+        || lower == "localhost"
+        || lower.starts_with("127.0.0.1:")
+        || lower == "127.0.0.1"
+        || lower.starts_with("[::1]:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_host_selector_and_filters_loopback_instances() {
+        assert_eq!(
+            build_host_selector(Some("homelab_hosts")),
+            r#"job="homelab_hosts",instance!~"localhost:.*|127\\.0\\.0\\.1:.*""#
+        );
+        assert_eq!(
+            build_host_selector(Some("bad\"job")),
+            r#"instance!~"localhost:.*|127\\.0\\.0\\.1:.*""#
+        );
+        assert!(is_loopback_instance("localhost:9100"));
+        assert!(is_loopback_instance("127.0.0.1:9100"));
+        assert!(!is_loopback_instance("10.0.0.29:9100"));
+    }
 
     #[test]
     fn normalizes_supported_ranges_and_ups_status_flags() {

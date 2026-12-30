@@ -14,6 +14,7 @@ export interface GrafanaDashboardLinks {
 export interface TelemetryObsConfig {
     prometheus_url: string | null;
     grafana_url: string | null;
+    hosts_job?: string | null;
     grafana_dashboards: GrafanaDashboardLinks;
 }
 
@@ -120,6 +121,7 @@ export interface TelemetryOverviewResponse {
     cached: boolean;
     prometheus_url: string | null;
     grafana_url: string | null;
+    hosts_job?: string | null;
     grafana_dashboards: GrafanaDashboardLinks;
     error: string | null;
     scraper_health: ScraperHealthSummary;
