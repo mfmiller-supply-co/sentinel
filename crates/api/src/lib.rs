@@ -478,15 +478,26 @@ pub fn build_router_with_guest_info(
         .route("/system/diagnostics", get(get_system_diagnostics))
         .route("/system/architecture", get(get_system_architecture))
         .route("/telemetry/ingest", post(post_telemetry_ingest))
+        .route(
+            "/telemetry/weather-station",
+            get(get_local_weather_stations).post(post_weather_station_ingest),
+        )
         .route("/telemetry/series", get(get_telemetry_series))
         .route("/network/clients", get(get_network_clients))
         .route(
             "/system/host-resources",
             get(host_resources::get_host_resources),
         )
+        .route("/system/homelab-pulse", get(get_homelab_pulse))
+        .route(
+            "/system/homelab-pulse/config",
+            get(get_homelab_pulse_config).put(put_homelab_pulse_config),
+        )
+        .route("/system/poe/power-cycle", post(post_poe_power_cycle))
         .route("/system/update/status", get(get_system_update_status))
         .route("/system/update/apply", post(post_system_update_apply))
         .route("/system/backup", post(post_system_backup))
+        .route("/system/backup/verify", post(post_system_backup_verify))
         .route(
             "/system/nas-backup",
             get(get_nas_backup)

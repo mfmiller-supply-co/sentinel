@@ -98,6 +98,9 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "runbook_list" => "Browsing Runbook index",
         "runbook_search" => "Searching Infrastructure Runbook",
         "runbook_read" => "Reading Runbook page",
+        "runbook_upsert" => "Proposing Runbook page update",
+        "get_homelab_pulse" => "Checking Homelab, Uptime Kuma & UPS pulse",
+        "power_cycle_poe_port" => "Power-cycling UniFi PoE port",
         _ => "Running Sentinel tool",
     }
 }

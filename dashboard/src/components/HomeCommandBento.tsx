@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+    BookOpen,
     ChevronRight,
     Flame,
+    Home,
     Lightbulb,
     Minus,
     MoonStar,
@@ -99,6 +101,24 @@ export function HomeCommandBento({
     const [editingLightId, setEditingLightId] = useState<string | null>(null);
     const [showAllRooms, setShowAllRooms] = useState(false);
     const [selectedCamId, setSelectedCamId] = useState<string | null>(null);
+    const [familyMode, setFamilyMode] = useState<boolean>(() => {
+        try {
+            return window.localStorage.getItem("sentinel:family-home-mode") === "1";
+        } catch {
+            return false;
+        }
+    });
+    const toggleFamilyMode = () => {
+        setFamilyMode((prev) => {
+            const next = !prev;
+            try {
+                window.localStorage.setItem("sentinel:family-home-mode", next ? "1" : "0");
+            } catch {
+                // ignore storage errors
+            }
+            return next;
+        });
+    };
     const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
@@ -429,23 +449,25 @@ export function HomeCommandBento({
                             </div>
                         )}
 
-                        <Link
-                            to="/overview"
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition hover:opacity-85 ${
-                                anyDegraded
-                                    ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
-                                    : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
-                            }`}
-                        >
-                            <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                    anyDegraded ? "bg-[var(--status-warn)]" : "bg-[var(--status-ok)]"
+                        {!familyMode && (
+                            <Link
+                                to="/overview"
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition hover:opacity-85 ${
+                                    anyDegraded
+                                        ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                        : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
                                 }`}
-                            />
-                            {anyDegraded ? "Needs attention" : "All healthy"}
-                        </Link>
+                            >
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                        anyDegraded ? "bg-[var(--status-warn)]" : "bg-[var(--status-ok)]"
+                                    }`}
+                                />
+                                {anyDegraded ? "Needs attention" : "All healthy"}
+                            </Link>
+                        )}
 
-                        {newLanDevicesCount > 0 && (
+                        {!familyMode && newLanDevicesCount > 0 && (
                             <button
                                 type="button"
                                 onClick={() => void navigate({ to: "/integrations" })}
@@ -454,6 +476,17 @@ export function HomeCommandBento({
                                 <Radar className="h-3 w-3" />
                                 {newLanDevicesCount} new on LAN
                             </button>
+                        )}
+
+                        {familyMode && (
+                            <Link
+                                to="/runbook/$slug"
+                                params={{ slug: "household-quickstart" }}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)]/60 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                            >
+                                <BookOpen className="h-3 w-3" />
+                                Household Guide
+                            </Link>
                         )}
                     </div>
 
@@ -550,13 +583,34 @@ export function HomeCommandBento({
 
                     <button
                         type="button"
-                        onClick={onEnterEditMode}
-                        title="Customize workspace widgets"
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        onClick={toggleFamilyMode}
+                        title={
+                            familyMode
+                                ? "Switch back to full dashboard view"
+                                : "Calm Family View (lights, climate, cameras & guide only)"
+                        }
+                        aria-pressed={familyMode}
+                        className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition ${
+                            familyMode
+                                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        }`}
                     >
-                        <Pencil className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Customize</span>
+                        <Home className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>{familyMode ? "Family View" : "Family"}</span>
                     </button>
+
+                    {!familyMode && (
+                        <button
+                            type="button"
+                            onClick={onEnterEditMode}
+                            title="Customize workspace widgets"
+                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                            <Pencil className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            <span>Customize</span>
+                        </button>
+                    )}
                 </div>
             </header>
 
@@ -856,59 +910,61 @@ export function HomeCommandBento({
             )}
 
             {/* 3. First-Class Quick Apps & Bookmarks Launcher (with real favicons & health dots) */}
-            <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} />
+            {!familyMode && <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} />}
 
             {/* 4. Inline Conversational Sentinel Agentic Loop Bar */}
             <HomeAgentInlineBar />
 
-            {/* 5. Quiet Infrastructure Status Ribbon */}
-            <div className="sentinel-surface-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[12px]">
-                <div className="flex flex-wrap items-center gap-3.5">
-                    {netDevices.length > 0 && (
+            {/* 5. Quiet Infrastructure Status Ribbon (hidden in calm Family View) */}
+            {!familyMode && (
+                <div className="sentinel-surface-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[12px]">
+                    <div className="flex flex-wrap items-center gap-3.5">
+                        {netDevices.length > 0 && (
+                            <Link
+                                to="/network"
+                                className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
+                            >
+                                <Network className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                                    {totalClients} online
+                                </span>
+                                {totalPoeWatts > 0 && (
+                                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                        · {totalPoeWatts.toFixed(0)}W PoE
+                                    </span>
+                                )}
+                            </Link>
+                        )}
                         <Link
-                            to="/network"
+                            to="/automations"
                             className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
                         >
-                            <Network className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                            <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                                {totalClients} online
+                            <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                {activeFlows}
                             </span>
-                            {totalPoeWatts > 0 && (
-                                <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                    · {totalPoeWatts.toFixed(0)}W PoE
-                                </span>
-                            )}
+                            <span className="text-[11.5px] text-[var(--text-muted)]">automations</span>
                         </Link>
-                    )}
-                    <Link
-                        to="/automations"
-                        className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
-                    >
-                        <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--text-primary)]">
-                            {activeFlows}
-                        </span>
-                        <span className="text-[11.5px] text-[var(--text-muted)]">automations</span>
-                    </Link>
-                </div>
+                    </div>
 
-                <div className="flex items-center gap-2.5">
-                    {offlineLightsCount > 0 && (
+                    <div className="flex items-center gap-2.5">
+                        {offlineLightsCount > 0 && (
+                            <Link
+                                to="/lights"
+                                className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]"
+                            >
+                                {offlineLightsCount} off-grid
+                            </Link>
+                        )}
                         <Link
-                            to="/lights"
-                            className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--status-warn)]"
+                            to="/system"
+                            className="text-[11.5px] font-medium text-[var(--text-muted)] transition hover:text-[var(--accent)]"
                         >
-                            {offlineLightsCount} off-grid
+                            System →
                         </Link>
-                    )}
-                    <Link
-                        to="/system"
-                        className="text-[11.5px] font-medium text-[var(--text-muted)] transition hover:text-[var(--accent)]"
-                    >
-                        System →
-                    </Link>
+                    </div>
                 </div>
-            </div>
+            )}
 
             {/* Per-Room Adjustment Drawer */}
             <LightControlDrawer

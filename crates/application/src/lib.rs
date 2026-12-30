@@ -5,6 +5,7 @@ pub mod ai_memory_modules;
 pub mod ai_tools_ext;
 pub mod demo_seed;
 pub mod devices_service;
+pub mod homelab_pulse;
 pub mod house_api;
 pub mod house_files;
 pub mod launcher_api;
@@ -51,6 +52,11 @@ pub use devices_service::{
     UpdateLinkedDeviceRequest, hash_session_token,
 };
 
+pub use homelab_pulse::{
+    HOMELAB_PULSE_PREF_KEY, HomelabPulseConfig, HomelabPulseResponse, NutUpsReadingView,
+    NutUpsTarget, PoeSwitchPortView, PowerCyclePoeRequest, PowerCyclePoeResponse,
+    ProxmoxPulseView, UptimeKumaProbeView, UptimeKumaPulseView,
+};
 pub use house_api::{
     CompleteMaintenanceTaskInput, CompleteMaintenanceTaskResult, CreateHouseCircuitInput,
     CreateMaintenanceEntryInput, ImportManualUrlInput, RecordObservationInput,
@@ -106,6 +112,6 @@ pub use vision_recognition::{
     VisionSampleView, VisionStatusResponse, VisionSubjectView,
 };
 pub use watchdog::{
-    WatchdogCheck, WatchdogHealActionResult, WatchdogHealRequest, WatchdogHealResponse,
-    WatchdogStatusResponse,
+    BACKUP_RESTORE_DRILL_PREF_KEY, BackupRestoreDrillReport, WatchdogCheck,
+    WatchdogHealActionResult, WatchdogHealRequest, WatchdogHealResponse, WatchdogStatusResponse,
 };

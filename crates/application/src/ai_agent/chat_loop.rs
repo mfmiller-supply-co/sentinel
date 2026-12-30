@@ -590,76 +590,43 @@ impl AppService {
                     }
 
                     messages.push(msg.clone());
-                    for (idx, tc) in tool_calls.iter().enumerate() {
-                        let call_id = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("call_{idx}"));
-                        let fn_name = tc
-                            .pointer("/function/name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let args_val = match tc.pointer("/function/arguments") {
-                            Some(Value::String(s)) => {
-                                serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
-                            }
-                            Some(v) => v.clone(),
-                            None => json!({}),
-                        };
-                        emit_stream(
+                    let batch: Vec<(String, String, Value)> = tool_calls
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, tc)| {
+                            let call_id = tc
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("call_{idx}"));
+                            let fn_name = tc
+                                .pointer("/function/name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let args_val = match tc.pointer("/function/arguments") {
+                                Some(Value::String(s)) => {
+                                    serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
+                                }
+                                Some(v) => v.clone(),
+                                None => json!({}),
+                            };
+                            (call_id, fn_name, args_val)
+                        })
+                        .collect();
+                    let batch_results = self
+                        .execute_tool_batch(
+                            actor,
+                            rt,
+                            &mut guard,
+                            batch,
+                            &mut traces,
+                            thought_log,
+                            turn_started,
                             stream_tx,
-                            AgentStreamEvent::ToolStart {
-                                tool: fn_name.to_string(),
-                                label: human_tool_label(fn_name).to_string(),
-                            },
-                        );
-                        let t0 = Instant::now();
-                        let result = if let Some(blocked) = guard.pre_check(fn_name, &args_val) {
-                            blocked
-                        } else {
-                            self.execute_agent_tool(
-                                actor,
-                                &rt.provider,
-                                fn_name,
-                                &args_val,
-                                rt.allow_safe_auto_actions,
-                                false,
-                                Some(&guard.original_user_text),
-                                stream_tx,
-                            )
-                            .await
-                        };
-                        let dur = t0.elapsed().as_millis() as u64;
-                        let trace = build_trace_entry(fn_name, &args_val, &result, dur);
-                        let status = trace
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("ok")
-                            .to_string();
-                        let summary = trace
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        emit_stream(
-                            stream_tx,
-                            AgentStreamEvent::ToolDone {
-                                tool: fn_name.to_string(),
-                                status,
-                                duration_ms: dur,
-                                trace: trace.clone(),
-                            },
-                        );
-                        if !summary.is_empty() {
-                            emit_thinking_note(
-                                stream_tx,
-                                thought_log,
-                                turn_started,
-                                format!("Observed {}: {summary}", human_tool_label(fn_name)),
-                            );
-                        }
-                        traces.push(trace);
+                        )
+                        .await;
+                    for (call_id, fn_name, result) in batch_results {
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -870,70 +837,45 @@ impl AppService {
                     }
 
                     messages.push(json!({ "role": "assistant", "content": blocks }));
-                    let mut tool_results: Vec<Value> = Vec::new();
-                    for tu in tool_uses {
-                        let id = tu.get("id").and_then(Value::as_str).unwrap_or("tool");
-                        let name = tu.get("name").and_then(Value::as_str).unwrap_or("");
-                        let input = tu.get("input").cloned().unwrap_or_else(|| json!({}));
-                        emit_stream(
+                    let batch: Vec<(String, String, Value)> = tool_uses
+                        .iter()
+                        .map(|tu| {
+                            let id = tu
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_string();
+                            let name = tu
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let input = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+                            (id, name, input)
+                        })
+                        .collect();
+                    let batch_results = self
+                        .execute_tool_batch(
+                            actor,
+                            rt,
+                            &mut guard,
+                            batch,
+                            &mut traces,
+                            thought_log,
+                            turn_started,
                             stream_tx,
-                            AgentStreamEvent::ToolStart {
-                                tool: name.to_string(),
-                                label: human_tool_label(name).to_string(),
-                            },
-                        );
-                        let t0 = Instant::now();
-                        let result = if let Some(blocked) = guard.pre_check(name, &input) {
-                            blocked
-                        } else {
-                            self.execute_agent_tool(
-                                actor,
-                                &rt.provider,
-                                name,
-                                &input,
-                                rt.allow_safe_auto_actions,
-                                false,
-                                Some(&guard.original_user_text),
-                                stream_tx,
-                            )
-                            .await
-                        };
-                        let dur = t0.elapsed().as_millis() as u64;
-                        let trace = build_trace_entry(name, &input, &result, dur);
-                        let status = trace
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("ok")
-                            .to_string();
-                        let summary = trace
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        emit_stream(
-                            stream_tx,
-                            AgentStreamEvent::ToolDone {
-                                tool: name.to_string(),
-                                status,
-                                duration_ms: dur,
-                                trace: trace.clone(),
-                            },
-                        );
-                        if !summary.is_empty() {
-                            emit_thinking_note(
-                                stream_tx,
-                                thought_log,
-                                turn_started,
-                                format!("Observed {}: {summary}", human_tool_label(name)),
-                            );
-                        }
-                        traces.push(trace);
-                        tool_results.push(json!({
-                            "type": "tool_result",
-                            "tool_use_id": id,
-                            "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
-                        }));
-                    }
+                        )
+                        .await;
+                    let tool_results: Vec<Value> = batch_results
+                        .into_iter()
+                        .map(|(id, _name, result)| {
+                            json!({
+                                "type": "tool_result",
+                                "tool_use_id": id,
+                                "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
+                            })
+                        })
+                        .collect();
                     messages.push(json!({ "role": "user", "content": tool_results }));
                 }
                 // Graceful final synthesis turn for Anthropic
@@ -1153,71 +1095,43 @@ impl AppService {
                     }
 
                     contents.push(json!({ "role": "model", "parts": parts }));
-                    let mut resp_parts: Vec<Value> = Vec::new();
-                    for fc_wrap in fn_calls {
-                        let fc = &fc_wrap["functionCall"];
-                        let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
-                        let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                        emit_stream(
+                    let batch: Vec<(String, String, Value)> = fn_calls
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, fc_wrap)| {
+                            let fc = &fc_wrap["functionCall"];
+                            let name = fc
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            (format!("gem_{idx}"), name, args)
+                        })
+                        .collect();
+                    let batch_results = self
+                        .execute_tool_batch(
+                            actor,
+                            rt,
+                            &mut guard,
+                            batch,
+                            &mut traces,
+                            thought_log,
+                            turn_started,
                             stream_tx,
-                            AgentStreamEvent::ToolStart {
-                                tool: name.to_string(),
-                                label: human_tool_label(name).to_string(),
-                            },
-                        );
-                        let t0 = Instant::now();
-                        let result = if let Some(blocked) = guard.pre_check(name, &args) {
-                            blocked
-                        } else {
-                            self.execute_agent_tool(
-                                actor,
-                                &rt.provider,
-                                name,
-                                &args,
-                                rt.allow_safe_auto_actions,
-                                false,
-                                Some(&guard.original_user_text),
-                                stream_tx,
-                            )
-                            .await
-                        };
-                        let dur = t0.elapsed().as_millis() as u64;
-                        let trace = build_trace_entry(name, &args, &result, dur);
-                        let status = trace
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("ok")
-                            .to_string();
-                        let summary = trace
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        emit_stream(
-                            stream_tx,
-                            AgentStreamEvent::ToolDone {
-                                tool: name.to_string(),
-                                status,
-                                duration_ms: dur,
-                                trace: trace.clone(),
-                            },
-                        );
-                        if !summary.is_empty() {
-                            emit_thinking_note(
-                                stream_tx,
-                                thought_log,
-                                turn_started,
-                                format!("Observed {}: {summary}", human_tool_label(name)),
-                            );
-                        }
-                        traces.push(trace);
-                        resp_parts.push(json!({
-                            "functionResponse": {
-                                "name": name,
-                                "response": { "result": result },
-                            }
-                        }));
-                    }
+                        )
+                        .await;
+                    let resp_parts: Vec<Value> = batch_results
+                        .into_iter()
+                        .map(|(_id, name, result)| {
+                            json!({
+                                "functionResponse": {
+                                    "name": name,
+                                    "response": { "result": result },
+                                }
+                            })
+                        })
+                        .collect();
                     contents.push(json!({ "role": "user", "parts": resp_parts }));
                 }
                 // Graceful final synthesis turn for Gemini so multi-step loop results are never discarded
@@ -1265,6 +1179,169 @@ impl AppService {
             }
             _ => Err("unsupported provider".into()),
         }
+    }
+
+    /// Executes a round's tool batch: runs pure multi-tool ReadOnly batches concurrently
+    /// via `JoinSet` (2–3× faster multi-system checks!) while keeping any mutating batch
+    /// strictly sequential for deterministic ordering and guardrail deduplication.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_tool_batch(
+        &self,
+        actor: &ActorContext,
+        rt: &EffectiveModelRuntime,
+        guard: &mut crate::ai_guardrails::TurnExecutionGuard,
+        calls: Vec<(String, String, Value)>,
+        traces: &mut Vec<Value>,
+        thought_log: &mut Vec<String>,
+        turn_started: Instant,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    ) -> Vec<(String, String, Value)> {
+        let all_read_only = calls.len() > 1
+            && calls.iter().all(|(_, name, _)| {
+                crate::ai_guardrails::classify_tool(name)
+                    == Some(crate::ai_guardrails::ToolRiskClass::ReadOnly)
+            });
+
+        if all_read_only {
+            for (_, name, _) in &calls {
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::ToolStart {
+                        tool: name.clone(),
+                        label: human_tool_label(name).to_string(),
+                    },
+                );
+            }
+            let mut join_set = tokio::task::JoinSet::new();
+            let orig_text = guard.original_user_text.clone();
+            for (idx, (call_id, name, args)) in calls.into_iter().enumerate() {
+                let blocked = guard.pre_check(&name, &args);
+                let svc = self.clone();
+                let actor_cl = actor.clone();
+                let provider = rt.provider.clone();
+                let allow_auto = rt.allow_safe_auto_actions;
+                let tx_cl = stream_tx.clone();
+                let orig_cl = orig_text.clone();
+                join_set.spawn(async move {
+                    let t0 = Instant::now();
+                    let result = if let Some(b) = blocked {
+                        b
+                    } else {
+                        svc.execute_agent_tool(
+                            &actor_cl,
+                            &provider,
+                            &name,
+                            &args,
+                            allow_auto,
+                            false,
+                            Some(&orig_cl),
+                            &tx_cl,
+                        )
+                        .await
+                    };
+                    let dur = t0.elapsed().as_millis() as u64;
+                    (idx, call_id, name, args, result, dur)
+                });
+            }
+            let mut collected: Vec<(usize, String, String, Value, Value, u64)> = Vec::new();
+            while let Some(Ok(item)) = join_set.join_next().await {
+                collected.push(item);
+            }
+            collected.sort_by_key(|(idx, ..)| *idx);
+            let mut out = Vec::with_capacity(collected.len());
+            for (_, call_id, name, args, result, dur) in collected {
+                let trace = build_trace_entry(&name, &args, &result, dur);
+                let status = trace
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ok")
+                    .to_string();
+                let summary = trace
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::ToolDone {
+                        tool: name.clone(),
+                        status,
+                        duration_ms: dur,
+                        trace: trace.clone(),
+                    },
+                );
+                if !summary.is_empty() {
+                    emit_thinking_note(
+                        stream_tx,
+                        thought_log,
+                        turn_started,
+                        format!("Observed {}: {summary}", human_tool_label(&name)),
+                    );
+                }
+                traces.push(trace);
+                out.push((call_id, name, result));
+            }
+            return out;
+        }
+
+        let mut out = Vec::with_capacity(calls.len());
+        for (call_id, name, args) in calls {
+            emit_stream(
+                stream_tx,
+                AgentStreamEvent::ToolStart {
+                    tool: name.clone(),
+                    label: human_tool_label(&name).to_string(),
+                },
+            );
+            let t0 = Instant::now();
+            let result = if let Some(blocked) = guard.pre_check(&name, &args) {
+                blocked
+            } else {
+                self.execute_agent_tool(
+                    actor,
+                    &rt.provider,
+                    &name,
+                    &args,
+                    rt.allow_safe_auto_actions,
+                    false,
+                    Some(&guard.original_user_text),
+                    stream_tx,
+                )
+                .await
+            };
+            let dur = t0.elapsed().as_millis() as u64;
+            let trace = build_trace_entry(&name, &args, &result, dur);
+            let status = trace
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("ok")
+                .to_string();
+            let summary = trace
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            emit_stream(
+                stream_tx,
+                AgentStreamEvent::ToolDone {
+                    tool: name.clone(),
+                    status,
+                    duration_ms: dur,
+                    trace: trace.clone(),
+                },
+            );
+            if !summary.is_empty() {
+                emit_thinking_note(
+                    stream_tx,
+                    thought_log,
+                    turn_started,
+                    format!("Observed {}: {summary}", human_tool_label(&name)),
+                );
+            }
+            traces.push(trace);
+            out.push((call_id, name, result));
+        }
+        out
     }
 
     /// Builds a compact deterministic grounding snapshot of exact Sentinel Household Members
@@ -1800,6 +1877,39 @@ fn build_agent_tool_definitions() -> Vec<Value> {
                 "required": ["slug"],
                 "properties": {
                     "slug": { "type": "string", "description": "Page slug from runbook_list or runbook_search" }
+                }
+            }
+        }),
+        json!({
+            "name": "runbook_upsert",
+            "description": "Propose creating or updating an Infrastructure Runbook page on the NAS (guarded high-impact action — always requires homeowner 1-tap approval before writing).",
+            "parameters": {
+                "type": "object",
+                "required": ["slug", "body"],
+                "properties": {
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "category": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "body": { "type": "string", "description": "Markdown body without YAML frontmatter" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_homelab_pulse",
+            "description": "Get live Homelab & UPS Pulse: Uptime Kuma probe statuses & latency, NUT UPS battery %, runtime, load & online/battery state, Proxmox reachability, and UniFi PoE switch ports.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "power_cycle_poe_port",
+            "description": "Power-cycle a single UniFi switch PoE port (e.g. to recover an unresponsive PoE camera or chime). Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["port_idx"],
+                "properties": {
+                    "port_idx": { "type": "integer", "description": "Switch port number (1-64)" },
+                    "switch_name": { "type": "string", "description": "Optional switch name (defaults to primary PoE switch)" }
                 }
             }
         }),

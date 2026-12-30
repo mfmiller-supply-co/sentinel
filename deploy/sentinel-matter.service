@@ -12,6 +12,10 @@ Environment=SENTINEL_MATTER_STORAGE_DIR=%h/.local/share/sentinel/matter
 ExecStart=/usr/bin/env node %h/.local/share/sentinel/sentinel-matter/dist/index.js
 Restart=always
 RestartSec=3
+MemoryHigh=384M
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=128
 
 [Install]
 WantedBy=default.target

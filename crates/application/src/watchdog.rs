@@ -17,6 +17,20 @@ use sentinel_core::{
 
 use crate::service::AppService;
 
+pub const BACKUP_RESTORE_DRILL_PREF_KEY: &str = "backup.restore_drill_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BackupRestoreDrillReport {
+    pub verified_at: DateTime<Utc>,
+    pub ok: bool,
+    pub integrity: String,
+    pub snapshot_bytes: u64,
+    pub resources_count: i64,
+    pub integrations_count: i64,
+    pub automations_count: i64,
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct WatchdogCheck {
     pub id: String,
@@ -87,7 +101,7 @@ impl AppService {
             .map(|m| m.len())
             .unwrap_or(0);
 
-        let checks = evaluate_watchdog_checks(
+        let mut checks = evaluate_watchdog_checks(
             now,
             &diag.database.integrity,
             diag.database.file_size_bytes,
@@ -97,6 +111,56 @@ impl AppService {
             &runs,
             nas_cfg.as_ref(),
         );
+
+        let drill_report = self
+            .store()
+            .get_preference(BACKUP_RESTORE_DRILL_PREF_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<BackupRestoreDrillReport>(v).ok());
+        checks.push(match drill_report {
+            Some(rep) if rep.ok => {
+                let age_days = (now - rep.verified_at).num_days();
+                WatchdogCheck {
+                    id: "restore_drill".into(),
+                    label: "Verified Backup Restore Drill".into(),
+                    status: if age_days > 14 { "warn" } else { "ok" }.into(),
+                    summary: format!(
+                        "Integrity OK · {} resources, {} integrations ({} ms)",
+                        rep.resources_count, rep.integrations_count, rep.duration_ms
+                    ),
+                    detail: Some(format!(
+                        "Last verified {} ({:.2} MB snapshot)",
+                        rep.verified_at.format("%Y-%m-%d %H:%M UTC"),
+                        (rep.snapshot_bytes as f64) / (1024.0 * 1024.0)
+                    )),
+                    healable: false,
+                }
+            }
+            Some(rep) => WatchdogCheck {
+                id: "restore_drill".into(),
+                label: "Verified Backup Restore Drill".into(),
+                status: "critical".into(),
+                summary: format!("Restore drill failed: {}", rep.integrity),
+                detail: Some(format!(
+                    "Checked {}",
+                    rep.verified_at.format("%Y-%m-%d %H:%M UTC")
+                )),
+                healable: false,
+            },
+            None => WatchdogCheck {
+                id: "restore_drill".into(),
+                label: "Verified Backup Restore Drill".into(),
+                status: "warn".into(),
+                summary: "No verified restore drill recorded yet".into(),
+                detail: Some(
+                    "Run a 1-click SQLite backup restore drill to verify PRAGMA integrity_check on an independent snapshot."
+                        .into(),
+                ),
+                healable: false,
+            },
+        });
 
         let has_critical = checks.iter().any(|c| c.status == "critical");
         let has_warn = checks.iter().any(|c| c.status == "warn");
@@ -211,6 +275,42 @@ impl AppService {
             actions,
             status_after,
         })
+    }
+
+    /// Creates an online `VACUUM INTO` snapshot copy, opens it independently, runs
+    /// `PRAGMA integrity_check` + table row counts, cleans up the temp file, and persists the report.
+    pub async fn run_backup_restore_drill(
+        &self,
+        actor: &ActorContext,
+    ) -> DomainResult<BackupRestoreDrillReport> {
+        if !actor.has_scope(PermissionScope::Admin) && !actor.has_scope(PermissionScope::Control) {
+            return Err(sentinel_core::DomainError::Forbidden(
+                "Control or Admin scope required to run backup restore drill".into(),
+            ));
+        }
+        let drill = self
+            .store()
+            .database()
+            .verify_backup_restore_drill()
+            .await
+            .map_err(|e| sentinel_core::DomainError::Internal(e.to_string()))?;
+        let report = BackupRestoreDrillReport {
+            verified_at: Utc::now(),
+            ok: drill.ok,
+            integrity: drill.integrity,
+            snapshot_bytes: drill.snapshot_bytes,
+            resources_count: drill.resources_count,
+            integrations_count: drill.integrations_count,
+            automations_count: drill.automations_count,
+            duration_ms: drill.duration_ms,
+        };
+        if let Ok(val) = serde_json::to_value(&report) {
+            let _ = self
+                .store()
+                .set_preference(BACKUP_RESTORE_DRILL_PREF_KEY.to_string(), val)
+                .await;
+        }
+        Ok(report)
     }
 }
 

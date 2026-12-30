@@ -25,7 +25,10 @@ pub use policy_repo::{
     NewAccessRequestRecord, NewDeviceEnrollmentRecord, PolicyConditions, PolicyTimeWindow,
     UpdateAccessPolicyPatch, UpdateDeviceTrustPatch,
 };
-pub use pool::{Database, DatabaseConfig, DatabaseDiagnostics, StorageError, StorageResult};
+pub use pool::{
+    BackupRestoreDrillResult, Database, DatabaseConfig, DatabaseDiagnostics, StorageError,
+    StorageResult,
+};
 pub use repositories::{
     AdminUserRecord, AuditRecord, HomeKitBridgeRecord, HomeKitPairingRecord,
     HomeKitPublishedAccessory, LinkedDeviceRecord, NewVisionEventMatch, NewVisionSample,

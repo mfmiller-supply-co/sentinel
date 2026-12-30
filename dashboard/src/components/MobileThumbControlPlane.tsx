@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
     ChevronDown,
+    ChevronRight,
     Flame,
     Minus,
     MoonStar,
@@ -94,6 +95,25 @@ export function MobileThumbControlPlane({
     const [editingLightId, setEditingLightId] = useState<string | null>(null);
     const [showAllLights, setShowAllLights] = useState(false);
     const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
+    const [familyMode, setFamilyMode] = useState<boolean>(() => {
+        try {
+            return window.localStorage.getItem("sentinel:family-home-mode") === "1";
+        } catch {
+            return false;
+        }
+    });
+    const toggleFamilyMode = () => {
+        hapticTap("light");
+        setFamilyMode((prev) => {
+            const next = !prev;
+            try {
+                window.localStorage.setItem("sentinel:family-home-mode", next ? "1" : "0");
+            } catch {
+                // ignore storage errors
+            }
+            return next;
+        });
+    };
 
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
     const { data: launcherApps = [] } = useQuery(sentinelQueries.launcherApps(false));
@@ -370,30 +390,45 @@ export function MobileThumbControlPlane({
                     </div>
                 </div>
 
-                {anyLit ? (
+                <div className="flex shrink-0 items-center gap-1.5">
                     <button
                         type="button"
-                        onClick={() => void handleAllLightsOff()}
-                        className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-3 text-[12px] font-semibold text-[var(--status-warn)] transition active:scale-95"
+                        onClick={toggleFamilyMode}
+                        aria-pressed={familyMode}
+                        className={`inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
+                            familyMode
+                                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        }`}
                     >
-                        <Power className="h-3.5 w-3.5" />
-                        <span>All Off</span>
+                        <span>{familyMode ? "Family" : "Full"}</span>
                     </button>
-                ) : (
-                    cameras.length > 0 && (
+
+                    {anyLit ? (
                         <button
                             type="button"
-                            onClick={() => {
-                                hapticTap("light");
-                                void navigate({ to: "/security" });
-                            }}
-                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                            onClick={() => void handleAllLightsOff()}
+                            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)] px-3 text-[12px] font-semibold text-[var(--status-warn)] transition active:scale-95"
                         >
-                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
-                            <span>{cameras.length} Cams</span>
+                            <Power className="h-3.5 w-3.5" />
+                            <span>All Off</span>
                         </button>
-                    )
-                )}
+                    ) : (
+                        cameras.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    hapticTap("light");
+                                    void navigate({ to: "/security" });
+                                }}
+                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                            >
+                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />
+                                <span>{cameras.length} Cams</span>
+                            </button>
+                        )
+                    )}
+                </div>
             </div>
 
             {/* 2. Upper Glance Zone: Swipeable Live Camera Strip with Visual Memory Identity Pills */}
@@ -624,8 +659,31 @@ export function MobileThumbControlPlane({
                 </div>
             )}
 
-            {/* 5. Compact Quick Apps & Bookmarks Grid with real favicons */}
-            <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} compact />
+            {/* 5. Compact Quick Apps & Bookmarks Grid (or calm Household Guide card in Family View) */}
+            {familyMode ? (
+                <button
+                    type="button"
+                    onClick={() =>
+                        void navigate({
+                            to: "/runbook/$slug",
+                            params: { slug: "household-quickstart" },
+                        })
+                    }
+                    className="sentinel-surface-card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-left transition active:scale-[0.99]"
+                >
+                    <div>
+                        <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                            Household Quick Start Guide
+                        </div>
+                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                            Plain-English Wi-Fi, Plex, cameras &amp; house cheat sheet
+                        </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                </button>
+            ) : (
+                <HomeAppLauncherCard apps={launcherApps} onOpenAddApp={onOpenAddApp} compact />
+            )}
 
             {/* 6. Compact Inline Sentinel Agent Quick-Ask Bar */}
             <HomeAgentInlineBar compact />

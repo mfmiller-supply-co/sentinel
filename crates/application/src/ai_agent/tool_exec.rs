@@ -1802,6 +1802,143 @@ impl AppService {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "runbook_upsert" => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let summary_label = format!(
+                    "Update Runbook page '{}'",
+                    title
+                        .as_deref()
+                        .or(slug.as_deref())
+                        .unwrap_or("new-page")
+                );
+                if !explicit_approval {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "runbook_upsert",
+                        "arguments": args,
+                        "summary": summary_label,
+                    });
+                }
+                let tags = args.get("tags").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                });
+                let req = crate::runbook::UpsertRunbookPageRequest {
+                    slug: slug.clone(),
+                    filename: args
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    title,
+                    category: args
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    order: args
+                        .get("order")
+                        .and_then(Value::as_i64)
+                        .map(|n| n as i32),
+                    summary: args
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    tags,
+                    body: args.get("body").and_then(Value::as_str).map(str::to_string),
+                    raw_markdown: args
+                        .get("raw_markdown")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                };
+                match self.runbook_upsert_page(actor, slug.as_deref(), req).await {
+                    Ok(saved) => json!({
+                        "ok": true,
+                        "slug": saved.slug,
+                        "filename": saved.filename,
+                        "title": saved.title,
+                        "updated": saved.updated,
+                        "summary": format!("Saved Runbook page “{}” ({})", saved.title, saved.filename),
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "get_homelab_pulse" => match self.get_homelab_pulse(actor).await {
+                Ok(pulse) => {
+                    let summary = format!(
+                        "Uptime Kuma {}/{} up · {} UPS · {} PoE ports",
+                        pulse.uptime_kuma.up_count,
+                        pulse.uptime_kuma.probes.len(),
+                        pulse.ups_units.len(),
+                        pulse.poe_ports.len()
+                    );
+                    json!({
+                        "ok": true,
+                        "summary": summary,
+                        "uptime_kuma": pulse.uptime_kuma,
+                        "ups_units": pulse.ups_units,
+                        "proxmox": pulse.proxmox,
+                        "poe_ports": pulse.poe_ports,
+                    })
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
+            "power_cycle_poe_port" => {
+                let port_idx = args.get("port_idx").and_then(Value::as_u64).unwrap_or(0);
+                let switch_name = args
+                    .get("switch_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if port_idx == 0 {
+                    return json!({ "error": "port_idx (1..=64) is required" });
+                }
+                if !explicit_approval {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "power_cycle_poe_port",
+                        "arguments": args,
+                        "summary": format!(
+                            "Power-cycle PoE Port {port_idx}{}",
+                            switch_name
+                                .as_deref()
+                                .map(|s| format!(" on {s}"))
+                                .unwrap_or_default()
+                        ),
+                    });
+                }
+                let req = crate::PowerCyclePoeRequest {
+                    switch_resource_id: args
+                        .get("switch_resource_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    switch_name,
+                    port_idx,
+                };
+                match self.power_cycle_poe_port(actor, req).await {
+                    Ok(res) => json!({
+                        "ok": true,
+                        "switch_name": res.switch_name,
+                        "port_idx": res.port_idx,
+                        "summary": res.message,
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
             other => {
                 if let Some(ext_res) = self
                     .execute_extended_agent_tool(

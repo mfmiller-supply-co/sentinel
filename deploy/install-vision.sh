@@ -69,6 +69,11 @@ Environment=SENTINEL_VISION_CACHE_DIR=$CACHE_DIR
 ExecStart=$(command -v node) $INSTALL_DIR/dist/index.js
 Restart=always
 RestartSec=3
+MemoryHigh=768M
+MemoryMax=1280M
+CPUQuota=200%
+TasksMax=128
+Nice=10
 
 [Install]
 WantedBy=default.target

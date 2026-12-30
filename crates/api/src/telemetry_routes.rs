@@ -359,3 +359,235 @@ pub(crate) async fn get_network_clients(
         updated_at: Utc::now(),
     }))
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LocalWeatherStationIngestRequest {
+    pub station_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub temperature_f: Option<f64>,
+    #[serde(default)]
+    pub humidity_pct: Option<f64>,
+    #[serde(default)]
+    pub pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub wind_mph: Option<f64>,
+    #[serde(default)]
+    pub wind_gust_mph: Option<f64>,
+    #[serde(default)]
+    pub wind_dir_deg: Option<f64>,
+    #[serde(default)]
+    pub rain_in_hr: Option<f64>,
+    #[serde(default)]
+    pub lux: Option<f64>,
+    #[serde(default)]
+    pub uv_index: Option<f64>,
+    #[serde(default)]
+    pub poe_watts: Option<f64>,
+    #[serde(default)]
+    pub battery_pct: Option<f64>,
+    #[serde(default)]
+    pub rssi_dbm: Option<f64>,
+    #[serde(default)]
+    pub firmware: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LocalWeatherStationRecord {
+    pub station_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    pub last_seen_at: DateTime<Utc>,
+    #[serde(default)]
+    pub temperature_f: Option<f64>,
+    #[serde(default)]
+    pub humidity_pct: Option<f64>,
+    #[serde(default)]
+    pub pressure_hpa: Option<f64>,
+    #[serde(default)]
+    pub wind_mph: Option<f64>,
+    #[serde(default)]
+    pub wind_gust_mph: Option<f64>,
+    #[serde(default)]
+    pub wind_dir_deg: Option<f64>,
+    #[serde(default)]
+    pub rain_in_hr: Option<f64>,
+    #[serde(default)]
+    pub lux: Option<f64>,
+    #[serde(default)]
+    pub uv_index: Option<f64>,
+    #[serde(default)]
+    pub poe_watts: Option<f64>,
+    #[serde(default)]
+    pub battery_pct: Option<f64>,
+    #[serde(default)]
+    pub rssi_dbm: Option<f64>,
+    #[serde(default)]
+    pub firmware: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LocalWeatherStationIngestResponse {
+    pub ok: bool,
+    pub station_id: String,
+    pub accepted_metrics: usize,
+    pub received_at: DateTime<Utc>,
+}
+
+const LOCAL_WEATHER_STATIONS_PREF_KEY: &str = "local.weather_stations_v1";
+
+pub(crate) async fn get_local_weather_stations(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Vec<LocalWeatherStationRecord>>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let stations = state
+        .app
+        .store()
+        .get_preference(LOCAL_WEATHER_STATIONS_PREF_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<Vec<LocalWeatherStationRecord>>(v).ok())
+        .unwrap_or_default();
+    Ok(Json(stations))
+}
+
+pub(crate) async fn post_weather_station_ingest(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<LocalWeatherStationIngestRequest>,
+) -> Result<Json<LocalWeatherStationIngestResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let station_id = req.station_id.trim().to_string();
+    if station_id.is_empty() || station_id.len() > 64 {
+        return Err(ApiError::from_domain(
+            DomainError::Validation("station_id must be 1–64 characters".into()),
+            corr,
+        ));
+    }
+
+    let now = Utc::now();
+    let station_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&station_id)
+        .to_string();
+
+    let mut base_tags = BTreeMap::new();
+    base_tags.insert("station_id".into(), station_id.clone());
+    base_tags.insert("station_name".into(), station_name.clone());
+    base_tags.insert("station_type".into(), "sentinel_poe".into());
+    if let Some(ref loc) = req.location
+        && !loc.trim().is_empty()
+    {
+        base_tags.insert("location".into(), loc.trim().to_string());
+    }
+
+    let numeric_fields: [(&str, Option<f64>, &str); 12] = [
+        ("weather.temperature_f", req.temperature_f, "°F"),
+        ("weather.humidity_pct", req.humidity_pct, "%"),
+        ("weather.pressure_hpa", req.pressure_hpa, "hPa"),
+        ("weather.wind_mph", req.wind_mph, "mph"),
+        ("weather.wind_gust_mph", req.wind_gust_mph, "mph"),
+        ("weather.wind_dir_deg", req.wind_dir_deg, "deg"),
+        ("weather.rain_in_hr", req.rain_in_hr, "in/hr"),
+        ("weather.lux", req.lux, "lux"),
+        ("weather.uv_index", req.uv_index, "uv"),
+        ("power.poe_watts", req.poe_watts, "W"),
+        ("device.battery_pct", req.battery_pct, "%"),
+        ("network.rssi_dbm", req.rssi_dbm, "dBm"),
+    ];
+
+    let mut samples = Vec::new();
+    for (metric, val_opt, unit) in numeric_fields {
+        if let Some(v) = val_opt
+            && v.is_finite()
+        {
+            samples.push(
+                TelemetrySample::new(
+                    "sentinel_poe_weather",
+                    canonicalize_metric_name(metric),
+                    MetricValue::Number(v),
+                )
+                .with_ts(now)
+                .with_unit(unit)
+                .with_tags(base_tags.clone()),
+            );
+        }
+    }
+
+    let accepted_metrics = if samples.is_empty() {
+        0
+    } else {
+        state
+            .app
+            .ingest_telemetry(&actor, samples)
+            .await
+            .map_err(|e| ApiError::from_domain(e, corr))?
+            .len()
+    };
+
+    let mut stations = state
+        .app
+        .store()
+        .get_preference(LOCAL_WEATHER_STATIONS_PREF_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<Vec<LocalWeatherStationRecord>>(v).ok())
+        .unwrap_or_default();
+
+    let rec = LocalWeatherStationRecord {
+        station_id: station_id.clone(),
+        name: station_name,
+        location: req
+            .location
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        last_seen_at: now,
+        temperature_f: req.temperature_f,
+        humidity_pct: req.humidity_pct,
+        pressure_hpa: req.pressure_hpa,
+        wind_mph: req.wind_mph,
+        wind_gust_mph: req.wind_gust_mph,
+        wind_dir_deg: req.wind_dir_deg,
+        rain_in_hr: req.rain_in_hr,
+        lux: req.lux,
+        uv_index: req.uv_index,
+        poe_watts: req.poe_watts,
+        battery_pct: req.battery_pct,
+        rssi_dbm: req.rssi_dbm,
+        firmware: req
+            .firmware
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    };
+    if let Some(existing) = stations.iter_mut().find(|s| s.station_id == station_id) {
+        *existing = rec;
+    } else {
+        stations.push(rec);
+    }
+    if let Ok(val) = serde_json::to_value(&stations) {
+        let _ = state
+            .app
+            .store()
+            .set_preference(LOCAL_WEATHER_STATIONS_PREF_KEY.to_string(), val)
+            .await;
+    }
+
+    Ok(Json(LocalWeatherStationIngestResponse {
+        ok: true,
+        station_id,
+        accepted_metrics,
+        received_at: now,
+    }))
+}

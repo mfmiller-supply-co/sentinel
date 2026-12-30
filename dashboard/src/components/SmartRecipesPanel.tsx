@@ -298,6 +298,48 @@ export function SmartRecipesPanel() {
                     ];
                 },
             },
+            {
+                key: "recipe:bedtime-wind-down",
+                title: "Bedtime Wind-Down (9:30 PM)",
+                summary:
+                    "At 9:30 PM, switch exterior/porch lights off and set thermostats to a calm 67°F overnight sleep target.",
+                icon: "quiet",
+                available: Boolean(porchLight || thermostats.length > 0),
+                build: () => {
+                    const now = new Date().toISOString();
+                    return [
+                        {
+                            id: generateUuid(),
+                            name: "Bedtime Wind-Down · 9:30 PM",
+                            description: "recipe:bedtime-wind-down",
+                            enabled: true,
+                            triggers: [{ type: "schedule", expression: "30 21 * * *" }],
+                            conditions: [],
+                            actions: [
+                                ...(porchLight
+                                    ? [
+                                          {
+                                              type: "invoke_command" as const,
+                                              command_name: "switch.set_state",
+                                              resource_id: porchLight.id,
+                                              input: { on: false },
+                                          },
+                                      ]
+                                    : []),
+                                ...thermostats.map((t) => ({
+                                    type: "invoke_command" as const,
+                                    command_name: "climate.set_target_temperature",
+                                    resource_id: t.id,
+                                    input: { target_temp_f: 67 },
+                                })),
+                            ],
+                            policy,
+                            created_at: now,
+                            updated_at: now,
+                        },
+                    ];
+                },
+            },
         ];
     }, [alertLamp, doorbells, frontDoor, lightTargets, porchLight, thermostats]);
 

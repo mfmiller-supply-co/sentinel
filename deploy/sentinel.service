@@ -21,7 +21,10 @@ PrivateTmp=true
 ReadWritePaths=/var/lib/sentinel
 CapabilityBoundingSet=
 AmbientCapabilities=
-MemoryMax=512M
+MemoryHigh=1536M
+MemoryMax=2G
+CPUQuota=300%
+TasksMax=512
 
 [Install]
 WantedBy=multi-user.target

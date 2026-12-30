@@ -952,6 +952,45 @@ impl AppService {
             return Vec::new();
         };
 
+        // Event-gated ONNX backpressure: dedupe rapid motion bursts per camera (6s cooldown)
+        // and cap concurrent ONNX sidecar embedding calls to 2 so camera storms never starve the host.
+        static VISION_COOLDOWNS: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+        > = std::sync::OnceLock::new();
+        static VISION_SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+
+        {
+            let map_lock = VISION_COOLDOWNS.get_or_init(|| {
+                std::sync::Mutex::new(std::collections::HashMap::new())
+            });
+            if let Ok(mut map) = map_lock.lock() {
+                let key = format!("{rid}:{norm_fallback}");
+                let now_inst = std::time::Instant::now();
+                if let Some(prev) = map.get(&key)
+                    && now_inst.duration_since(*prev) < std::time::Duration::from_secs(6)
+                {
+                    debug!(
+                        resource_id = %rid,
+                        event_id = %event_id,
+                        "Skipping bursty vision inference within 6s per-camera cooldown"
+                    );
+                    return Vec::new();
+                }
+                map.insert(key, now_inst);
+            }
+        }
+        let sem = VISION_SEMAPHORE
+            .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+        let Ok(_permit) = sem.try_acquire() else {
+            debug!(
+                resource_id = %rid,
+                event_id = %event_id,
+                "Dropping overflow vision frame (2 concurrent ONNX passes already active)"
+            );
+            return Vec::new();
+        };
+
         let event_ts_ms = event
             .payload
             .get("start_ms")

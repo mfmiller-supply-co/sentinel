@@ -1222,6 +1222,37 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 if let Some(t) = temp_c {
                     state_map.insert("temperature_c".into(), json!(t));
                 }
+                if let Some(port_table) = dev.get("port_table").and_then(Value::as_array) {
+                    let poe_ports: Vec<Value> = port_table
+                        .iter()
+                        .filter_map(|p| {
+                            let port_idx = p.get("port_idx").and_then(Value::as_u64)?;
+                            let port_poe = p.get("port_poe").and_then(Value::as_bool).unwrap_or(false);
+                            let poe_enable = p.get("poe_enable").and_then(Value::as_bool).unwrap_or(false);
+                            if !port_poe && !poe_enable {
+                                return None;
+                            }
+                            let poe_power = p.get("poe_power").and_then(|v| {
+                                v.as_f64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                            });
+                            Some(json!({
+                                "port_idx": port_idx,
+                                "name": p.get("name").and_then(Value::as_str).unwrap_or(""),
+                                "up": p.get("up").and_then(Value::as_bool).unwrap_or(false),
+                                "poe_enable": poe_enable,
+                                "poe_good": p.get("poe_good").and_then(Value::as_bool).unwrap_or(false),
+                                "poe_mode": p.get("poe_mode").and_then(Value::as_str).unwrap_or(""),
+                                "poe_power_w": poe_power,
+                                "speed_mbps": p.get("speed").and_then(Value::as_u64),
+                                "last_connection_mac": p.pointer("/last_connection/mac").and_then(Value::as_str),
+                            }))
+                        })
+                        .collect();
+                    if !poe_ports.is_empty() {
+                        state_map.insert("poe_ports".into(), Value::Array(poe_ports));
+                    }
+                }
                 if dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg" {
                     state_map.insert("wlans".into(), Value::Array(wlans_public.clone()));
                     state_map.insert("networks".into(), Value::Array(networks_public.clone()));
@@ -1263,9 +1294,13 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 }
 
                 let is_gateway = dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg";
+                let is_switch = dev_type == "usw";
                 let net_cap = if is_gateway {
                     Capability::new(CapabilityKind::NetworkConnectivity)
-                        .with_commands(["network.set_client_vlan_override"])
+                        .with_commands(["network.set_client_vlan_override", "network.power_cycle_poe_port"])
+                } else if is_switch {
+                    Capability::new(CapabilityKind::NetworkConnectivity)
+                        .with_commands(["network.power_cycle_poe_port"])
                 } else {
                     Capability::new(CapabilityKind::NetworkConnectivity)
                 };
@@ -1409,6 +1444,54 @@ impl IntegrationProvider for UniFiNetworkProvider {
                     confirmed: true,
                     state_patch: Some(json!({"rebooting": true})),
                     output: json!({"restarted_mac": mac}),
+                })
+            }
+            "network.power_cycle_poe_port" => {
+                let mac = input
+                    .get("switch_mac")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        external_resource_id
+                            .strip_prefix("unifi-dev:")
+                            .unwrap_or(external_resource_id)
+                    });
+                let port_idx = input
+                    .get("port_idx")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        IntegrationError::InvalidConfig(
+                            "port_idx (1..=64) is required to power-cycle a PoE port".into(),
+                        )
+                    })?;
+                if !(1..=64).contains(&port_idx) {
+                    return Err(IntegrationError::InvalidConfig(
+                        "port_idx must be between 1 and 64".into(),
+                    ));
+                }
+                let _ = self
+                    .mutate_json_cached(
+                        instance_id,
+                        &cfg,
+                        reqwest::Method::POST,
+                        &format!("/proxy/network/api/s/{site}/cmd/devmgr"),
+                        &json!({
+                            "cmd": "power-cycle",
+                            "mac": mac,
+                            "port_idx": port_idx,
+                        }),
+                    )
+                    .await?;
+                Ok(ProviderCommandResult {
+                    confirmed: true,
+                    state_patch: None,
+                    output: json!({
+                        "ok": true,
+                        "switch_mac": mac,
+                        "port_idx": port_idx,
+                        "action": "power-cycle",
+                    }),
                 })
             }
             "network.get_guest_wifi" => {

@@ -6,9 +6,10 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use serde_json::{Value, json};
 
 use sentinel_application::{
-    CreatedToken, HouseholdMemberSummary, NasBackupConfigView, NasBackupRunResult,
-    NasBackupTestResult, SaveHouseholdMemberRequest, SaveNasBackupRequest, SecurityPosture,
-    SystemDiagnostics, UpdateResourceAssignmentRequest,
+    BackupRestoreDrillReport, CreatedToken, HomelabPulseConfig, HomelabPulseResponse,
+    HouseholdMemberSummary, NasBackupConfigView, NasBackupRunResult, NasBackupTestResult,
+    PowerCyclePoeRequest, PowerCyclePoeResponse, SaveHouseholdMemberRequest, SaveNasBackupRequest,
+    SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest,
 };
 use sentinel_core::{AccessTokenSummary, Resource, ResourceId, TokenId};
 
@@ -229,6 +230,78 @@ pub(crate) async fn post_system_backup(
         path: path.to_string_lossy().to_string(),
         size_bytes,
     }))
+}
+
+pub(crate) async fn post_system_backup_verify(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<BackupRestoreDrillReport>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let report = state
+        .app
+        .run_backup_restore_drill(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(report))
+}
+
+pub(crate) async fn get_homelab_pulse(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<HomelabPulseResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let pulse = state
+        .app
+        .get_homelab_pulse(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(pulse))
+}
+
+pub(crate) async fn get_homelab_pulse_config(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<HomelabPulseConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let cfg = state
+        .app
+        .get_homelab_pulse_config(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(cfg))
+}
+
+pub(crate) async fn put_homelab_pulse_config(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<HomelabPulseConfig>,
+) -> Result<Json<HomelabPulseConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let cfg = state
+        .app
+        .save_homelab_pulse_config(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(cfg))
+}
+
+pub(crate) async fn post_poe_power_cycle(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<PowerCyclePoeRequest>,
+) -> Result<Json<PowerCyclePoeResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let resp = state
+        .app
+        .power_cycle_poe_port(&actor, req)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(resp))
 }
 
 pub(crate) async fn get_nas_backup(

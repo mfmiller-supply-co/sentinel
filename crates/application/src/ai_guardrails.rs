@@ -58,7 +58,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "list_household_members"
         | "runbook_list"
         | "runbook_search"
-        | "runbook_read" => Some(ToolRiskClass::ReadOnly),
+        | "runbook_read"
+        | "get_homelab_pulse" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"
@@ -85,7 +86,9 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "create_automation_recipe"
         | "send_household_push"
         | "create_guest_wifi_pass"
-        | "control_device_display" => Some(ToolRiskClass::GuardedHighImpact),
+        | "control_device_display"
+        | "runbook_upsert"
+        | "power_cycle_poe_port" => Some(ToolRiskClass::GuardedHighImpact),
 
         _ => None,
     }

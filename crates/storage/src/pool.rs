@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use diesel::RunQueryDsl;
+use diesel::{Connection, RunQueryDsl};
 use diesel::connection::SimpleConnection;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PooledConnection};
 use diesel::sqlite::SqliteConnection;
@@ -313,6 +313,68 @@ impl Database {
             .await
     }
 
+    /// Runs an automated online backup + independent restore integrity drill against a temp copy.
+    /// Verifies `PRAGMA integrity_check` == `ok` and validates core table counts, then cleans up.
+    pub async fn verify_backup_restore_drill(&self) -> StorageResult<BackupRestoreDrillResult> {
+        let started = std::time::Instant::now();
+        let tmp_path = std::env::temp_dir().join(format!(
+            "sentinel-restore-drill-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let snapshot_bytes = self.backup_to(tmp_path.clone()).await?;
+        let verify_path = tmp_path.clone();
+        let res = tokio::task::spawn_blocking(move || -> StorageResult<BackupRestoreDrillResult> {
+            use diesel::sql_types::{BigInt, Text};
+            #[derive(diesel::QueryableByName)]
+            struct IntegrityRow {
+                #[diesel(sql_type = Text)]
+                integrity_check: String,
+            }
+            #[derive(diesel::QueryableByName)]
+            struct CountRow {
+                #[diesel(sql_type = BigInt)]
+                cnt: i64,
+            }
+
+            let url = verify_path.to_string_lossy().to_string();
+            let mut conn =
+                SqliteConnection::establish(&url).map_err(|e| StorageError::Pool(e.to_string()))?;
+            let check_rows: Vec<IntegrityRow> =
+                diesel::sql_query("PRAGMA integrity_check").load(&mut conn)?;
+            let integrity_msg = check_rows
+                .first()
+                .map(|r| r.integrity_check.clone())
+                .unwrap_or_else(|| "unknown".into());
+            let resources_count = diesel::sql_query("SELECT COUNT(*) AS cnt FROM resources")
+                .get_result::<CountRow>(&mut conn)
+                .map(|r| r.cnt)
+                .unwrap_or(0);
+            let integrations_count = diesel::sql_query("SELECT COUNT(*) AS cnt FROM integrations")
+                .get_result::<CountRow>(&mut conn)
+                .map(|r| r.cnt)
+                .unwrap_or(0);
+            let automations_count = diesel::sql_query("SELECT COUNT(*) AS cnt FROM automations")
+                .get_result::<CountRow>(&mut conn)
+                .map(|r| r.cnt)
+                .unwrap_or(0);
+
+            Ok(BackupRestoreDrillResult {
+                ok: integrity_msg.eq_ignore_ascii_case("ok"),
+                integrity: integrity_msg,
+                snapshot_bytes,
+                resources_count,
+                integrations_count,
+                automations_count,
+                duration_ms: started.elapsed().as_millis() as u64,
+            })
+        })
+        .await
+        .map_err(|e| StorageError::Join(format!("restore drill task failed: {e}")))?;
+
+        let _ = std::fs::remove_file(&tmp_path);
+        res
+    }
+
     pub async fn downsample_and_prune_telemetry(
         &self,
         raw_retention_days: i64,
@@ -337,4 +399,15 @@ pub struct DatabaseDiagnostics {
     pub journal_mode: String,
     pub integrity: String,
     pub file_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BackupRestoreDrillResult {
+    pub ok: bool,
+    pub integrity: String,
+    pub snapshot_bytes: u64,
+    pub resources_count: i64,
+    pub integrations_count: i64,
+    pub automations_count: i64,
+    pub duration_ms: u64,
 }

@@ -22,6 +22,7 @@ import { api, type SentinelConfigBundle } from "../api/client";
 import { AccessFirewallPanel } from "../components/AccessFirewallPanel";
 import { Badge, Button, MetricStrip, ModalDialog, Section, formatBytes } from "../components/ui";
 import { GuestPortalAdminCard } from "../components/GuestPortalAdminCard";
+import { HomelabPulseAndOpsCard } from "../components/HomelabPulseAndOpsCard";
 import { HouseholdPresenceCard } from "../components/HouseholdPresenceCard";
 import { HouseholdUsersCard } from "../components/HouseholdUsersCard";
 import { IosShortcutsHub } from "../components/IosShortcutsHub";
@@ -393,6 +394,8 @@ export function SystemPage() {
                     <ServerUpdateCard />
 
                     <SystemWatchdogCard />
+
+                    <HomelabPulseAndOpsCard />
 
                     <SystemArchitectureDiagram />
 
