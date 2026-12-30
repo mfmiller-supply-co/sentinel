@@ -78,6 +78,7 @@ pub fn ai_router() -> Router<ApiState> {
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
         .route("/ai/transcribe", post(post_transcribe_audio))
         .route("/ai/knowledge/stats", get(get_ai_knowledge_stats))
+        .route("/ai/usage", get(get_ai_usage))
         .route("/ai/knowledge/reindex", post(post_ai_knowledge_reindex))
         .route("/ai/knowledge/search", get(get_ai_knowledge_search))
         .route(
@@ -1053,6 +1054,16 @@ struct SearchKnowledgeQuery {
 struct PromptPreviewQuery {
     #[serde(default)]
     q: Option<String>,
+}
+
+async fn get_ai_usage(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let snap = state.app.get_ai_usage_snapshot().await;
+    Ok(Json(json!(snap)))
 }
 
 async fn get_ai_knowledge_stats(

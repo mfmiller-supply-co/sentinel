@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     Activity,
@@ -150,6 +150,7 @@ export interface AssistantComposerProps {
     onStopVoice: () => void;
     onStopStream: () => void;
     onSubmit: (overrideText?: string) => void;
+    usageSlot?: ReactNode;
 }
 
 export function AssistantComposer({
@@ -175,6 +176,7 @@ export function AssistantComposer({
     onStopVoice,
     onStopStream,
     onSubmit,
+    usageSlot,
 }: AssistantComposerProps) {
     const [contextMenuOpen, setContextMenuOpen] = useState(false);
     const [slashMenuForced, setSlashMenuForced] = useState(false);
@@ -242,7 +244,7 @@ export function AssistantComposer({
     return (
         <div
             ref={containerRef}
-            className="relative shrink-0 px-3 pt-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:px-5 sm:pb-4"
+            className="sentinel-chat-composer-pad relative shrink-0 px-3 pt-1.5 sm:px-5 sm:pb-4"
         >
             {/* Slash Command Palette — floating above composer so chat layout never shifts */}
             {showSlashMenu && matchingCommands.length > 0 && (
@@ -419,12 +421,8 @@ export function AssistantComposer({
                 </div>
             )}
 
-            {/* Main Unified Composer Pill */}
-            <form
-                onSubmit={(e) => {
-                    e.preventDefault();
-                    onSubmit();
-                }}
+            {/* Main Unified Composer Pill (div instead of form so iOS skips prev/next form-accessory navigation) */}
+            <div
                 className={`mx-auto w-full max-w-3xl rounded-[24px] border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
                     taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]"
                 }`}
@@ -515,7 +513,7 @@ export function AssistantComposer({
                             }
                         }}
                         placeholder={taskMode ? "Describe a multi-step task…" : "Message Sentinel…"}
-                        className="max-h-36 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:max-h-40 sm:text-[14px]"
+                        className="sentinel-bare-input max-h-36 min-h-[26px] w-full resize-none border-0 bg-transparent text-[16px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:max-h-40 sm:text-[14px]"
                     />
                 </div>
 
@@ -575,6 +573,8 @@ export function AssistantComposer({
                     </div>
 
                     <div className="flex items-center gap-1">
+                        {usageSlot}
+
                         <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
                             <Kbd size="xs">↵</Kbd>
                             <span>send</span>
@@ -616,8 +616,9 @@ export function AssistantComposer({
                             </button>
                         ) : (
                             <button
-                                type="submit"
+                                type="button"
                                 disabled={!canSend}
+                                onClick={() => onSubmit()}
                                 aria-label="Send message"
                                 className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                     canSend
@@ -630,7 +631,7 @@ export function AssistantComposer({
                         )}
                     </div>
                 </div>
-            </form>
+            </div>
         </div>
     );
 }

@@ -163,6 +163,137 @@ pub fn is_turn_eligible_for_semantic_cache(user_text: &str, tool_traces: &[Value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiUsageSnapshot {
+    pub provider: String,
+    pub model: String,
+    pub rpm_used: u32,
+    pub rpm_limit: u32,
+    pub tpm_used: u64,
+    pub tpm_limit: u64,
+    pub rpd_used: u32,
+    pub rpd_limit: u32,
+    pub today_prompt_tokens: u64,
+    pub today_output_tokens: u64,
+    pub today_thought_tokens: u64,
+    pub today_cached_tokens: u64,
+    pub last_prompt_tokens: u64,
+    pub last_cached_tokens: u64,
+    pub semantic_cache_hits: u64,
+    pub embed_cache_hits: u64,
+    pub embed_calls_today: u64,
+    pub rate_limit_retries_today: u32,
+    pub last_rate_limit_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone)]
+struct UsageEvent {
+    at: DateTime<Utc>,
+    prompt_tokens: u64,
+    output_tokens: u64,
+    thought_tokens: u64,
+    cached_tokens: u64,
+    is_rate_limit: bool,
+}
+
+#[derive(Default)]
+struct LiveUsageState {
+    events: Vec<UsageEvent>,
+    last_prompt_tokens: u64,
+    last_cached_tokens: u64,
+    semantic_cache_hits: u64,
+    embed_cache_hits: u64,
+    embed_calls_today: u64,
+    last_rate_limit_at: Option<DateTime<Utc>>,
+}
+
+static LIVE_USAGE_STATE: OnceLock<Mutex<LiveUsageState>> = OnceLock::new();
+
+fn usage_state() -> &'static Mutex<LiveUsageState> {
+    LIVE_USAGE_STATE.get_or_init(|| Mutex::new(LiveUsageState::default()))
+}
+
+pub fn record_llm_usage(
+    prompt_tokens: u64,
+    output_tokens: u64,
+    thought_tokens: u64,
+    cached_tokens: u64,
+) {
+    if let Ok(mut st) = usage_state().lock() {
+        let now = Utc::now();
+        let cutoff = now - chrono::Duration::hours(24);
+        st.events.retain(|e| e.at >= cutoff);
+        st.events.push(UsageEvent {
+            at: now,
+            prompt_tokens,
+            output_tokens,
+            thought_tokens,
+            cached_tokens,
+            is_rate_limit: false,
+        });
+        if prompt_tokens > 0 {
+            st.last_prompt_tokens = prompt_tokens;
+            st.last_cached_tokens = cached_tokens;
+        }
+    }
+}
+
+pub fn record_rate_limit_retry() {
+    if let Ok(mut st) = usage_state().lock() {
+        let now = Utc::now();
+        let cutoff = now - chrono::Duration::hours(24);
+        st.events.retain(|e| e.at >= cutoff);
+        st.events.push(UsageEvent {
+            at: now,
+            prompt_tokens: 0,
+            output_tokens: 0,
+            thought_tokens: 0,
+            cached_tokens: 0,
+            is_rate_limit: true,
+        });
+        st.last_rate_limit_at = Some(now);
+    }
+}
+
+pub fn record_semantic_cache_hit() {
+    if let Ok(mut st) = usage_state().lock() {
+        st.semantic_cache_hits = st.semantic_cache_hits.saturating_add(1);
+    }
+}
+
+pub fn record_embed_cache_event(cache_hit: bool) {
+    if let Ok(mut st) = usage_state().lock() {
+        if cache_hit {
+            st.embed_cache_hits = st.embed_cache_hits.saturating_add(1);
+        } else {
+            st.embed_calls_today = st.embed_calls_today.saturating_add(1);
+        }
+    }
+}
+
+fn provider_rate_limits(provider: &str, model: &str) -> (u32, u64, u32) {
+    let p = provider.to_ascii_lowercase();
+    let m = model.to_ascii_lowercase();
+    if p == "gemini" {
+        if m.contains("flash-lite") {
+            return (15, 250_000, 1_000);
+        }
+        if m.contains("pro") {
+            return (5, 250_000, 100);
+        }
+        // Standard Gemini Flash free/standard baseline
+        return (10, 250_000, 250);
+    }
+    if p == "anthropic" {
+        return (50, 40_000, 1_000);
+    }
+    if p == "openai" {
+        return (60, 200_000, 10_000);
+    }
+    // Local / Ollama — effectively unconstrained LAN limits
+    (120, 1_000_000, 50_000)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorSearchHit {
     pub id: String,
     pub source_kind: String,
@@ -630,6 +761,78 @@ fn build_clean_snippet(content: &str, query_tokens: &[String], max_chars: usize)
 }
 
 impl AppService {
+    /// Returns real-time Gemini / LLM provider rate-limit utilization (RPM, TPM, RPD),
+    /// token totals, prefix cache savings, and local semantic/embedding cache hits.
+    pub async fn get_ai_usage_snapshot(&self) -> AiUsageSnapshot {
+        let rt = self.resolve_runtime(None).await;
+        let (rpm_limit, tpm_limit, rpd_limit) = provider_rate_limits(&rt.provider, &rt.chat_model);
+        let now = Utc::now();
+        let one_min_ago = now - chrono::Duration::seconds(60);
+        let one_day_ago = now - chrono::Duration::hours(24);
+
+        let mut rpm_used = 0u32;
+        let mut tpm_used = 0u64;
+        let mut rpd_used = 0u32;
+        let mut today_prompt_tokens = 0u64;
+        let mut today_output_tokens = 0u64;
+        let mut today_thought_tokens = 0u64;
+        let mut today_cached_tokens = 0u64;
+        let mut rate_limit_retries_today = 0u32;
+        let mut last_prompt_tokens = 0u64;
+        let mut last_cached_tokens = 0u64;
+        let mut semantic_cache_hits = 0u64;
+        let mut embed_cache_hits = 0u64;
+        let mut embed_calls_today = 0u64;
+        let mut last_rate_limit_at = None;
+
+        if let Ok(mut st) = usage_state().lock() {
+            st.events.retain(|e| e.at >= one_day_ago);
+            for ev in &st.events {
+                if ev.is_rate_limit {
+                    rate_limit_retries_today += 1;
+                    continue;
+                }
+                rpd_used += 1;
+                today_prompt_tokens += ev.prompt_tokens;
+                today_output_tokens += ev.output_tokens;
+                today_thought_tokens += ev.thought_tokens;
+                today_cached_tokens += ev.cached_tokens;
+                if ev.at >= one_min_ago {
+                    rpm_used += 1;
+                    tpm_used += ev.prompt_tokens + ev.output_tokens + ev.thought_tokens;
+                }
+            }
+            last_prompt_tokens = st.last_prompt_tokens;
+            last_cached_tokens = st.last_cached_tokens;
+            semantic_cache_hits = st.semantic_cache_hits;
+            embed_cache_hits = st.embed_cache_hits;
+            embed_calls_today = st.embed_calls_today;
+            last_rate_limit_at = st.last_rate_limit_at;
+        }
+
+        AiUsageSnapshot {
+            provider: rt.provider,
+            model: rt.chat_model,
+            rpm_used,
+            rpm_limit,
+            tpm_used,
+            tpm_limit,
+            rpd_used,
+            rpd_limit,
+            today_prompt_tokens,
+            today_output_tokens,
+            today_thought_tokens,
+            today_cached_tokens,
+            last_prompt_tokens,
+            last_cached_tokens,
+            semantic_cache_hits,
+            embed_cache_hits,
+            embed_calls_today,
+            rate_limit_retries_today,
+            last_rate_limit_at,
+        }
+    }
+
     /// Returns live statistics about Sentinel's SQLite Vector Knowledge Store.
     pub async fn get_vector_knowledge_stats(&self) -> DomainResult<VectorIndexStats> {
         self.store()
@@ -1413,9 +1616,11 @@ impl AppService {
             && let Some(hit) = guard.get(&cache_key)
             && hit.cached_at.elapsed() < Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS)
         {
+            record_embed_cache_event(true);
             return Some((hit.embedder_id.clone(), hit.unit_vec.clone()));
         }
 
+        record_embed_cache_event(false);
         let rt = self.resolve_runtime(None).await;
         let computed = tokio::time::timeout(
             Duration::from_millis(1200),
@@ -1515,6 +1720,7 @@ impl AppService {
         }
 
         best.map(|(e, sim)| {
+            record_semantic_cache_hit();
             let pct = (sim.clamp(0.0, 1.0) * 100.0).round() as u8;
             (e.reply_text.clone(), e.tool_traces.clone(), pct)
         })

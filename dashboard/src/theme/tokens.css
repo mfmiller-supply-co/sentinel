@@ -515,6 +515,14 @@ select:focus-visible {
     padding-top: env(safe-area-inset-top, 0px);
 }
 
+.sentinel-chat-composer-pad {
+    padding-bottom: max(0.625rem, env(safe-area-inset-bottom, 0px));
+}
+
+[data-keyboard-open="true"] .sentinel-chat-composer-pad {
+    padding-bottom: 0.5rem;
+}
+
 @media (display-mode: standalone) {
     .safe-pt-header {
         padding-top: max(12px, env(safe-area-inset-top, 12px));

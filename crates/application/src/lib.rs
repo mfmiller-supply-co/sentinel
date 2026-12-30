@@ -39,7 +39,8 @@ pub use ai_memory_modules::{
     ImportMarkdownModuleRequest, LoadedModuleBadge, ResolvedMemoryModules, SaveMemoryModuleRequest,
 };
 pub use ai_vector::{
-    SystemPromptPreviewResponse, SystemPromptSectionPreview, VectorReindexReport, VectorSearchHit,
+    AiUsageSnapshot, SystemPromptPreviewResponse, SystemPromptSectionPreview, VectorReindexReport,
+    VectorSearchHit,
 };
 
 pub use lighting_engine::{

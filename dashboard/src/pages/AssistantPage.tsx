@@ -58,6 +58,7 @@ import { AgentMarkdownMessage } from "../components/AgentMarkdownMessage";
 import { AssistantComposer, type AttachedContextChip } from "../components/AssistantComposer";
 import { AssistantMessageActionBar, FollowUpSuggestionPills } from "../components/AssistantMessageActions";
 import { AssistantRichCards } from "../components/AssistantRichCards";
+import { AssistantUsageRing } from "../components/AssistantUsageRing";
 import { Badge, Button } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
@@ -1930,6 +1931,19 @@ export function AssistantPage() {
                         onStopVoice={stopVoiceRecording}
                         onStopStream={stopStreaming}
                         onSubmit={(override) => void handleSend(override)}
+                        usageSlot={
+                            <AssistantUsageRing
+                                messages={messages}
+                                aiConfig={aiConfig}
+                                activeModelLabel={activeModelLabel}
+                                activeProvider={activeProfile?.provider ?? aiConfig?.provider}
+                                activeModelId={activeProfile?.chat_model ?? aiConfig?.chat_model}
+                                memoriesCount={memories.length}
+                                pinnedModulesCount={pinnedModules.length}
+                                onOpenBrain={() => setMemoryOpen(true)}
+                                onNewChat={() => createSessionMut.mutate()}
+                            />
+                        }
                     />
                 </section>
             </div>

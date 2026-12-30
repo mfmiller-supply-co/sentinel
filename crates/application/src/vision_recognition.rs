@@ -961,9 +961,8 @@ impl AppService {
             std::sync::OnceLock::new();
 
         {
-            let map_lock = VISION_COOLDOWNS.get_or_init(|| {
-                std::sync::Mutex::new(std::collections::HashMap::new())
-            });
+            let map_lock = VISION_COOLDOWNS
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
             if let Ok(mut map) = map_lock.lock() {
                 let key = format!("{rid}:{norm_fallback}");
                 let now_inst = std::time::Instant::now();
@@ -980,8 +979,8 @@ impl AppService {
                 map.insert(key, now_inst);
             }
         }
-        let sem = VISION_SEMAPHORE
-            .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+        let sem =
+            VISION_SEMAPHORE.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
         let Ok(_permit) = sem.try_acquire() else {
             debug!(
                 resource_id = %rid,

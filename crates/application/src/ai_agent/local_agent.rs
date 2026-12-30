@@ -155,10 +155,40 @@ impl AppService {
         // 0. Live Infrastructure Runbook Lookup (deterministic fallback when LLM is unavailable)
         if lower.contains("runbook") || lower.contains("wiki") {
             let stop_words = [
-                "runbook", "wiki", "check", "search", "find", "show", "open", "read", "list",
-                "about", "for", "the", "my", "our", "in", "on", "of", "to", "a", "an", "what",
-                "does", "say", "have", "access", "do", "you", "is", "are", "me", "pages", "page",
-                "docs", "documentation",
+                "runbook",
+                "wiki",
+                "check",
+                "search",
+                "find",
+                "show",
+                "open",
+                "read",
+                "list",
+                "about",
+                "for",
+                "the",
+                "my",
+                "our",
+                "in",
+                "on",
+                "of",
+                "to",
+                "a",
+                "an",
+                "what",
+                "does",
+                "say",
+                "have",
+                "access",
+                "do",
+                "you",
+                "is",
+                "are",
+                "me",
+                "pages",
+                "page",
+                "docs",
+                "documentation",
             ];
             let terms: Vec<&str> = lower
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
@@ -187,7 +217,10 @@ impl AppService {
                     .take(8)
                     .map(|p| {
                         let title = p.get("title").and_then(Value::as_str).unwrap_or("Page");
-                        let cat = p.get("category").and_then(Value::as_str).unwrap_or("General");
+                        let cat = p
+                            .get("category")
+                            .and_then(Value::as_str)
+                            .unwrap_or("General");
                         let summary = p.get("summary").and_then(Value::as_str).unwrap_or("");
                         if summary.is_empty() {
                             format!("- **{title}** ({cat})")

@@ -1119,6 +1119,8 @@ export function renderExtendedToolWidget(
             );
         }
         case "knowledge_recall":
+            // Background auto-RAG runs silently without cluttering everyday replies with a technical database card
+            return null;
         case "semantic_recall":
             return (
                 <KnowledgeRecallWidget

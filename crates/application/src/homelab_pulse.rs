@@ -198,7 +198,10 @@ async fn query_nut_ups(target: &NutUpsTarget) -> NutUpsReadingView {
         let mut buf = String::new();
         while lines.len() < 160 {
             buf.clear();
-            let n = reader.read_line(&mut buf).await.map_err(|e| e.to_string())?;
+            let n = reader
+                .read_line(&mut buf)
+                .await
+                .map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
@@ -352,15 +355,9 @@ async fn fetch_uptime_kuma(cfg: &HomelabPulseConfig) -> UptimeKumaPulseView {
     let uptime_list = hb_json.get("uptimeList").and_then(Value::as_object);
 
     let mut probes = Vec::new();
-    if let Some(groups) = meta_json
-        .get("publicGroupList")
-        .and_then(Value::as_array)
-    {
+    if let Some(groups) = meta_json.get("publicGroupList").and_then(Value::as_array) {
         for grp in groups {
-            let group_name = grp
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            let group_name = grp.get("name").and_then(Value::as_str).map(str::to_string);
             if let Some(monitors) = grp.get("monitorList").and_then(Value::as_array) {
                 for m in monitors {
                     let Some(id) = m.get("id").and_then(Value::as_i64) else {
@@ -656,30 +653,32 @@ impl AppService {
             })
         } else {
             // Default to the first PoE-capable UniFi switch
-            resources.iter().find(|r| {
-                r.capabilities.iter().any(|c| {
-                    c.supported_commands
-                        .iter()
-                        .any(|cmd| cmd == "network.power_cycle_poe_port")
-                }) && r
-                    .state
-                    .get("poe_ports")
-                    .and_then(Value::as_array)
-                    .is_some_and(|ports| {
-                        ports
-                            .iter()
-                            .any(|p| p.get("port_idx").and_then(Value::as_u64) == Some(req.port_idx))
-                    })
-            })
-            .or_else(|| {
-                resources.iter().find(|r| {
+            resources
+                .iter()
+                .find(|r| {
                     r.capabilities.iter().any(|c| {
                         c.supported_commands
                             .iter()
                             .any(|cmd| cmd == "network.power_cycle_poe_port")
+                    }) && r
+                        .state
+                        .get("poe_ports")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ports| {
+                            ports.iter().any(|p| {
+                                p.get("port_idx").and_then(Value::as_u64) == Some(req.port_idx)
+                            })
+                        })
+                })
+                .or_else(|| {
+                    resources.iter().find(|r| {
+                        r.capabilities.iter().any(|c| {
+                            c.supported_commands
+                                .iter()
+                                .any(|cmd| cmd == "network.power_cycle_poe_port")
+                        })
                     })
                 })
-            })
         };
 
         let Some(switch) = target_switch else {
@@ -732,6 +731,9 @@ mod tests {
         let vars = parse_nut_var_lines(&lines);
         assert_eq!(vars.get("battery.charge").map(String::as_str), Some("100"));
         assert_eq!(vars.get("ups.status").map(String::as_str), Some("OL"));
-        assert_eq!(vars.get("ups.model").map(String::as_str), Some("OR700LCDRM1U"));
+        assert_eq!(
+            vars.get("ups.model").map(String::as_str),
+            Some("OR700LCDRM1U")
+        );
     }
 }

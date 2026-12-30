@@ -1110,6 +1110,7 @@ impl AppService {
                         let transient = matches!(code, 429 | 500 | 502 | 503 | 504);
                         if transient && attempt < 2 {
                             attempt += 1;
+                            crate::ai_vector::record_rate_limit_retry();
                             let backoff_ms = if attempt == 1 { 750 } else { 1650 };
                             emit_stream(
                                 stream_tx,
@@ -1131,6 +1132,30 @@ impl AppService {
                         ));
                     }
                     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                    if let Some(um) = val.get("usageMetadata") {
+                        let prompt_tok = um
+                            .get("promptTokenCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let cand_tok = um
+                            .get("candidatesTokenCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let thought_tok = um
+                            .get("thoughtsTokenCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let cached_tok = um
+                            .get("cachedContentTokenCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        crate::ai_vector::record_llm_usage(
+                            prompt_tok,
+                            cand_tok,
+                            thought_tok,
+                            cached_tok,
+                        );
+                    }
                     let parts = val
                         .pointer("/candidates/0/content/parts")
                         .and_then(Value::as_array)

@@ -559,19 +559,13 @@ impl AppService {
         {
             cfg.grafana_url = Some(env_url.trim().trim_end_matches('/').to_string());
         }
-        if cfg
-            .hosts_job
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
+        if cfg.hosts_job.as_deref().is_none_or(|s| s.trim().is_empty())
             && let Ok(env_job) = std::env::var("SENTINEL_PROMETHEUS_HOSTS_JOB")
             && !env_job.trim().is_empty()
         {
             cfg.hosts_job = sanitize_prom_label_value(&env_job);
         } else {
-            cfg.hosts_job = cfg
-                .hosts_job
-                .as_deref()
-                .and_then(sanitize_prom_label_value);
+            cfg.hosts_job = cfg.hosts_job.as_deref().and_then(sanitize_prom_label_value);
         }
         Ok(cfg)
     }
@@ -594,10 +588,7 @@ impl AppService {
             .grafana_url
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
-        cfg.hosts_job = cfg
-            .hosts_job
-            .as_deref()
-            .and_then(sanitize_prom_label_value);
+        cfg.hosts_job = cfg.hosts_job.as_deref().and_then(sanitize_prom_label_value);
         let val = serde_json::to_value(&cfg)
             .map_err(|e| DomainError::Internal(format!("serialize telemetry obs config: {e}")))?;
         self.store()
@@ -738,11 +729,7 @@ impl AppService {
                     &prom_url,
                     "sum by (name, band) (unpoller_device_radio_stations)"
                 ),
-                prom_query_instant(
-                    &client,
-                    &prom_url,
-                    "unpoller_device_radio_transmit_retries"
-                ),
+                prom_query_instant(&client, &prom_url, "unpoller_device_radio_transmit_retries"),
             )
         };
 
@@ -817,8 +804,12 @@ impl AppService {
             )
         };
 
-        let (hosts_pack, unifi_pack, nut_pack, ranges_pack) =
-            tokio::join!(batch_hosts_fut, batch_unifi_fut, batch_nut_fut, batch_ranges_fut);
+        let (hosts_pack, unifi_pack, nut_pack, ranges_pack) = tokio::join!(
+            batch_hosts_fut,
+            batch_unifi_fut,
+            batch_nut_fut,
+            batch_ranges_fut
+        );
 
         let (
             targets_res,
@@ -928,30 +919,32 @@ impl AppService {
             metric: &HashMap<String, String>,
         ) -> &'a mut HostTelemetrySummary {
             let h = host_key(metric);
-            map.entry(h.clone()).or_insert_with(|| HostTelemetrySummary {
-                host: h,
-                role: metric.get("role").cloned(),
-                instance: metric.get("instance").cloned().unwrap_or_default(),
-                kernel: None,
-                cpu_pct: None,
-                mem_used_bytes: None,
-                mem_total_bytes: None,
-                mem_pct: None,
-                disk_root_pct: None,
-                load_1m: None,
-                load_5m: None,
-                load_15m: None,
-                uptime_secs: None,
-                net_rx_bps: None,
-                net_tx_bps: None,
-                cpu_series: Vec::new(),
-                net_rx_series: Vec::new(),
-                net_tx_series: Vec::new(),
-            })
+            map.entry(h.clone())
+                .or_insert_with(|| HostTelemetrySummary {
+                    host: h,
+                    role: metric.get("role").cloned(),
+                    instance: metric.get("instance").cloned().unwrap_or_default(),
+                    kernel: None,
+                    cpu_pct: None,
+                    mem_used_bytes: None,
+                    mem_total_bytes: None,
+                    mem_pct: None,
+                    disk_root_pct: None,
+                    load_1m: None,
+                    load_5m: None,
+                    load_15m: None,
+                    uptime_secs: None,
+                    net_rx_bps: None,
+                    net_tx_bps: None,
+                    cpu_series: Vec::new(),
+                    net_rx_series: Vec::new(),
+                    net_tx_series: Vec::new(),
+                })
         }
 
         for s in cpu_res.unwrap_or_default() {
-            ensure_host(&mut hosts_map, &s.metric).cpu_pct = Some(round1(s.value.clamp(0.0, 100.0)));
+            ensure_host(&mut hosts_map, &s.metric).cpu_pct =
+                Some(round1(s.value.clamp(0.0, 100.0)));
         }
         for s in mem_total_res.unwrap_or_default() {
             ensure_host(&mut hosts_map, &s.metric).mem_total_bytes = Some(s.value);
@@ -1261,13 +1254,11 @@ impl AppService {
                 let ups_label = m
                     .get("ups")
                     .cloned()
-                    .or_else(|| {
-                        match (location.as_deref(), model.as_deref()) {
-                            (Some(l), Some(md)) => Some(format!("{l} · {md}")),
-                            (Some(l), None) => Some(l.to_string()),
-                            (None, Some(md)) => Some(md.to_string()),
-                            (None, None) => m.get("instance").cloned(),
-                        }
+                    .or_else(|| match (location.as_deref(), model.as_deref()) {
+                        (Some(l), Some(md)) => Some(format!("{l} · {md}")),
+                        (Some(l), None) => Some(l.to_string()),
+                        (None, Some(md)) => Some(md.to_string()),
+                        (None, None) => m.get("instance").cloned(),
                     })
                     .unwrap_or_else(|| "UPS".into());
                 let mut status_flags = flags_map.remove(&key).unwrap_or_default();
@@ -1329,10 +1320,7 @@ impl AppService {
     }
 
     /// Compact JSON summary used by the `telemetry_summary` MCP & AI Agent tools.
-    pub async fn telemetry_summary_json(
-        &self,
-        actor: &ActorContext,
-    ) -> DomainResult<Value> {
+    pub async fn telemetry_summary_json(&self, actor: &ActorContext) -> DomainResult<Value> {
         let ov = self.get_telemetry_overview(actor, Some("1h")).await?;
         let hosts: Vec<Value> = ov
             .hosts
@@ -1463,9 +1451,18 @@ mod tests {
     #[test]
     fn normalizes_supported_ranges_and_ups_status_flags() {
         assert_eq!(normalize_telemetry_range(Some("1h")), ("1h", 3600, "30s"));
-        assert_eq!(normalize_telemetry_range(Some("24h")), ("24h", 86400, "300s"));
-        assert_eq!(normalize_telemetry_range(Some("7d")), ("7d", 604800, "1800s"));
-        assert_eq!(normalize_telemetry_range(Some("bogus")), ("6h", 21600, "120s"));
+        assert_eq!(
+            normalize_telemetry_range(Some("24h")),
+            ("24h", 86400, "300s")
+        );
+        assert_eq!(
+            normalize_telemetry_range(Some("7d")),
+            ("7d", 604800, "1800s")
+        );
+        assert_eq!(
+            normalize_telemetry_range(Some("bogus")),
+            ("6h", 21600, "120s")
+        );
 
         assert_eq!(format_ups_status_label(&["OL".into()]), "Online (OL)");
         assert_eq!(

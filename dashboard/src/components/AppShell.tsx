@@ -451,7 +451,25 @@ export function AppShell({
         pathname.startsWith("/house/twin/");
     const mainRef = useRef<HTMLElement | null>(null);
     const mobilePrefs = useMobilePrefs();
-    const { keyboardOpen } = useVisualViewportKeyboard();
+    const { keyboardOpen, viewportHeight, viewportOffsetTop } = useVisualViewportKeyboard();
+
+    // Prevent iOS Safari / PWA from scrolling the layout viewport under the status bar while typing in chat
+    useEffect(() => {
+        if (!isAssistantRoute || !keyboardOpen || typeof window === "undefined") return;
+        const resetScroll = () => {
+            if (window.scrollY !== 0) {
+                window.scrollTo(0, 0);
+            }
+        };
+        resetScroll();
+        const vv = window.visualViewport;
+        vv?.addEventListener("scroll", resetScroll);
+        vv?.addEventListener("resize", resetScroll);
+        return () => {
+            vv?.removeEventListener("scroll", resetScroll);
+            vv?.removeEventListener("resize", resetScroll);
+        };
+    }, [isAssistantRoute, keyboardOpen]);
 
     // Hydrate user's saved mobile preferences (custom dock tabs, haptics, gestures) from server
     const { data: mobilePrefsServer } = useQuery({
@@ -538,6 +556,18 @@ export function AppShell({
     return (
         <div
             data-skin-slot="shell"
+            style={
+                isAssistantRoute && keyboardOpen && viewportHeight > 0
+                    ? {
+                          position: "fixed",
+                          top: `${viewportOffsetTop}px`,
+                          left: 0,
+                          right: 0,
+                          height: `${viewportHeight}px`,
+                          zIndex: 62,
+                      }
+                    : undefined
+            }
             className={`flex h-[var(--app-height)] w-full overflow-hidden bg-transparent text-[var(--text-primary)] ${
                 isRightSidebar ? "md:flex-row-reverse" : ""
             }`}

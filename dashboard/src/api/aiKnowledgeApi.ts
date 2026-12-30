@@ -1,5 +1,27 @@
 import { apiFetch } from "./http";
 
+export interface AiUsageSnapshot {
+    provider: string;
+    model: string;
+    rpm_used: number;
+    rpm_limit: number;
+    tpm_used: number;
+    tpm_limit: number;
+    rpd_used: number;
+    rpd_limit: number;
+    today_prompt_tokens: number;
+    today_output_tokens: number;
+    today_thought_tokens: number;
+    today_cached_tokens: number;
+    last_prompt_tokens: number;
+    last_cached_tokens: number;
+    semantic_cache_hits: number;
+    embed_cache_hits: number;
+    embed_calls_today: number;
+    rate_limit_retries_today: number;
+    last_rate_limit_at: string | null;
+}
+
 export interface VectorIndexStats {
     total_chunks: number;
     by_source: Record<string, number>;
@@ -54,6 +76,8 @@ export interface SystemPromptPreviewResponse {
 }
 
 export const aiKnowledgeApi = {
+    getUsage: (): Promise<AiUsageSnapshot> => apiFetch<AiUsageSnapshot>("/ai/usage"),
+
     getStats: (): Promise<VectorIndexStats> => apiFetch<VectorIndexStats>("/ai/knowledge/stats"),
 
     reindex: (force = false): Promise<VectorReindexReport> =>

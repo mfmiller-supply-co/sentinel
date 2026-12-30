@@ -4,6 +4,7 @@ export interface VisualViewportKeyboardState {
     keyboardOpen: boolean;
     keyboardHeight: number;
     viewportHeight: number;
+    viewportOffsetTop: number;
 }
 
 function isTextInputElement(el: Element | null): boolean {
@@ -51,6 +52,8 @@ export function useVisualViewportKeyboard(): VisualViewportKeyboardState {
         keyboardHeight: 0,
         viewportHeight:
             typeof window !== "undefined" ? (window.visualViewport?.height ?? window.innerHeight) : 0,
+        viewportOffsetTop:
+            typeof window !== "undefined" ? Math.round(window.visualViewport?.offsetTop ?? 0) : 0,
     }));
 
     useEffect(() => {
@@ -73,14 +76,21 @@ export function useVisualViewportKeyboard(): VisualViewportKeyboardState {
                 const root = document.documentElement;
                 root.style.setProperty("--sentinel-kb-height", `${kbHeight}px`);
                 root.style.setProperty("--sentinel-vvh", `${vvh}px`);
+                root.style.setProperty("--sentinel-vv-top", `${offsetTop}px`);
                 root.dataset.keyboardOpen = kbOpen ? "true" : "false";
 
                 setState((prev) =>
                     prev.keyboardOpen === kbOpen &&
                     prev.keyboardHeight === kbHeight &&
-                    prev.viewportHeight === vvh
+                    prev.viewportHeight === vvh &&
+                    prev.viewportOffsetTop === offsetTop
                         ? prev
-                        : { keyboardOpen: kbOpen, keyboardHeight: kbHeight, viewportHeight: vvh },
+                        : {
+                              keyboardOpen: kbOpen,
+                              keyboardHeight: kbHeight,
+                              viewportHeight: vvh,
+                              viewportOffsetTop: offsetTop,
+                          },
                 );
             });
         };
