@@ -21,6 +21,7 @@ mod stats_routes;
 mod system_routes;
 mod telemetry_routes;
 mod twin_routes;
+mod uptime_routes;
 mod vision_routes;
 mod weather_routes;
 mod ws;
@@ -543,6 +544,9 @@ pub fn build_router_with_guest_info(
         });
     }
     if !state.demo_mode {
+        let bg_app = std::sync::Arc::new(state.app.clone());
+        sentinel_application::AppService::spawn_uptime_scheduler(bg_app.clone());
+        sentinel_application::AppService::spawn_vector_indexer(bg_app);
         let warm_app = state.app.clone();
         let warm_hub = camera_hub.clone();
         tokio::spawn(async move {
@@ -698,14 +702,14 @@ pub fn build_router_with_guest_info(
         .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
         .with_state(state.clone());
 
-    let nested_api =
-        api_v1
-            .merge(house_uploads)
-            .merge(twin_uploads)
-            .layer(middleware::from_fn_with_state(
-                state.clone(),
-                demo_sandbox_guard,
-            ));
+    let nested_api = api_v1
+        .merge(uptime_routes::uptime_router().with_state(state.clone()))
+        .merge(house_uploads)
+        .merge(twin_uploads)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            demo_sandbox_guard,
+        ));
 
     let runbook_api = runbook_routes::runbook_router()
         .with_state(state.clone())
@@ -723,6 +727,7 @@ pub fn build_router_with_guest_info(
 
     let mut router = Router::new()
         .route("/skill.md", get(get_agent_skill_md))
+        .route("/api/health", get(uptime_routes::get_lightweight_health))
         .nest("/api/runbook", runbook_api)
         .nest("/api/telemetry", telemetry_api)
         .nest("/api/v1", nested_api);

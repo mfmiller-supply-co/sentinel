@@ -1042,6 +1042,70 @@ diesel::joinable!(telemetry_points -> integrations (integration_instance_id));
 diesel::joinable!(vision_samples -> vision_subjects (subject_id));
 diesel::joinable!(vision_event_matches -> vision_subjects (subject_id));
 
+diesel::table! {
+    uptime_monitors (id) {
+        id -> Text,
+        slug -> Text,
+        name -> Text,
+        group_name -> Text,
+        kind -> Text,
+        target -> Text,
+        sni_host -> Nullable<Text>,
+        interval_secs -> Integer,
+        retries -> Integer,
+        timeout_ms -> Integer,
+        ignore_tls -> Integer,
+        check_tls_expiry_days -> Nullable<Integer>,
+        push_token_hash -> Nullable<Text>,
+        heartbeat_ttl_secs -> Nullable<Integer>,
+        enabled -> Integer,
+        sort_order -> Integer,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    uptime_checks (id) {
+        id -> Integer,
+        monitor_id -> Text,
+        status -> Text,
+        latency_ms -> Nullable<Integer>,
+        status_code -> Nullable<Integer>,
+        tls_days_remaining -> Nullable<Integer>,
+        message -> Nullable<Text>,
+        checked_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_vector_chunks (id) {
+        id -> Text,
+        source_kind -> Text,
+        source_id -> Text,
+        title -> Text,
+        section -> Text,
+        content -> Text,
+        content_hash -> Text,
+        embedder_id -> Text,
+        embedding_dim -> Integer,
+        embedding_blob -> Binary,
+        metadata_json -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_chat_summaries (session_id) {
+        session_id -> Text,
+        summary -> Text,
+        summarized_message_count -> Integer,
+        updated_at -> Text,
+    }
+}
+
+diesel::joinable!(uptime_checks -> uptime_monitors (monitor_id));
+diesel::joinable!(ai_chat_summaries -> ai_chat_sessions (session_id));
+
 diesel::allow_tables_to_appear_in_same_query!(
     integrations,
     resources,
@@ -1104,4 +1168,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     vision_subjects,
     vision_samples,
     vision_event_matches,
+    uptime_monitors,
+    uptime_checks,
+    ai_vector_chunks,
+    ai_chat_summaries,
 );

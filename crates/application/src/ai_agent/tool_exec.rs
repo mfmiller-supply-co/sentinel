@@ -1887,10 +1887,7 @@ impl AppService {
                         .get("category")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    order: args
-                        .get("order")
-                        .and_then(Value::as_i64)
-                        .map(|n| n as i32),
+                    order: args.get("order").and_then(Value::as_i64).map(|n| n as i32),
                     summary: args
                         .get("summary")
                         .and_then(Value::as_str)
@@ -1917,6 +1914,448 @@ impl AppService {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "runbook_delete" => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                if slug.is_empty()
+                    || slug.eq_ignore_ascii_case("home")
+                    || slug.eq_ignore_ascii_case("readme")
+                {
+                    return json!({ "error": "Provide a valid non-home Runbook slug to delete." });
+                }
+                if !explicit_approval {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "runbook_delete",
+                        "arguments": args,
+                        "slug": slug,
+                        "summary": format!("Delete Runbook page '{slug}' from NAS"),
+                    });
+                }
+                match self.runbook_delete_page(actor, slug, false).await {
+                    Ok(_) => json!({
+                        "ok": true,
+                        "slug": slug,
+                        "summary": format!("Deleted Runbook page '{slug}'"),
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "list_launcher_apps" => {
+                let q = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                match self.list_launcher_apps(actor, false).await {
+                    Ok(apps) => {
+                        let filtered: Vec<Value> = apps
+                            .into_iter()
+                            .filter(|a| {
+                                q.as_deref().is_none_or(|qs| {
+                                    a.name.to_ascii_lowercase().contains(qs)
+                                        || a.url.to_ascii_lowercase().contains(qs)
+                                        || a.categories
+                                            .iter()
+                                            .any(|c| c.to_ascii_lowercase().contains(qs))
+                                })
+                            })
+                            .take(30)
+                            .map(|a| {
+                                json!({
+                                    "id": a.id,
+                                    "name": a.name,
+                                    "url": a.url,
+                                    "description": a.description,
+                                    "categories": a.categories,
+                                    "favorite": a.favorite,
+                                    "health_status": a.health_status,
+                                    "launch_count": a.launch_count,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "ok": true,
+                            "count": filtered.len(),
+                            "apps": filtered,
+                            "summary": format!("{} launcher app{}", filtered.len(), if filtered.len() == 1 { "" } else { "s" }),
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "manage_launcher_app" => {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("upsert");
+                if action == "delete" {
+                    let target_id = args
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let target_name = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase());
+                    let resolved_id = if let Some(id) = target_id {
+                        Some(id)
+                    } else if let Some(ref nm) = target_name {
+                        self.list_launcher_apps(actor, false)
+                            .await
+                            .ok()
+                            .and_then(|apps| {
+                                apps.into_iter()
+                                    .find(|a| a.name.to_ascii_lowercase() == *nm)
+                                    .map(|a| a.id)
+                            })
+                    } else {
+                        None
+                    };
+                    let Some(id) = resolved_id else {
+                        return json!({ "error": "Provide an existing app id or exact name to delete." });
+                    };
+                    match self.delete_launcher_app(actor, &id).await {
+                        Ok(()) => json!({
+                            "ok": true,
+                            "action": "delete",
+                            "id": id,
+                            "summary": "Removed app from Home launcher",
+                        }),
+                        Err(e) => json!({ "error": e.to_string() }),
+                    }
+                } else {
+                    let existing_list = self
+                        .list_launcher_apps(actor, false)
+                        .await
+                        .unwrap_or_default();
+                    let req_id = args
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let req_name = args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let existing = req_id
+                        .and_then(|id| existing_list.iter().find(|a| a.id == id))
+                        .or_else(|| {
+                            req_name.and_then(|n| {
+                                existing_list
+                                    .iter()
+                                    .find(|a| a.name.eq_ignore_ascii_case(n))
+                            })
+                        });
+                    let now = Utc::now();
+                    let name = req_name
+                        .map(str::to_string)
+                        .or_else(|| existing.map(|e| e.name.clone()))
+                        .unwrap_or_default();
+                    let url = args
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| existing.map(|e| e.url.clone()))
+                        .unwrap_or_default();
+                    if name.is_empty() || url.is_empty() {
+                        return json!({ "error": "Both 'name' and 'url' are required to add a launcher app." });
+                    }
+                    let mut categories = existing.map(|e| e.categories.clone()).unwrap_or_default();
+                    if let Some(cat) = args
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && !categories.iter().any(|c| c.eq_ignore_ascii_case(cat))
+                    {
+                        categories.push(cat.to_string());
+                    }
+                    let app = sentinel_core::LauncherApp {
+                        id: existing
+                            .map(|e| e.id.clone())
+                            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+                        name: name.clone(),
+                        description: args
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| existing.and_then(|e| e.description.clone())),
+                        url: url.clone(),
+                        local_url: existing.and_then(|e| e.local_url.clone()),
+                        external_url: existing.and_then(|e| e.external_url.clone()),
+                        icon: existing.map(|e| e.icon.clone()).unwrap_or_default(),
+                        categories,
+                        tags: existing.map(|e| e.tags.clone()).unwrap_or_default(),
+                        group_name: existing.and_then(|e| e.group_name.clone()),
+                        favorite: args
+                            .get("favorite")
+                            .and_then(Value::as_bool)
+                            .or_else(|| existing.map(|e| e.favorite))
+                            .unwrap_or(false),
+                        open_mode: existing.map(|e| e.open_mode).unwrap_or_default(),
+                        shortcut: existing.and_then(|e| e.shortcut.clone()),
+                        resource_id: existing.and_then(|e| e.resource_id),
+                        health_check: existing.and_then(|e| e.health_check.clone()),
+                        health_status: existing
+                            .map(|e| e.health_status.clone())
+                            .unwrap_or_default(),
+                        launch_count: existing.map_or(0, |e| e.launch_count),
+                        last_launched_at: existing.and_then(|e| e.last_launched_at),
+                        archived: false,
+                        display_order: existing
+                            .map_or(existing_list.len() as i32, |e| e.display_order),
+                        display_prefs: existing
+                            .map(|e| e.display_prefs.clone())
+                            .unwrap_or_else(|| json!({})),
+                        created_at: existing.map_or(now, |e| e.created_at),
+                        updated_at: now,
+                    };
+                    match self.upsert_launcher_app(actor, app).await {
+                        Ok(saved) => json!({
+                            "ok": true,
+                            "action": "upsert",
+                            "app": {
+                                "id": saved.id,
+                                "name": saved.name,
+                                "url": saved.url,
+                                "categories": saved.categories,
+                                "favorite": saved.favorite,
+                            },
+                            "summary": format!("Saved “{}” to Home Apps launcher", saved.name),
+                        }),
+                        Err(e) => json!({ "error": e.to_string() }),
+                    }
+                }
+            }
+            "list_integrations" => match self.list_integrations(actor).await {
+                Ok(list) => {
+                    let items: Vec<Value> = list
+                        .into_iter()
+                        .map(|i| {
+                            json!({
+                                "id": i.id,
+                                "name": i.name,
+                                "provider_key": i.provider_key,
+                                "enabled": i.enabled,
+                                "status": i.status,
+                                "last_error": i.last_error,
+                            })
+                        })
+                        .collect();
+                    let active = items
+                        .iter()
+                        .filter(|i| i.get("enabled").and_then(Value::as_bool) == Some(true))
+                        .count();
+                    json!({
+                        "ok": true,
+                        "count": items.len(),
+                        "enabled_count": active,
+                        "integrations": items,
+                        "summary": format!("{active}/{} integrations active", items.len()),
+                    })
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
+            "trigger_discovery_scan" => match self.trigger_discovery_scan(actor).await {
+                Ok(devices) => {
+                    let items: Vec<Value> = devices
+                        .into_iter()
+                        .take(30)
+                        .map(|d| {
+                            json!({
+                                "name": d.display_name,
+                                "provider_key": d.provider_key,
+                                "host": d.host,
+                                "port": d.port,
+                                "category": d.category,
+                                "already_configured": d.already_configured,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "count": items.len(),
+                        "devices": items,
+                        "summary": format!("Discovered {} LAN device{}", items.len(), if items.len() == 1 { "" } else { "s" }),
+                    })
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
+            "get_homekit_status" => {
+                let status = self.homekit_status(actor).await;
+                let pairings = self.homekit_pairings(actor).await.unwrap_or_default();
+                let published = self.homekit_published(actor).await.unwrap_or_default();
+                match status {
+                    Ok(st) => {
+                        let published_count = published.len();
+                        json!({
+                            "ok": true,
+                            "running": st.running,
+                            "paired": !pairings.is_empty(),
+                            "setup_code": st.setup_code,
+                            "paired_controllers": pairings.len(),
+                            "published_count": published_count,
+                            "published": published.into_iter().take(20).map(|p| json!({
+                                "resource_id": p.resource_id,
+                                "category": p.category,
+                                "published": p.published,
+                            })).collect::<Vec<_>>(),
+                            "summary": format!("HomeKit bridge {} · {published_count} published", if st.running { "running" } else { "stopped" }),
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "list_vision_subjects" => match self.list_vision_subjects(actor).await {
+                Ok(subjects) => {
+                    let items: Vec<Value> = subjects
+                        .into_iter()
+                        .map(|s| {
+                            json!({
+                                "id": s.id,
+                                "name": s.name,
+                                "kind": s.kind,
+                                "notify_mode": s.notify_mode,
+                                "sample_count": s.sample_count,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "count": items.len(),
+                        "subjects": items,
+                        "summary": format!("{} known visual subject{}", items.len(), if items.len() == 1 { "" } else { "s" }),
+                    })
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
+            "get_uptime_status" => match self.get_uptime_summary(actor).await {
+                Ok(summary) => {
+                    let monitors: Vec<Value> = summary
+                        .groups
+                        .iter()
+                        .flat_map(|g| g.monitors.iter())
+                        .map(|m| {
+                            json!({
+                                "name": m.name,
+                                "group": m.group_name,
+                                "kind": m.kind,
+                                "status": m.status,
+                                "latency_ms": m.latency_ms,
+                                "uptime_24h_pct": m.uptime_24h_pct,
+                                "uptime_30d_pct": m.uptime_30d_pct,
+                                "tls_days_remaining": m.tls_days_remaining,
+                                "message": m.message,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "overall_status": summary.overall_status,
+                        "up": summary.up,
+                        "degraded": summary.degraded,
+                        "down": summary.down,
+                        "total": summary.total,
+                        "monitors": monitors,
+                        "summary": format!("Uptime: {}/{} UP ({} degraded, {} down)", summary.up, summary.total, summary.degraded, summary.down),
+                    })
+                }
+                Err(e) => json!({ "error": e.to_string() }),
+            },
+            "semantic_recall" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if query.is_empty() {
+                    return json!({ "error": "semantic_recall requires a non-empty query" });
+                }
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(6)
+                    .clamp(1, 15) as usize;
+                let sources: Option<Vec<String>> = args
+                    .get("sources")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .filter(|v: &Vec<String>| !v.is_empty());
+                match self
+                    .semantic_search_knowledge(actor.actor_id, query, sources, None, limit)
+                    .await
+                {
+                    Ok(hits) => json!({
+                        "ok": true,
+                        "query": query,
+                        "count": hits.len(),
+                        "hits": hits,
+                        "summary": format!("Recalled {} semantic match{} from knowledge base", hits.len(), if hits.len() == 1 { "" } else { "es" }),
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "run_system_backup" => {
+                let mode = args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("verify_drill");
+                let label = if mode == "nas_backup" {
+                    "Run immediate Synology NAS backup"
+                } else {
+                    "Run Verified SQLite Backup Restore Drill"
+                };
+                if !explicit_approval {
+                    return json!({
+                        "pending_approval": true,
+                        "tool_name": "run_system_backup",
+                        "arguments": args,
+                        "mode": mode,
+                        "summary": label,
+                    });
+                }
+                if mode == "nas_backup" {
+                    match self.run_nas_backup_now(actor, None).await {
+                        Ok(res) => json!({
+                            "ok": true,
+                            "mode": "nas_backup",
+                            "filename": res.filename,
+                            "bytes": res.size_bytes,
+                            "summary": format!("Uploaded backup {} to NAS", res.filename),
+                        }),
+                        Err(e) => json!({ "error": e.to_string() }),
+                    }
+                } else {
+                    match self.run_backup_restore_drill(actor).await {
+                        Ok(rep) => json!({
+                            "ok": rep.ok,
+                            "mode": "verify_drill",
+                            "integrity": rep.integrity,
+                            "snapshot_bytes": rep.snapshot_bytes,
+                            "resources_count": rep.resources_count,
+                            "integrations_count": rep.integrations_count,
+                            "automations_count": rep.automations_count,
+                            "duration_ms": rep.duration_ms,
+                            "summary": format!("Restore drill {}: {} resources verified in {}ms", rep.integrity, rep.resources_count, rep.duration_ms),
+                        }),
+                        Err(e) => json!({ "error": e.to_string() }),
+                    }
+                }
+            }
             "telemetry_summary" => match self.telemetry_summary_json(actor).await {
                 Ok(mut val) => {
                     let up = val
@@ -1938,7 +2377,9 @@ impl AppService {
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert(
                             "summary".into(),
-                            json!(format!("Prometheus {up}/{tot} UP · {hosts} hosts · {ups} UPS")),
+                            json!(format!(
+                                "Prometheus {up}/{tot} UP · {hosts} hosts · {ups} UPS"
+                            )),
                         );
                     }
                     val

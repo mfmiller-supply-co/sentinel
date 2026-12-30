@@ -38,9 +38,10 @@ import {
     type TimeSeriesSample,
 } from "../api/telemetryObsApi";
 import { Badge, Button, PageHeader, Section, SegmentedControl, formatBytes } from "../components/ui";
+import { UptimeBoardPanel } from "../components/UptimeBoardPanel";
 import { toast } from "../store/toastStore";
 
-type SectionTab = "all" | "compute" | "network" | "power" | "targets";
+type SectionTab = "all" | "uptime" | "compute" | "network" | "power" | "targets";
 
 const HOST_CHART_COLORS = [
     "var(--chart-1)",
@@ -363,6 +364,7 @@ export function TelemetryPage() {
 
     const scraper = data?.scraper_health;
     const allTargetsUp = Boolean(scraper && scraper.total > 0 && scraper.up === scraper.total);
+    const showUptime = sectionTab === "all" || sectionTab === "uptime";
     const showCompute = sectionTab === "all" || sectionTab === "compute";
     const showNetwork = sectionTab === "all" || sectionTab === "network";
     const showPower = sectionTab === "all" || sectionTab === "power";
@@ -548,6 +550,7 @@ export function TelemetryPage() {
                 {(
                     [
                         { id: "all", label: "Overview", Icon: Activity },
+                        { id: "uptime", label: "Uptime & Heartbeats", Icon: Zap },
                         { id: "compute", label: `Compute (${hosts.length})`, Icon: Server },
                         {
                             id: "network",
@@ -584,6 +587,16 @@ export function TelemetryPage() {
                     );
                 })}
             </div>
+
+            {/* Native Uptime Monitor & Heartbeat Board (works even if Prometheus is offline) */}
+            {showUptime && (
+                <Section
+                    title="Uptime & Heartbeat Monitors"
+                    subtitle="Native ICMP, TCP, HTTP/TLS expiry, and Push dead-man's-switch monitors with 60-tick sparklines"
+                >
+                    <UptimeBoardPanel editable />
+                </Section>
+            )}
 
             {overviewQuery.isLoading && !data ? (
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-4">

@@ -1100,7 +1100,7 @@ impl AppService {
         let root = self.runbook_dir();
         let path_slug_owned = path_slug.map(str::to_string);
 
-        tokio::task::spawn_blocking(move || {
+        let saved = tokio::task::spawn_blocking(move || {
             let canon_root = canonicalize_root(&root)?;
             let pages = list_all_pages_internal(&canon_root)?;
 
@@ -1285,7 +1285,13 @@ impl AppService {
             load_page_from_path(&canon_root, &target_path)
         })
         .await
-        .map_err(|e| DomainError::Internal(format!("runbook task failed: {e}")))?
+        .map_err(|e| DomainError::Internal(format!("runbook task failed: {e}")))??;
+
+        let app_bg = self.clone();
+        tokio::spawn(async move {
+            let _ = app_bg.reindex_vector_knowledge(false).await;
+        });
+        Ok(saved)
     }
 
     pub async fn runbook_delete_page(
@@ -1298,7 +1304,7 @@ impl AppService {
         let root = self.runbook_dir();
         let slug_owned = slug.trim().to_string();
 
-        tokio::task::spawn_blocking(move || {
+        let deleted = tokio::task::spawn_blocking(move || {
             let canon_root = canonicalize_root(&root)?;
             let pages = list_all_pages_internal(&canon_root)?;
             let page = find_page_by_slug_or_filename(&pages, &slug_owned).ok_or_else(|| {
@@ -1318,7 +1324,13 @@ impl AppService {
             Ok(page.filename.clone())
         })
         .await
-        .map_err(|e| DomainError::Internal(format!("runbook task failed: {e}")))?
+        .map_err(|e| DomainError::Internal(format!("runbook task failed: {e}")))??;
+
+        let app_bg = self.clone();
+        tokio::spawn(async move {
+            let _ = app_bg.reindex_vector_knowledge(false).await;
+        });
+        Ok(deleted)
     }
 
     pub async fn runbook_upload_markdown(

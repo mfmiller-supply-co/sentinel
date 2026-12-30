@@ -1,0 +1,1207 @@
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+    Activity,
+    AppWindow,
+    BarChart3,
+    BatteryCharging,
+    Bell,
+    Bookmark,
+    Brain,
+    Check,
+    CheckCircle2,
+    ChevronDown,
+    ChevronRight,
+    Cpu,
+    Database,
+    ExternalLink,
+    Home,
+    House,
+    Lightbulb,
+    Loader2,
+    Minus,
+    Palette,
+    Plug,
+    Plus,
+    Power,
+    Radar,
+    Server,
+    ShieldAlert,
+    ShieldCheck,
+    Sparkles,
+    Thermometer,
+    Trash2,
+    Users,
+    Workflow,
+    Zap,
+} from "lucide-react";
+import { api, type AiToolTrace } from "../api/client";
+import { toast } from "../store/toastStore";
+
+function formatMb(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+    if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
+    return `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+function KnowledgeRecallWidget({
+    data,
+    toolName,
+    onOpenMemory,
+}: {
+    data: Record<string, unknown>;
+    toolName: string;
+    onOpenMemory?: () => void;
+}) {
+    const [expanded, setExpanded] = useState(toolName === "semantic_recall");
+    const hits = Array.isArray(data.hits) ? (data.hits as Array<Record<string, unknown>>) : [];
+    if (hits.length === 0) return null;
+
+    const uniqueSources = Array.from(new Set(hits.map((h) => String(h.source_kind ?? "doc"))));
+
+    return (
+        <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] shadow-sm">
+            <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-[var(--bg-canvas)]/50"
+            >
+                <span className="flex min-w-0 items-center gap-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Database className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">
+                        {toolName === "semantic_recall" ? "Semantic Recall" : "Vector Context"} ·{" "}
+                        {hits.length} match{hits.length === 1 ? "" : "es"}
+                    </span>
+                    <span className="hidden truncate text-[11px] font-normal text-[var(--text-muted)] sm:inline">
+                        ({uniqueSources.join(", ")})
+                    </span>
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                    {expanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                </span>
+            </button>
+            {expanded && (
+                <div className="space-y-1.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/45 p-2.5">
+                    {hits.slice(0, 6).map((h, i) => {
+                        const route = typeof h.route === "string" ? h.route : null;
+                        const pct = typeof h.relevance_pct === "number" ? h.relevance_pct : null;
+                        return (
+                            <div
+                                key={i}
+                                className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2.5 py-2"
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                                            {String(h.source_kind ?? "doc")}
+                                        </span>
+                                        <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                            {String(h.title ?? "Context")}
+                                        </span>
+                                        {typeof h.section === "string" && h.section && (
+                                            <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                                › {h.section}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        {pct !== null && (
+                                            <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--status-ok)]">
+                                                {pct}%
+                                            </span>
+                                        )}
+                                        {route && (
+                                            <Link
+                                                to={route}
+                                                className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
+                                            >
+                                                Open →
+                                            </Link>
+                                        )}
+                                    </div>
+                                </div>
+                                {typeof h.snippet === "string" && h.snippet && (
+                                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                        {h.snippet}
+                                    </p>
+                                )}
+                            </div>
+                        );
+                    })}
+                    {onOpenMemory && (
+                        <div className="flex justify-end pt-0.5">
+                            <button
+                                type="button"
+                                onClick={onOpenMemory}
+                                className="cursor-pointer text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                            >
+                                Inspect Vector DB &amp; System Prompt →
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function HomeOverviewWidget({ data }: { data: Record<string, unknown> }) {
+    const lightsOn = typeof data.lights_on === "number" ? data.lights_on : 0;
+    const camCount = typeof data.camera_count === "number" ? data.camera_count : 0;
+    const offline = typeof data.offline_count === "number" ? data.offline_count : 0;
+    const total = typeof data.total_resources === "number" ? data.total_resources : 0;
+    const thermos = Array.isArray(data.thermostats)
+        ? (data.thermostats as Array<Record<string, unknown>>)
+        : [];
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Home className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Home Overview</span>
+                </span>
+                <Link
+                    to="/"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Dashboard</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <Link
+                    to="/lights"
+                    className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2 transition hover:border-[var(--accent)]/55"
+                >
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Lights On
+                    </div>
+                    <div className="mt-0.5 font-mono text-[14px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {lightsOn}
+                    </div>
+                </Link>
+                <Link
+                    to="/security"
+                    className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2 transition hover:border-[var(--accent)]/55"
+                >
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Cameras
+                    </div>
+                    <div className="mt-0.5 font-mono text-[14px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {camCount}
+                    </div>
+                </Link>
+                <Link
+                    to="/climate"
+                    className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2 transition hover:border-[var(--accent)]/55"
+                >
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Climate
+                    </div>
+                    <div className="mt-0.5 font-mono text-[14px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {thermos[0]?.temp_f != null
+                            ? `${Math.round(Number(thermos[0].temp_f))}°F`
+                            : `${thermos.length}`}
+                    </div>
+                </Link>
+                <Link
+                    to="/resources"
+                    className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2 transition hover:border-[var(--accent)]/55"
+                >
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Health
+                    </div>
+                    <div
+                        className={`mt-0.5 font-mono text-[13px] font-bold tabular-nums ${
+                            offline > 0 ? "text-[var(--status-warn)]" : "text-[var(--status-ok)]"
+                        }`}
+                    >
+                        {offline > 0 ? `${offline} offline` : `${total} online`}
+                    </div>
+                </Link>
+            </div>
+        </div>
+    );
+}
+
+function InteractiveLightStatusWidget({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const lights = Array.isArray(data.lights) ? (data.lights as Array<Record<string, unknown>>) : [];
+    const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+    const [busyId, setBusyId] = useState<string | null>(null);
+
+    if (lights.length === 0) return null;
+
+    const toggleLight = async (id: string, name: string, nextOn: boolean) => {
+        setBusyId(id);
+        try {
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "light.set_state",
+                input: { on: nextOn },
+            });
+            setOverrides((prev) => ({ ...prev, [id]: nextOn }));
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`${nextOn ? "Turned on" : "Turned off"} ${name}`);
+        } catch {
+            toast.err(`Could not toggle ${name}`);
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Lights ({lights.length})</span>
+                </span>
+                <Link
+                    to="/lights"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>All Lights</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {lights.slice(0, 8).map((l, idx) => {
+                    const id = typeof l.id === "string" ? l.id : "";
+                    const name = typeof l.name === "string" ? l.name : "Light";
+                    const isOn = id && id in overrides ? overrides[id] : l.on === true;
+                    const bri = typeof l.brightness === "number" ? l.brightness : null;
+                    return (
+                        <div
+                            key={id || idx}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2"
+                        >
+                            <div className="min-w-0">
+                                <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                    {name}
+                                </div>
+                                <div className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                    {isOn ? (bri !== null ? `On · ${bri}%` : "On") : "Off"}
+                                </div>
+                            </div>
+                            {id && (
+                                <button
+                                    type="button"
+                                    disabled={busyId === id}
+                                    onClick={() => void toggleLight(id, name, !isOn)}
+                                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition active:scale-95 ${
+                                        isOn
+                                            ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {busyId === id ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                        <Power className="h-3 w-3" />
+                                    )}
+                                    <span>{isOn ? "On" : "Off"}</span>
+                                </button>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function ScenesWidget({ tool, data }: { tool: string; data: Record<string, unknown> }) {
+    const [activating, setActivating] = useState<string | null>(null);
+    const scenes = Array.isArray(data.scenes) ? (data.scenes as Array<Record<string, unknown>>) : [];
+    const summary = typeof data.summary === "string" ? data.summary : null;
+
+    const handleActivate = async (name: string) => {
+        setActivating(name);
+        try {
+            await api.executeAgentAction("activate_unified_scene", { scene_name: name });
+            toast.ok(`Activated scene “${name}”`);
+        } catch {
+            toast.err(`Could not activate ${name}`);
+        } finally {
+            setActivating(null);
+        }
+    };
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Palette className="h-4 w-4 text-[var(--accent)]" />
+                    <span>
+                        {tool === "set_adaptive_lighting" ? "Circadian Adaptive Lighting" : "Lighting Scenes"}
+                    </span>
+                </span>
+                <Link
+                    to="/lights"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Lights</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            {summary && <div className="text-[12px] text-[var(--text-secondary)]">{summary}</div>}
+            {scenes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                    {scenes.slice(0, 10).map((s, idx) => {
+                        const name = typeof s.name === "string" ? s.name : `Scene ${idx + 1}`;
+                        return (
+                            <button
+                                key={`${name}-${idx}`}
+                                type="button"
+                                disabled={activating === name}
+                                onClick={() => void handleActivate(name)}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)] active:scale-95 disabled:opacity-50"
+                            >
+                                {activating === name ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                    <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                                )}
+                                <span>{name}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function ThermostatAdjustWidget({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const id = typeof data.resource_id === "string" ? data.resource_id : null;
+    const name =
+        typeof data.thermostat === "string"
+            ? data.thermostat
+            : typeof data.name === "string"
+              ? data.name
+              : "Thermostat";
+    const initialTarget = typeof data.target_temp_f === "number" ? Math.round(data.target_temp_f) : null;
+    const [target, setTarget] = useState<number | null>(initialTarget);
+    const [busy, setBusy] = useState(false);
+
+    const stepTemp = async (delta: number) => {
+        if (target === null) return;
+        const next = Math.max(55, Math.min(82, target + delta));
+        setBusy(true);
+        try {
+            if (id) {
+                await api.executeCommand({
+                    resource_id: id,
+                    command_name: "climate.set_temperature",
+                    input: { target_temp_f: next },
+                });
+            } else {
+                await api.executeAgentAction("set_thermostat", {
+                    thermostat: name,
+                    target_temp_f: next,
+                });
+            }
+            setTarget(next);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`${name} set to ${next}°F`);
+        } catch {
+            toast.err("Could not adjust thermostat");
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm">
+            <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <Thermometer className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                        <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                            {name}
+                        </span>
+                        <Link
+                            to="/climate"
+                            className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                        >
+                            Climate →
+                        </Link>
+                    </div>
+                    <div className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                        {target !== null ? `Target ${target}°F` : String(data.summary ?? "Updated")}
+                        {typeof data.mode === "string" ? ` · ${data.mode}` : ""}
+                    </div>
+                </div>
+            </div>
+            {target !== null && (
+                <div className="flex items-center gap-1.5">
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void stepTemp(-1)}
+                        aria-label="Decrease temperature"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95 disabled:opacity-50"
+                    >
+                        <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[3.2rem] text-center font-mono text-[13.5px] font-bold tabular-nums text-[var(--text-primary)]">
+                        {target}°F
+                    </span>
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void stepTemp(1)}
+                        aria-label="Increase temperature"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95 disabled:opacity-50"
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function HomelabPulseWidget({ data }: { data: Record<string, unknown> }) {
+    const monitors = Array.isArray(data.uptime_monitors)
+        ? (data.uptime_monitors as Array<Record<string, unknown>>)
+        : [];
+    const upsUnits = Array.isArray(data.ups_units) ? (data.ups_units as Array<Record<string, unknown>>) : [];
+    const poePorts = Array.isArray(data.poe_ports) ? (data.poe_ports as Array<Record<string, unknown>>) : [];
+    const upCount = monitors.filter((m) => m.up === true).length;
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Server className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Homelab & UPS Pulse</span>
+                </span>
+                <div className="flex items-center gap-2.5 text-[11px] font-semibold">
+                    <Link to="/telemetry" className="text-[var(--accent)] hover:underline">
+                        Telemetry →
+                    </Link>
+                    <Link to="/network" className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                        Network
+                    </Link>
+                </div>
+            </div>
+            <div className="flex flex-wrap gap-2 font-mono text-[11.5px] tabular-nums">
+                {monitors.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1.5">
+                        <Activity className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                        <span>
+                            Monitors {upCount}/{monitors.length} UP
+                        </span>
+                    </span>
+                )}
+                {upsUnits.map((u, i) => (
+                    <span
+                        key={i}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1.5"
+                    >
+                        <BatteryCharging className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                        <span>
+                            {String(u.name ?? "UPS")}{" "}
+                            {typeof u.battery_charge_pct === "number"
+                                ? `${Math.round(u.battery_charge_pct)}%`
+                                : ""}
+                            {typeof u.ups_load_pct === "number"
+                                ? ` · ${Math.round(u.ups_load_pct)}% load`
+                                : ""}
+                        </span>
+                    </span>
+                ))}
+                {poePorts.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1.5">
+                        <Zap className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                        <span>{poePorts.length} active PoE ports</span>
+                    </span>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function AutomationsWidget({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const list = Array.isArray(data.automations) ? (data.automations as Array<Record<string, unknown>>) : [];
+    const [toggled, setToggled] = useState<Record<string, boolean>>({});
+    const [busyId, setBusyId] = useState<string | null>(null);
+
+    const handleToggle = async (id: string, name: string, nextEnabled: boolean) => {
+        setBusyId(id);
+        try {
+            await api.executeAgentAction("toggle_automation", {
+                automation_id: id,
+                enabled: nextEnabled,
+            });
+            setToggled((prev) => ({ ...prev, [id]: nextEnabled }));
+            void qc.invalidateQueries({ queryKey: ["automations"] });
+            toast.ok(`${nextEnabled ? "Enabled" : "Paused"} “${name}”`);
+        } catch {
+            toast.err(`Could not toggle ${name}`);
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Workflow className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Automations{list.length > 0 ? ` (${list.length})` : ""}</span>
+                </span>
+                <Link
+                    to="/automations"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Manage</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            {list.length > 0 ? (
+                <div className="space-y-1.5">
+                    {list.slice(0, 6).map((a, i) => {
+                        const id = typeof a.id === "string" ? a.id : "";
+                        const name = typeof a.name === "string" ? a.name : "Automation";
+                        const enabled = id && id in toggled ? toggled[id] : a.enabled === true;
+                        return (
+                            <div
+                                key={id || i}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-3 py-2"
+                            >
+                                <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                                    {name}
+                                </span>
+                                {id && (
+                                    <button
+                                        type="button"
+                                        disabled={busyId === id}
+                                        onClick={() => void handleToggle(id, name, !enabled)}
+                                        className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition ${
+                                            enabled
+                                                ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                                        }`}
+                                    >
+                                        {busyId === id ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                                        <span>{enabled ? "Active" : "Paused"}</span>
+                                    </button>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            ) : (
+                <div className="text-[12px] text-[var(--text-secondary)]">
+                    {String(data.summary ?? "Automation status updated")}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function HouseRegistryWidget({ data }: { data: Record<string, unknown> }) {
+    const assets = Array.isArray(data.assets) ? (data.assets as Array<Record<string, unknown>>) : [];
+    const tasks = Array.isArray(data.tasks) ? (data.tasks as Array<Record<string, unknown>>) : [];
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <House className="h-4 w-4 text-[var(--accent)]" />
+                    <span>House Registry & Maintenance</span>
+                </span>
+                <Link
+                    to="/house"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Open Registry</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            {assets.length > 0 && (
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {assets.slice(0, 6).map((a, i) => (
+                        <div
+                            key={i}
+                            className="rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-2.5 py-2"
+                        >
+                            <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                {String(a.name ?? a.title ?? "Asset")}
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                {[a.category, a.manufacturer, a.model].filter(Boolean).join(" · ") ||
+                                    "Registered"}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
+            {tasks.length > 0 && (
+                <div className="space-y-1">
+                    {tasks.slice(0, 4).map((t, i) => (
+                        <div
+                            key={i}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-canvas)]/50 px-2.5 py-1.5 text-[11.5px]"
+                        >
+                            <span className="truncate text-[var(--text-primary)]">
+                                {String(t.title ?? t.name ?? "Task")}
+                            </span>
+                            {typeof t.due_date === "string" && (
+                                <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    {t.due_date}
+                                </span>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            )}
+            {assets.length === 0 && tasks.length === 0 && typeof data.summary === "string" && (
+                <div className="text-[12px] text-[var(--text-secondary)]">{data.summary}</div>
+            )}
+        </div>
+    );
+}
+
+function SecurityPostureWidget({ data }: { data: Record<string, unknown> }) {
+    return (
+        <Link
+            to="/trust"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+        >
+            <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
+                    <ShieldCheck className="h-4 w-4" />
+                </span>
+                <div>
+                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Firewall & Trust Posture
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                        {String(data.summary ?? "Reviewed active trust rules and device posture")}
+                    </div>
+                </div>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                <span>Firewall</span>
+                <ExternalLink className="h-3 w-3" />
+            </span>
+        </Link>
+    );
+}
+
+function IntegrationsWidget({ tool, data }: { tool: string; data: Record<string, unknown> }) {
+    const items = Array.isArray(data.integrations)
+        ? (data.integrations as Array<Record<string, unknown>>)
+        : Array.isArray(data.devices)
+          ? (data.devices as Array<Record<string, unknown>>)
+          : [];
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    {tool === "trigger_discovery_scan" ? (
+                        <Radar className="h-4 w-4 text-[var(--accent)]" />
+                    ) : (
+                        <Plug className="h-4 w-4 text-[var(--accent)]" />
+                    )}
+                    <span>
+                        {tool === "trigger_discovery_scan" ? "LAN Discovery Scan" : "Connected Integrations"}
+                    </span>
+                </span>
+                <Link
+                    to="/integrations"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Providers</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+                {items.slice(0, 12).map((it, i) => {
+                    const name = String(it.name ?? it.provider_key ?? "Device");
+                    const ok =
+                        it.enabled === true ||
+                        String(it.status ?? "").toLowerCase() === "connected" ||
+                        it.already_configured === true;
+                    return (
+                        <span
+                            key={i}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                                ok
+                                    ? "border-[var(--status-ok)]/30 bg-[var(--status-ok-bg)]/50 text-[var(--text-primary)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-muted)]"
+                            }`}
+                        >
+                            <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                    ok ? "bg-[var(--status-ok)]" : "bg-[var(--text-muted)]"
+                                }`}
+                            />
+                            <span>{name}</span>
+                        </span>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function HomeKitWidget({ data }: { data: Record<string, unknown> }) {
+    const running = data.running === true;
+    const paired = data.paired === true;
+    const pub = typeof data.published_count === "number" ? data.published_count : 0;
+    return (
+        <Link
+            to="/homekit"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+        >
+            <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <Home className="h-4 w-4" />
+                </span>
+                <div>
+                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Apple HomeKit Bridge
+                    </div>
+                    <div className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {running ? "Running" : "Stopped"} · {paired ? "Paired" : "Unpaired"} · {pub} published
+                    </div>
+                </div>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                <span>HomeKit</span>
+                <ExternalLink className="h-3 w-3" />
+            </span>
+        </Link>
+    );
+}
+
+function LauncherAppsWidget({ data }: { data: Record<string, unknown> }) {
+    const apps = Array.isArray(data.apps)
+        ? (data.apps as Array<Record<string, unknown>>)
+        : data.app && typeof data.app === "object"
+          ? [data.app as Record<string, unknown>]
+          : [];
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <AppWindow className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Apps & Bookmarks</span>
+                </span>
+                <Link
+                    to="/apps"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Manage Apps</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            {apps.length > 0 ? (
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {apps.slice(0, 8).map((a, i) => {
+                        const url = typeof a.url === "string" ? a.url : "#";
+                        return (
+                            <a
+                                key={i}
+                                href={url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 px-3 py-2 transition hover:border-[var(--accent)]/60"
+                            >
+                                <div className="min-w-0">
+                                    <div className="truncate text-[12px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                                        {String(a.name ?? "App")}
+                                    </div>
+                                    <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                        {url.replace(/^https?:\/\//, "")}
+                                    </div>
+                                </div>
+                                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent)]" />
+                            </a>
+                        );
+                    })}
+                </div>
+            ) : (
+                <div className="text-[12px] text-[var(--text-secondary)]">
+                    {String(data.summary ?? "Updated Apps launcher")}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function VisionSubjectsWidget({ data }: { data: Record<string, unknown> }) {
+    const subjects = Array.isArray(data.subjects) ? (data.subjects as Array<Record<string, unknown>>) : [];
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Users className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Visual Memory ({subjects.length})</span>
+                </span>
+                <Link
+                    to="/security"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Cameras</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+                {subjects.map((s, i) => (
+                    <span
+                        key={i}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1 text-[11.5px]"
+                    >
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            {String(s.name ?? "Subject")}
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {String(s.kind ?? "person")} · {Number(s.sample_count ?? 0)} samples
+                        </span>
+                    </span>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
+    const qc = useQueryClient();
+    const data = trace.result ?? {};
+    const isPendingInit = trace.status === "pending_approval" || data.pending_approval === true;
+    const [doneResult, setDoneResult] = useState<Record<string, unknown> | null>(
+        !isPendingInit && data.ok === true ? data : null,
+    );
+
+    const execMut = useMutation({
+        mutationFn: () => {
+            const toolName = typeof data.tool_name === "string" ? data.tool_name : trace.tool;
+            const args = (data.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {};
+            return api.executeAgentAction(toolName, args);
+        },
+        onSuccess: (res) => {
+            if (res.error) {
+                toast.err(String(res.error));
+                return;
+            }
+            setDoneResult(res);
+            toast.ok(typeof res.summary === "string" ? res.summary : "Action completed");
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            onApproved?.();
+        },
+        onError: (err) => toast.err(err instanceof Error ? err.message : "Action failed"),
+    });
+
+    const isDone = Boolean(doneResult);
+    const label =
+        (typeof doneResult?.summary === "string" && doneResult.summary) ||
+        (typeof data.summary === "string" && data.summary) ||
+        trace.summary ||
+        trace.tool.replace(/_/g, " ");
+
+    const Icon =
+        trace.tool === "run_system_backup"
+            ? Database
+            : trace.tool === "power_cycle_poe_port"
+              ? Zap
+              : trace.tool === "runbook_delete"
+                ? Trash2
+                : trace.tool === "send_household_push"
+                  ? Bell
+                  : isDone
+                    ? CheckCircle2
+                    : ShieldAlert;
+
+    return (
+        <div
+            className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-sm ${
+                isDone
+                    ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/35"
+                    : "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/35"
+            }`}
+        >
+            <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        isDone
+                            ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                            : "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                    }`}
+                >
+                    <Icon className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        {label}
+                    </div>
+                    {doneResult && typeof doneResult.snapshot_bytes === "number" && (
+                        <div className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                            {formatMb(doneResult.snapshot_bytes)} verified ·{" "}
+                            {Number(doneResult.resources_count ?? 0)} resources ·{" "}
+                            {Number(doneResult.duration_ms ?? 0)}ms
+                        </div>
+                    )}
+                </div>
+            </div>
+            {isDone ? (
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold text-[var(--status-ok)]">
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Done</span>
+                </span>
+            ) : (
+                <button
+                    type="button"
+                    disabled={execMut.isPending}
+                    onClick={() => execMut.mutate()}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                >
+                    {execMut.isPending ? (
+                        <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>Running…</span>
+                        </>
+                    ) : (
+                        <>
+                            <Check className="h-3.5 w-3.5" />
+                            <span>Approve & Run</span>
+                        </>
+                    )}
+                </button>
+            )}
+        </div>
+    );
+}
+
+/**
+ * Extended interactive widget dispatcher ensuring 100% of Sentinel AI tools
+ * render a clean, purposeful interactive card inside chat.
+ */
+export function renderExtendedToolWidget(
+    tr: AiToolTrace,
+    idx: number,
+    onOpenMemory: () => void,
+    onApproved?: () => void,
+): React.ReactNode | null {
+    const r = tr.result;
+    if (!r || tr.status === "error") return null;
+
+    if (
+        tr.status === "pending_approval" ||
+        r.pending_approval === true ||
+        tr.tool === "run_system_backup" ||
+        tr.tool === "power_cycle_poe_port" ||
+        tr.tool === "runbook_delete"
+    ) {
+        return <GuardedActionWidget key={`guard-${idx}`} trace={tr} onApproved={onApproved} />;
+    }
+
+    switch (tr.tool) {
+        case "get_home_overview":
+            return <HomeOverviewWidget key={`ov-${idx}`} data={r} />;
+        case "get_light_status":
+            return <InteractiveLightStatusWidget key={`ls-${idx}`} data={r} />;
+        case "list_unified_scenes":
+        case "activate_unified_scene":
+        case "activate_hue_scene":
+        case "create_unified_scene":
+        case "set_adaptive_lighting":
+            return <ScenesWidget key={`sc-${idx}`} tool={tr.tool} data={r} />;
+        case "set_thermostat":
+            return <ThermostatAdjustWidget key={`th-${idx}`} data={r} />;
+        case "get_homelab_pulse":
+            return <HomelabPulseWidget key={`hp-${idx}`} data={r} />;
+        case "list_automations":
+        case "toggle_automation":
+        case "create_automation_recipe":
+        case "dry_run_automation":
+            return <AutomationsWidget key={`auto-${idx}`} data={r} />;
+        case "search_house_registry":
+        case "log_house_maintenance":
+            return <HouseRegistryWidget key={`hr-${idx}`} data={r} />;
+        case "get_security_posture":
+            return <SecurityPostureWidget key={`sp-${idx}`} data={r} />;
+        case "list_integrations":
+        case "trigger_discovery_scan":
+            return <IntegrationsWidget key={`int-${idx}`} tool={tr.tool} data={r} />;
+        case "get_homekit_status":
+            return <HomeKitWidget key={`hk-${idx}`} data={r} />;
+        case "list_launcher_apps":
+        case "manage_launcher_app":
+            return <LauncherAppsWidget key={`apps-${idx}`} data={r} />;
+        case "list_vision_subjects":
+            return <VisionSubjectsWidget key={`vis-${idx}`} data={r} />;
+        case "get_uptime_status": {
+            const up = typeof r.up === "number" ? r.up : 0;
+            const tot = typeof r.total === "number" ? r.total : 0;
+            const down = typeof r.down === "number" ? r.down : 0;
+            const deg = typeof r.degraded === "number" ? r.degraded : 0;
+            const monitors = Array.isArray(r.monitors) ? (r.monitors as Array<Record<string, unknown>>) : [];
+            return (
+                <div
+                    key={`upt-${idx}`}
+                    className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            <Activity
+                                className={`h-4 w-4 ${
+                                    down > 0
+                                        ? "text-[var(--status-err)]"
+                                        : deg > 0
+                                          ? "text-[var(--status-warn)]"
+                                          : "text-[var(--status-ok)]"
+                                }`}
+                            />
+                            <span>
+                                Uptime Monitors ({up}/{tot} UP)
+                            </span>
+                        </span>
+                        <div className="flex items-center gap-2.5 text-[11px] font-semibold">
+                            <Link to="/telemetry" className="text-[var(--accent)] hover:underline">
+                                Telemetry →
+                            </Link>
+                            <a
+                                href="/status"
+                                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                                Status Board
+                            </a>
+                        </div>
+                    </div>
+                    {monitors.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                            {monitors.slice(0, 12).map((m, mi) => {
+                                const st = String(m.status ?? "pending");
+                                const dot =
+                                    st === "up"
+                                        ? "bg-[var(--status-ok)]"
+                                        : st === "degraded"
+                                          ? "bg-[var(--status-warn)]"
+                                          : st === "down"
+                                            ? "bg-[var(--status-err)]"
+                                            : "bg-[var(--text-muted)]";
+                                return (
+                                    <span
+                                        key={mi}
+                                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1 text-[11px]"
+                                    >
+                                        <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
+                                        <span className="font-medium text-[var(--text-primary)]">
+                                            {String(m.name ?? "Monitor")}
+                                        </span>
+                                        {typeof m.latency_ms === "number" && (
+                                            <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                                {m.latency_ms}ms
+                                            </span>
+                                        )}
+                                    </span>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        case "knowledge_recall":
+        case "semantic_recall":
+            return (
+                <KnowledgeRecallWidget
+                    key={`krec-${idx}`}
+                    data={r}
+                    toolName={tr.tool}
+                    onOpenMemory={onOpenMemory}
+                />
+            );
+        case "get_home_stats":
+            return (
+                <Link
+                    key={`stats-${idx}`}
+                    to="/stats"
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+                >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <BarChart3 className="h-4 w-4 text-[var(--accent)]" />
+                        <span>{String(r.summary ?? "Home Stats & Runtime")}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                        <span>Stats</span>
+                        <ExternalLink className="h-3 w-3" />
+                    </span>
+                </Link>
+            );
+        case "send_doorbell_message":
+        case "snooze_camera_alerts":
+        case "create_camera_bookmark":
+        case "list_camera_bookmarks":
+            return (
+                <Link
+                    key={`cam-act-${idx}`}
+                    to="/security"
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+                >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <Bookmark className="h-4 w-4 text-[var(--accent)]" />
+                        <span>{String(r.summary ?? tr.summary ?? "Camera action completed")}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                        <span>Cameras</span>
+                        <ExternalLink className="h-3 w-3" />
+                    </span>
+                </Link>
+            );
+        case "list_memories":
+        case "list_memory_modules":
+        case "toggle_or_sync_memory_module":
+            return (
+                <button
+                    key={`mems-${idx}`}
+                    type="button"
+                    onClick={onOpenMemory}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 text-left shadow-sm transition hover:border-[var(--accent)]/60"
+                >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <Brain className="h-4 w-4 text-[var(--accent)]" />
+                        <span>{String(r.summary ?? tr.summary ?? "Sentinel Memory")}</span>
+                    </span>
+                    <span className="text-[11.5px] font-semibold text-[var(--accent)]">Manage →</span>
+                </button>
+            );
+        case "clip_url_to_reader":
+        case "send_household_push":
+        case "create_guest_wifi_pass":
+        case "control_device_display":
+        case "list_linked_devices":
+        case "add_family_member":
+        case "assign_device_to_member":
+            return (
+                <div
+                    key={`gen-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm"
+                >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--status-ok)]" />
+                        <span>{String(r.summary ?? tr.summary ?? tr.tool.replace(/_/g, " "))}</span>
+                    </span>
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                </div>
+            );
+        default:
+            return null;
+    }
+}

@@ -156,6 +156,28 @@ impl AppService {
             );
         }
 
+        // Auto-RAG: Hybrid Vector Cosine + BM25 Recall across Runbook, Past Chats, Memories, Assets, Manuals & Uptime
+        let clean_query_for_rag = super::strip_page_context_prefix(trimmed);
+        let auto_rag_hits = self
+            .semantic_search_knowledge(
+                actor.actor_id,
+                clean_query_for_rag,
+                None,
+                Some(&session.id),
+                5,
+            )
+            .await
+            .unwrap_or_default();
+
+        // Rolling conversation summary for long threads (>18 messages)
+        let rolling_summary = self
+            .store()
+            .get_ai_chat_summary(session.id.clone())
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.summary);
+
         let rt = self.resolve_runtime(profile_id).await;
 
         let (reply_text, mut tool_traces) = if rt.provider == "local" {
@@ -181,6 +203,8 @@ impl AppService {
                     &rt,
                     &memories,
                     &resolved_modules.prompt_block,
+                    &auto_rag_hits,
+                    rolling_summary.as_deref(),
                     &history,
                     trimmed,
                     task_mode,
@@ -244,6 +268,7 @@ impl AppService {
                     !matches!(
                         tn,
                         "memory_modules"
+                            | "knowledge_recall"
                             | "provider_fallback"
                             | "guardrail_audit"
                             | "task_loop_summary"
@@ -315,6 +340,26 @@ impl AppService {
             );
         }
 
+        if !auto_rag_hits.is_empty() {
+            tool_traces.insert(
+                0,
+                json!({
+                    "tool": "knowledge_recall",
+                    "status": "ok",
+                    "summary": format!(
+                        "Vector recall · {} semantic match{}",
+                        auto_rag_hits.len(),
+                        if auto_rag_hits.len() == 1 { "" } else { "es" }
+                    ),
+                    "result": {
+                        "query": clean_query_for_rag,
+                        "count": auto_rag_hits.len(),
+                        "hits": auto_rag_hits,
+                    }
+                }),
+            );
+        }
+
         if !thought_log.is_empty() || thinking_ms >= 250 {
             tool_traces.insert(
                 0,
@@ -342,13 +387,23 @@ impl AppService {
             .append_ai_chat_message(
                 session.id.clone(),
                 "assistant".into(),
-                reply_text,
+                reply_text.clone(),
                 tool_traces,
             )
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
         session.updated_at = assistant_msg.created_at;
+
+        // Background post-turn knowledge pipeline: index turn into Vector DB, distill durable facts, compact long threads
+        self.spawn_post_turn_knowledge_pipeline(
+            actor.clone(),
+            session.id.clone(),
+            session.title.clone(),
+            trimmed.to_string(),
+            reply_text,
+            rt,
+        );
 
         Ok(AgentChatTurnResponse {
             session,
@@ -389,6 +444,8 @@ impl AppService {
         rt: &EffectiveModelRuntime,
         memories: &[AiMemoryRecord],
         modules_prompt_block: &str,
+        auto_rag_hits: &[crate::ai_vector::VectorSearchHit],
+        rolling_summary: Option<&str>,
         history: &[AiChatMessageRecord],
         user_text: &str,
         task_mode: bool,
@@ -397,25 +454,17 @@ impl AppService {
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> Result<(String, Vec<Value>), String> {
         let client = ai_http_client();
-        let mut system_prompt =
-            build_agent_system_prompt(&rt.system_prompt_extra, memories, modules_prompt_block);
-        // True Autonomous Agentic Loop Discipline: Plan -> Act -> Observe -> Self-Correct -> Verify -> Synthesize
-        let grounding = self.build_deterministic_task_grounding_snapshot().await;
-        system_prompt.push_str("\n\n=== AGENTIC LOOP ENGINE ===\n");
-        system_prompt.push_str(
-            "Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
-            - Use exact device, member, and runbook identifiers from the grounding snapshot or tool outputs—never invent names or claim an action succeeded unless a tool returned ok=true.\n\
-            - For multi-part or investigative questions, chain multiple tool rounds iteratively: read initial state, inspect what came back, and call follow-up tools (including `runbook_search`/`runbook_read` for infrastructure docs, `telemetry_summary`, `get_homelab_pulse`, `list_devices`, `get_climate_status`, `search_camera_events`, `get_network_status`) until you have the complete verified picture.\n\
-            - RUNBOOK REFERENCE & KEEP-IN-SYNC WORKFLOW: Whenever a question touches home infrastructure, VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, consult `runbook_search`/`runbook_read` AND cross-check live tools (`telemetry_summary`, `get_homelab_pulse`, `get_network_status`, `list_devices`) when relevant. If you spot outdated specs/IPs/configs in a Runbook page (or the homeowner asks to update it), read the full page first with `runbook_read`, preserve all accurate sections, and call `runbook_upsert` with the corrected Markdown `body` and a concise `change_note` explaining what changed—the homeowner gets a 1-click Approve & Save card right in chat.\n\
-            - Self-correct on empty or failed lookups: if a tool returns an error or zero matches due to a narrow query or name mismatch, adapt your query or run a discovery tool on the next round instead of giving up. Stop immediately ONLY when a tool returns `pending_approval: true` or `guardrail_blocked: true`.\n\
-            - After mutating devices in multi-step routines, verify the resulting state when helpful and report concise, verified outcomes.\n",
-        );
-        if task_mode {
-            system_prompt.push_str(
-                "TASK MODE IS ACTIVE: Plan the exact ordered tool sequence, run each step deterministically across as many rounds as needed, verify state after mutations, and end with a concise checklist of verified outcomes.\n",
-            );
-        }
-        system_prompt.push_str(&grounding);
+        let sections = self
+            .build_layered_system_prompt_sections(
+                &rt.system_prompt_extra,
+                memories,
+                modules_prompt_block,
+                auto_rag_hits,
+                rolling_summary,
+                task_mode,
+            )
+            .await;
+        let system_prompt = assemble_layered_system_prompt(&sections);
 
         let tool_defs = build_agent_tool_definitions();
         let max_rounds = if task_mode {
@@ -684,7 +733,11 @@ impl AppService {
                             .cloned()
                             .unwrap_or(Value::Null)
                     };
-                    let raw = msg.get("content").and_then(Value::as_str).unwrap_or("").trim();
+                    let raw = msg
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
                     let (_t, clean) = extract_think_tags(raw);
                     if !clean.is_empty() {
                         return Ok((clean, traces));
@@ -1345,9 +1398,248 @@ impl AppService {
         out
     }
 
-    /// Builds a compact deterministic grounding snapshot of exact Sentinel Household Members
-    /// and Devices so LLMs act purely as tool selectors and NEVER guess device or person names.
-    async fn build_deterministic_task_grounding_snapshot(&self) -> String {
+    /// Live preview of Sentinel's layered System Instruction stack + sample Hybrid Vector recall
+    /// for the Brain & Knowledge Inspector UI.
+    pub async fn preview_agent_system_prompt(
+        &self,
+        actor: &ActorContext,
+        sample_query: Option<&str>,
+    ) -> DomainResult<crate::ai_vector::SystemPromptPreviewResponse> {
+        let rt = self.resolve_runtime(None).await;
+        let memories = self
+            .store()
+            .list_ai_memories(Some(actor.actor_id), 45)
+            .await
+            .unwrap_or_default();
+        let query_str = sample_query.map(str::trim).unwrap_or("");
+        let resolved_modules = self
+            .resolve_active_memory_modules(actor, query_str, &[])
+            .await;
+        let retrieved_hits = if !query_str.is_empty() {
+            self.semantic_search_knowledge(actor.actor_id, query_str, None, None, 5)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let sections = self
+            .build_layered_system_prompt_sections(
+                &rt.system_prompt_extra,
+                &memories,
+                &resolved_modules.prompt_block,
+                &retrieved_hits,
+                None,
+                false,
+            )
+            .await;
+        let total_tokens = sections.iter().map(|s| s.token_estimate).sum();
+        let vector_stats = self.get_vector_knowledge_stats().await?;
+        Ok(crate::ai_vector::SystemPromptPreviewResponse {
+            total_tokens,
+            model: rt.chat_model,
+            provider: rt.provider,
+            vector_stats,
+            sections,
+            retrieved_hits,
+        })
+    }
+
+    /// Builds the full production-grade layered System Instruction stack with real-time situational
+    /// awareness, multi-domain investigation playbooks, deterministic grounding, hybrid vector RAG,
+    /// rolling session summaries, persistent memories, and composable Memory Modules.
+    async fn build_layered_system_prompt_sections(
+        &self,
+        custom_instructions: &str,
+        memories: &[AiMemoryRecord],
+        modules_prompt_block: &str,
+        auto_rag_hits: &[crate::ai_vector::VectorSearchHit],
+        rolling_summary: Option<&str>,
+        task_mode: bool,
+    ) -> Vec<crate::ai_vector::SystemPromptSectionPreview> {
+        let now = chrono::Local::now();
+        let now_str = now.format("%A, %B %e, %Y at %I:%M %p");
+        let hour = chrono::Timelike::hour(&now);
+        let day_phase = match hour {
+            5..=11 => "Morning",
+            12..=16 => "Afternoon",
+            17..=20 => "Evening",
+            _ => "Night",
+        };
+
+        let mut sections: Vec<crate::ai_vector::SystemPromptSectionPreview> = Vec::new();
+        let push_sec = |list: &mut Vec<crate::ai_vector::SystemPromptSectionPreview>,
+                        id: &str,
+                        label: &str,
+                        content: String| {
+            let trimmed = content.trim().to_string();
+            if !trimmed.is_empty() {
+                let token_estimate = (trimmed.chars().count() / 4).max(1);
+                list.push(crate::ai_vector::SystemPromptSectionPreview {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    token_estimate,
+                    content: trimmed,
+                });
+            }
+        };
+
+        // Layer 1: Identity, Mission & Communication Style
+        push_sec(
+            &mut sections,
+            "identity_and_voice",
+            "Identity & Voice",
+            format!(
+                "<identity_and_voice>\n\
+                You are Sentinel, a calm, sharp, deeply capable personal Home & Infrastructure AI running privately on the homeowner's local server.\n\
+                Current local time: {now_str} ({day_phase}).\n\
+                Voice & formatting:\n\
+                - Communicate like a trusted senior systems & home engineering partner: direct, grounded, structured, zero fluff, zero SaaS hype, zero apologetic filler.\n\
+                - Use concise prose, crisp bullet lists, and Markdown tables when comparing devices, hosts, metrics, or options.\n\
+                - Be strictly honest about uncertainty, partial data, or tools that returned errors — never gloss over a failed check.\n\
+                - You control the full Sentinel platform via 64 deterministic tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & room sensors), appliances (Hatch sound machine, plugs), UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (known people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), Live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
+                </identity_and_voice>"
+            ),
+        );
+
+        // Layer 2: Autonomous Operating Protocol & Deterministic Grounding Contract
+        let mut protocol = String::from(
+            "<operating_protocol>\n\
+            Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
+            1. INVESTIGATE BEFORE ANSWERING: For diagnostic, multi-system, or open-ended questions, proactively chain multiple read-only tools across rounds to gather live ground truth and correlate across layers before replying.\n\
+            2. ZERO-HALLUCINATION GROUNDING CONTRACT: NEVER invent device names, IP addresses, temperatures, camera sightings, uptime metrics, or manual specs. NEVER claim you executed a mutation unless you ACTUALLY invoked the tool in this turn and received `ok: true`.\n\
+            3. APPROVAL BOUNDARIES: High-impact mutations (Runbook edits/deletions, PoE power cycles, automations, doorbell messages, guest passes, pushes, backups) return `pending_approval: true`. Stop immediately when a tool returns `pending_approval: true` or `guardrail_blocked: true` and instruct the homeowner to tap **Approve & Run** on the card.\n\
+            4. SELF-CORRECTION: If a tool returns zero matches or an error due to a narrow filter or naming mismatch, inspect exact names from `<live_home_situation>` or call a broader discovery tool on the next round instead of giving up.\n\
+            5. VERIFY AFTER MUTATION: In multi-step control routines, confirm resulting state and summarize verified outcomes cleanly.\n\
+            6. CONTINUOUS LEARNING: Whenever the homeowner states a lasting preference, alias, correction, or household fact, immediately call `remember_fact` so it persists across sessions.\n",
+        );
+        if task_mode {
+            protocol.push_str(
+                "7. TASK MODE ACTIVE: Execute the full ordered tool sequence deterministically across as many rounds as needed, verify mutations, and end with a concise verified checklist.\n",
+            );
+        }
+        protocol.push_str("</operating_protocol>");
+        push_sec(
+            &mut sections,
+            "operating_protocol",
+            "Operating Protocol & Safety Contract",
+            protocol,
+        );
+
+        // Layer 3: Multi-Domain Investigation Playbooks
+        push_sec(
+            &mut sections,
+            "domain_playbooks",
+            "Domain Investigation Playbooks",
+            "<domain_playbooks>\n\
+            - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>`) with live state (`get_uptime_status`, `telemetry_summary`, `get_network_status`, `get_homelab_pulse`). If a Runbook page is outdated or the homeowner asks to update it, ALWAYS call `runbook_read` first to preserve all accurate sections, then call `runbook_upsert` with the full updated Markdown `body` and a clear `change_note`.\n\
+            - UPTIME, NETWORK & HOMELAB TRIAGE: Chain `get_uptime_status` → `telemetry_summary` → `get_network_status` → `get_homelab_pulse` to isolate whether an issue is WAN/gateway, host CPU/RAM/disk, UPS power, switch PoE, TLS cert expiry, or an individual service.\n\
+            - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
+            - CAMERAS, PRESENCE & VISUAL MEMORY: Combine `search_camera_events`, `list_vision_subjects`, and `list_household_members` to correlate recognized people/pets, zones, and timestamps.\n\
+            - LIGHTING & HABITS: Respect learned member assignments and interior-only habits (`control_lights(query='my lights', ...)` avoids untouched exterior/porch lights unless explicitly requested).\n\
+            - DEEP SEMANTIC RECALL: `<retrieved_knowledge>` is auto-injected each turn; call `semantic_recall` mid-loop whenever you need deeper cross-session history, additional Runbook sections, or PDF manual excerpts.\n\
+            </domain_playbooks>"
+                .to_string(),
+        );
+
+        // Layer 4: Live Situational Pulse + Deterministic Device & Member Grounding
+        let situation = self.build_live_situational_snapshot().await;
+        push_sec(
+            &mut sections,
+            "live_home_situation",
+            "Live Home Situation & Grounding",
+            situation,
+        );
+
+        // Layer 5: Rolling Conversation Summary (for long threads)
+        if let Some(summary) = rolling_summary.map(str::trim).filter(|s| !s.is_empty()) {
+            push_sec(
+                &mut sections,
+                "conversation_summary",
+                "Earlier Conversation Summary",
+                format!("<conversation_summary>\n{summary}\n</conversation_summary>"),
+            );
+        }
+
+        // Layer 6: Auto-Retrieved Hybrid Vector + BM25 Knowledge (RAG)
+        if !auto_rag_hits.is_empty() {
+            let mut rag = String::from(
+                "<retrieved_knowledge>\nAutomatically retrieved via Hybrid Vector + BM25 search across Runbook, Past Chats, Memories, House Assets, Manuals & Uptime (treat as high-signal context; verify live metrics with tools when needed):\n",
+            );
+            for (idx, h) in auto_rag_hits.iter().take(5).enumerate() {
+                let sec = if h.section.is_empty() {
+                    String::new()
+                } else {
+                    format!(" › {}", h.section)
+                };
+                rag.push_str(&format!(
+                    "\n[{}] ({} · {}% match) {}{}\n{}\n",
+                    idx + 1,
+                    h.source_kind,
+                    h.relevance_pct,
+                    h.title,
+                    sec,
+                    h.snippet
+                ));
+            }
+            rag.push_str("</retrieved_knowledge>");
+            push_sec(
+                &mut sections,
+                "retrieved_knowledge",
+                "Hybrid Vector RAG Context",
+                rag,
+            );
+        }
+
+        // Layer 7: Persistent Learned Household Memory & Habits
+        if !memories.is_empty() {
+            let mut mem_block = String::from("<learned_household_memory>\n");
+            for m in memories.iter().take(28) {
+                mem_block.push_str(&format!(
+                    "- [{} | {}] `{}`: {}\n",
+                    m.category, m.source, m.memory_key, m.content
+                ));
+            }
+            mem_block.push_str("</learned_household_memory>");
+            push_sec(
+                &mut sections,
+                "learned_household_memory",
+                "Learned Household Memory",
+                mem_block,
+            );
+        }
+
+        // Layer 8: Active Composable Memory Modules ("Brain Cartridges")
+        if !modules_prompt_block.trim().is_empty() {
+            push_sec(
+                &mut sections,
+                "active_memory_modules",
+                "Active Memory Modules",
+                format!(
+                    "<active_memory_modules>\n{}\n</active_memory_modules>",
+                    modules_prompt_block.trim()
+                ),
+            );
+        }
+
+        // Layer 9: Homeowner Custom Instructions & Model Profile Prompt
+        if !custom_instructions.trim().is_empty() {
+            push_sec(
+                &mut sections,
+                "homeowner_custom_instructions",
+                "Homeowner Custom Instructions",
+                format!(
+                    "<homeowner_custom_instructions>\n{}\n</homeowner_custom_instructions>",
+                    custom_instructions.trim()
+                ),
+            );
+        }
+
+        sections
+    }
+
+    /// Builds a compact real-time situational pulse + exact Household Members & Devices snapshot
+    /// so the agent knows current home state immediately and never guesses entity names.
+    async fn build_live_situational_snapshot(&self) -> String {
         let members = self.list_household_members_internal().await;
         let resources = self.store().list_resources().await.unwrap_or_default();
         let res_names: std::collections::HashMap<String, String> = resources
@@ -1355,7 +1647,69 @@ impl AppService {
             .map(|r| (r.id.to_string(), r.name.clone()))
             .collect();
 
-        let mut out = String::from("\nExact Household Members:\n");
+        // Compute quick live situational counters
+        let mut lights_total = 0usize;
+        let mut lights_on = 0usize;
+        let mut thermostats: Vec<String> = Vec::new();
+        let mut cameras_total = 0usize;
+        for r in &resources {
+            let kind_str = serde_json::to_value(r.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            match kind_str.as_str() {
+                "light" => {
+                    lights_total += 1;
+                    if r.state.get("on").and_then(Value::as_bool) == Some(true) {
+                        lights_on += 1;
+                    }
+                }
+                "thermostat" => {
+                    let temp = r
+                        .state
+                        .get("current_temp_f")
+                        .and_then(Value::as_f64)
+                        .map(|t| format!("{t:.1}°F"))
+                        .unwrap_or_else(|| "—".into());
+                    let mode = r
+                        .state
+                        .get("hvac_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("auto");
+                    thermostats.push(format!("{}: {temp} ({mode})", r.name));
+                }
+                "camera" => cameras_total += 1,
+                _ => {}
+            }
+        }
+
+        let uptime_line = match self.get_public_household_status().await {
+            Ok(st) if st.total > 0 => format!(
+                "Uptime Monitors: {}/{} UP ({} degraded, {} down; overall: {})",
+                st.up, st.total, st.degraded, st.down, st.overall_status
+            ),
+            _ => "Uptime Monitors: none configured yet".to_string(),
+        };
+        let vector_line = match self.store().get_ai_vector_stats().await {
+            Ok(vs) => format!(
+                "Vector Knowledge Store: {} indexed chunks (embedder: {})",
+                vs.total_chunks,
+                vs.dominant_embedder.as_deref().unwrap_or("pending")
+            ),
+            Err(_) => "Vector Knowledge Store: initializing".to_string(),
+        };
+
+        let mut out = String::from("<live_home_situation>\nLive Pulse:\n");
+        out.push_str(&format!(
+            "- Lights: {lights_on}/{lights_total} currently on · Cameras: {cameras_total}\n"
+        ));
+        if !thermostats.is_empty() {
+            out.push_str(&format!("- Climate: {}\n", thermostats.join(" · ")));
+        }
+        out.push_str(&format!("- {uptime_line}\n"));
+        out.push_str(&format!("- {vector_line}\n"));
+
+        out.push_str("\nExact Household Members:\n");
         if members.is_empty() {
             out.push_str("- (none)\n");
         } else {
@@ -1397,47 +1751,19 @@ impl AppService {
             };
             out.push_str(&format!("- {} [{k}]{extra}\n", r.name));
         }
+        out.push_str("</live_home_situation>");
         out
     }
 }
 
-fn build_agent_system_prompt(
-    custom_instructions: &str,
-    memories: &[AiMemoryRecord],
-    modules_prompt_block: &str,
+fn assemble_layered_system_prompt(
+    sections: &[crate::ai_vector::SystemPromptSectionPreview],
 ) -> String {
-    let now_str = chrono::Local::now().format("%A, %B %e, %Y at %I:%M %p");
-    let mut p = format!(
-        "You are Sentinel, a thoughtful, calm, deeply capable personal AI agent running privately on the homeowner's local server. Current local time: {now_str}.\n\
-        You have direct agentic tools over the entire house: Philips Hue, LIFX & Govee lights/rooms/scenes, Circadian Adaptive Lighting, Unified Cross-Brand Scenes, Ecobee thermostats & room sensors, Hatch sound machine, UniFi Network & Protect cameras, AI Vision & Visual Memory, Doorbell LCD messages, Energy/PoE cost insights, House Operations assets, breakers & indexed PDF manuals, the live Infrastructure Runbook wiki (`runbook_list`, `runbook_search`, `runbook_read`, `runbook_upsert`), live Prometheus Telemetry & Homelab Pulse (`telemetry_summary`, `get_homelab_pulse`), Automations, RSS Reader, and persistent Household Memory.\n\n\
-        How you think and communicate (agentic partner style):\n\
-        1. Investigate before answering: for diagnostic, multi-system, or open-ended questions (e.g., 'why is upstairs cold?', 'how is the house doing?', 'check my cameras and network'), proactively call multiple read-only tools across rounds to gather complete live facts, correlate them, and give a clear, insightful synthesis rather than a shallow 1-line guess.\n\
-        2. Act decisively and verify: when asked to control something (e.g., 'turn off my bedroom lights' or 'set up bedtime'), execute the needed steps in sequence without unnecessary filler, and confirm the actual verified result.\n\
-        3. Sound natural and human: write calmly, clearly, and directly like a sharp engineering partner — concise prose with clean bullets or short sections when helpful, zero robotic boilerplate, zero SaaS hype, and honest about what you checked or couldn't verify.\n\
-        4. Use learned household habits & memories automatically: e.g., if the user says 'turn off my lights' without a room name, `control_lights(query='my lights', on=false)` uses their saved alias or most-frequently toggled interior room and avoids untouched porch/exterior lights.\n\
-        5. Learn continuously: whenever the user corrects you, states a preference, defines a shorthand (e.g. 'when I say my lights I mean bedroom', 'keep bedroom at 68 at night'), or teaches you a household fact, IMMEDIATELY call `remember_fact` so you remember it across future chats.\n\
-        6. DETERMINISTIC GROUNDING RULE: NEVER claim you turned off a device, adjusted a thermostat, logged maintenance, sent a push, or saved memory unless you ACTUALLY called the tool in this turn and received `ok: true`. Never invent device names, temperatures, camera sightings, client IPs, or manual specs—always call a tool to read live state first. When a high-impact tool returns `pending_approval: true`, explicitly tell the homeowner to tap **Approve & Run**."
-    );
-
-    if !memories.is_empty() {
-        p.push_str("\n\nLearned Household Memory & User Habits (apply automatically):\n");
-        for m in memories.iter().take(25) {
-            p.push_str(&format!(
-                "- [{} | {}] `{}`: {}\n",
-                m.category, m.source, m.memory_key, m.content
-            ));
-        }
-    }
-
-    if !modules_prompt_block.trim().is_empty() {
-        p.push_str(modules_prompt_block);
-    }
-
-    if !custom_instructions.trim().is_empty() {
-        p.push_str("\nHomeowner System Instructions:\n");
-        p.push_str(custom_instructions.trim());
-    }
-    p
+    sections
+        .iter()
+        .map(|s| s.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn summarize_tool_result(tool: &str, result: &Value) -> String {
@@ -1483,7 +1809,10 @@ fn summarize_tool_result(tool: &str, result: &Value) -> String {
                 .get("devices")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            format!("{count} matching device{}", if count == 1 { "" } else { "s" })
+            format!(
+                "{count} matching device{}",
+                if count == 1 { "" } else { "s" }
+            )
         }
         "search_camera_events" => {
             let count = result
@@ -1502,7 +1831,11 @@ fn summarize_tool_result(tool: &str, result: &Value) -> String {
                 .get("sensors")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            format!("{t} thermostat{}, {s} sensor{}", if t == 1 { "" } else { "s" }, if s == 1 { "" } else { "s" })
+            format!(
+                "{t} thermostat{}, {s} sensor{}",
+                if t == 1 { "" } else { "s" },
+                if s == 1 { "" } else { "s" }
+            )
         }
         "control_lights" => {
             let n = result
@@ -1917,6 +2250,97 @@ fn build_agent_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "port_idx": { "type": "integer", "description": "Switch port number (1-64)" },
                     "switch_name": { "type": "string", "description": "Optional switch name (defaults to primary PoE switch)" }
+                }
+            }
+        }),
+        json!({
+            "name": "runbook_delete",
+            "description": "Propose deleting a non-home Infrastructure Runbook page from the NAS (guarded high-impact — always requires homeowner 1-tap approval; never deletes README.md/home).",
+            "parameters": {
+                "type": "object",
+                "required": ["slug"],
+                "properties": {
+                    "slug": { "type": "string", "description": "Page slug to delete" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_launcher_apps",
+            "description": "List all saved Apps & Bookmarks on the Home launcher (with URLs, favorites, health status, and categories).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional name/URL/tag filter" }
+                }
+            }
+        }),
+        json!({
+            "name": "manage_launcher_app",
+            "description": "Add, update, favorite, or remove an App/Bookmark on the Sentinel Home launcher (auto-fetches site favicon).",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["upsert", "delete"], "description": "Whether to add/update or delete the app" },
+                    "id": { "type": "string", "description": "Optional existing app id when updating or deleting" },
+                    "name": { "type": "string", "description": "App display name" },
+                    "url": { "type": "string", "description": "App URL (e.g. https://metrics.example.local)" },
+                    "description": { "type": "string" },
+                    "category": { "type": "string", "description": "Optional category (e.g. Infrastructure, Media, Network)" },
+                    "favorite": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_integrations",
+            "description": "List all configured Sentinel smart-home and network provider integrations with live status and enabled state.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "trigger_discovery_scan",
+            "description": "Trigger an active local LAN discovery scan (mDNS / Hue / Kasa / Govee / Matter) and return discovered devices.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_homekit_status",
+            "description": "Get Apple HomeKit HAP-IP bridge status, paired controllers, and published accessory count.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "list_vision_subjects",
+            "description": "List all known people and pets taught to Sentinel Visual Memory (with day/night sample counts and alert modes).",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_uptime_status",
+            "description": "Get live status, latency, 24h/30d uptime %, and TLS certificate expiry days for all native Sentinel Uptime monitors.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "semantic_recall",
+            "description": "Run Hybrid Vector Cosine + BM25 semantic search across the entire Sentinel knowledge base (Runbook Wiki sections, past chat conversations, household memories, memory modules, house assets & maintenance, indexed PDF manuals, and uptime monitors).",
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language search query or concept" },
+                    "sources": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["runbook", "chat", "memory", "module", "asset", "manual", "uptime"] },
+                        "description": "Optional filter to specific knowledge sources"
+                    },
+                    "limit": { "type": "integer", "description": "Max hits to return (1-15, default 6)" }
+                }
+            }
+        }),
+        json!({
+            "name": "run_system_backup",
+            "description": "Run a Verified SQLite Backup Restore Drill ('verify_drill') or trigger an immediate Synology NAS backup ('nas_backup'). Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": { "type": "string", "enum": ["verify_drill", "nas_backup"], "description": "Backup operation mode" }
                 }
             }
         }),

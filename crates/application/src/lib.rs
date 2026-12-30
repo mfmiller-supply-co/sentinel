@@ -3,6 +3,7 @@ pub mod ai_guardrails;
 pub mod ai_memory;
 pub mod ai_memory_modules;
 pub mod ai_tools_ext;
+pub mod ai_vector;
 pub mod demo_seed;
 pub mod devices_service;
 pub mod homelab_pulse;
@@ -19,6 +20,7 @@ pub mod runtime_state;
 pub mod schema_validate;
 pub mod service;
 pub mod telemetry_obs;
+pub mod uptime;
 pub mod vision_recognition;
 pub mod watchdog;
 
@@ -35,6 +37,9 @@ pub use ai_memory::{
 };
 pub use ai_memory_modules::{
     ImportMarkdownModuleRequest, LoadedModuleBadge, ResolvedMemoryModules, SaveMemoryModuleRequest,
+};
+pub use ai_vector::{
+    SystemPromptPreviewResponse, SystemPromptSectionPreview, VectorReindexReport, VectorSearchHit,
 };
 
 pub use lighting_engine::{
@@ -55,8 +60,8 @@ pub use devices_service::{
 
 pub use homelab_pulse::{
     HOMELAB_PULSE_PREF_KEY, HomelabPulseConfig, HomelabPulseResponse, NutUpsReadingView,
-    NutUpsTarget, PoeSwitchPortView, PowerCyclePoeRequest, PowerCyclePoeResponse,
-    ProxmoxPulseView, UptimeKumaProbeView, UptimeKumaPulseView,
+    NutUpsTarget, PoeSwitchPortView, PowerCyclePoeRequest, PowerCyclePoeResponse, ProxmoxPulseView,
+    UptimeKumaProbeView, UptimeKumaPulseView,
 };
 pub use house_api::{
     CompleteMaintenanceTaskInput, CompleteMaintenanceTaskResult, CreateHouseCircuitInput,
@@ -107,16 +112,22 @@ pub use service::{
     SecurityPosture, SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
     UserAccountSummary, extract_resource_telemetry_samples,
 };
-pub use vision_recognition::{
-    BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, NormalizedCropBox, SaveVisionSubjectRequest,
-    TagVisionEventRequest, VisionEventMatchView, VisionRecognitionOutcome, VisionReindexReport,
-    VisionSampleView, VisionStatusResponse, VisionSubjectView,
-};
 pub use telemetry_obs::{
     AccessPointTelemetry, GrafanaDashboardLinks, HostTelemetrySummary, NetworkTelemetrySummary,
     OBSERVABILITY_PREF_KEY, PoePortTelemetry, PrometheusTargetView, ScraperHealthSummary,
     TelemetryObsConfig, TelemetryOverviewResponse, TimeSeriesSample, UpsTelemetrySummary,
     WifiBandTelemetry,
+};
+pub use uptime::{
+    CreateUptimeMonitorRequest, CreateUptimeMonitorResponse, PublicStatusGroup, PublicStatusItem,
+    PublicStatusResponse, PublicStatusTick, PushHeartbeatResult, RotatePushTokenResponse,
+    UPTIME_ALERTS_PREF_KEY, UpdateUptimeMonitorRequest, UptimeAlertsConfig, UptimeGroupSummary,
+    UptimeMonitorView, UptimeSummaryResponse, UptimeTickView, generate_push_token, hash_push_token,
+};
+pub use vision_recognition::{
+    BUILTIN_EMBEDDER_ID, DEFAULT_VISION_SIDECAR_URL, NormalizedCropBox, SaveVisionSubjectRequest,
+    TagVisionEventRequest, VisionEventMatchView, VisionRecognitionOutcome, VisionReindexReport,
+    VisionSampleView, VisionStatusResponse, VisionSubjectView,
 };
 pub use watchdog::{
     BACKUP_RESTORE_DRILL_PREF_KEY, BackupRestoreDrillReport, WatchdogCheck,

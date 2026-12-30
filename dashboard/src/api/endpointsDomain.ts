@@ -793,6 +793,11 @@ export const endpointsDomain = {
         apiFetch<void>(`/api/v1/ai/chat/sessions/${encodeURIComponent(id)}`, {
             method: "DELETE",
         }),
+    renameAiChatSession: (id: string, title: string) =>
+        apiFetch<AiChatSession>(`/api/v1/ai/chat/sessions/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ title }),
+        }),
     listAiChatMessages: (sessionId: string) =>
         apiFetch<AiChatMessage[]>(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`),
     sendAiChatMessage: (sessionId: string, message: string, profileId?: string | null, taskMode?: boolean) =>

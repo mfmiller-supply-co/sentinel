@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-    ArrowUp,
+    ArrowDown,
     BookOpen,
     Bot,
     Brain,
@@ -10,15 +10,14 @@ import {
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Download,
     Lightbulb,
     ListChecks,
     Loader2,
     MessageSquare,
     MessageSquareText,
-    Mic,
-    MicOff,
     Moon,
-    Pin,
+    Pencil,
     Play,
     Rss,
     Search,
@@ -26,7 +25,6 @@ import {
     ShieldAlert,
     ShieldCheck,
     Sparkles,
-    Square,
     SquarePen,
     Trash2,
     Volume2,
@@ -55,6 +53,8 @@ import {
     extractThinkingSummary,
 } from "../components/AgentThoughtTimeline";
 import { AgentMarkdownMessage } from "../components/AgentMarkdownMessage";
+import { AssistantComposer, type AttachedContextChip } from "../components/AssistantComposer";
+import { AssistantMessageActionBar, FollowUpSuggestionPills } from "../components/AssistantMessageActions";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { Badge, Button } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
@@ -349,6 +349,7 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
     const actionTraces = traces.filter(
         (t) =>
             t.tool !== "memory_modules" &&
+            t.tool !== "knowledge_recall" &&
             t.tool !== "guardrail_audit" &&
             t.tool !== "task_loop_summary" &&
             t.tool !== "thinking_summary",
@@ -500,6 +501,10 @@ export function AssistantPage() {
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
     const [sessionSearch, setSessionSearch] = useState("");
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [renamingId, setRenamingId] = useState<string | null>(null);
+    const [renameDraft, setRenameDraft] = useState("");
+    const [attachedContext, setAttachedContext] = useState<AttachedContextChip[]>([]);
+    const [showJumpBottom, setShowJumpBottom] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsKey, setSettingsKey] = useState(0);
     const [memoryOpen, setMemoryOpen] = useState(false);
@@ -593,6 +598,43 @@ export function AssistantPage() {
         },
     });
 
+    const renameSessionMut = useMutation({
+        mutationFn: ({ id, title }: { id: string; title: string }) => api.renameAiChatSession(id, title),
+        onSuccess: () => {
+            setRenamingId(null);
+            setRenameDraft("");
+            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+        },
+        onError: () => toast.err("Could not rename chat"),
+    });
+
+    const handleExportMarkdown = useCallback(() => {
+        if (messages.length === 0) return;
+        const activeTitle =
+            sessions.find((s) => s.id === effectiveSessionId)?.title ?? "Sentinel AI Conversation";
+        const md = [
+            `# ${activeTitle}`,
+            "",
+            ...messages.map((m) => {
+                const who = m.role === "user" ? "## You" : "## Sentinel AI";
+                return `${who}\n\n${m.content.trim()}\n`;
+            }),
+        ].join("\n");
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${
+            activeTitle
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .slice(0, 48) || "sentinel-chat"
+        }.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.ok("Exported conversation as Markdown");
+    }, [effectiveSessionId, messages, sessions]);
+
     useLayoutEffect(() => {
         const el = scrollContainerRef.current;
         if (!el) return;
@@ -646,7 +688,21 @@ export function AssistantPage() {
             // Lock synchronously BEFORE any await so rapid taps or Enter+Submit can never send twice
             sendingRef.current = true;
             stickToBottomRef.current = true;
+            setShowJumpBottom(false);
+
+            const ctxLines = attachedContext.map((chip) => {
+                if (chip.kind === "runbook" && chip.slug) {
+                    return `[Attached Runbook Page: "${chip.label}" (slug: "${chip.slug}") — read it with runbook_read before answering]`;
+                }
+                if (chip.kind === "telemetry") {
+                    return `[Attached Live Context: Query live Prometheus Telemetry via telemetry_summary]`;
+                }
+                return `[Attached Context: ${chip.label}]`;
+            });
+            const outboundText = ctxLines.length > 0 ? `${ctxLines.join("\n")}\n\n${text}` : text;
+
             setInputText("");
+            setAttachedContext([]);
             if (textareaRef.current) {
                 textareaRef.current.style.height = "auto";
             }
@@ -683,7 +739,7 @@ export function AssistantPage() {
 
                 await api.streamAiChatMessage(
                     sid,
-                    text,
+                    outboundText,
                     selectedProfileId,
                     (ev) => {
                         if (ev.type === "status") {
@@ -796,6 +852,7 @@ export function AssistantPage() {
             }
         },
         [
+            attachedContext,
             effectiveSessionId,
             inputText,
             mobilePrefs.voiceReadbackEnabled,
@@ -1148,24 +1205,61 @@ export function AssistantPage() {
                                                 <MessageSquare className="h-3.5 w-3.5" />
                                             </span>
                                             <div className="min-w-0 flex-1">
-                                                <div
-                                                    className={`truncate text-[13.5px] leading-snug ${
-                                                        active
-                                                            ? "font-semibold text-[var(--text-primary)]"
-                                                            : "font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
-                                                    }`}
-                                                >
-                                                    {s.title}
-                                                </div>
-                                                {relTime && (
-                                                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                                        <span>{relTime}</span>
-                                                        {active && (
-                                                            <span className="font-semibold text-[var(--accent)]">
-                                                                · Active
-                                                            </span>
+                                                {renamingId === s.id ? (
+                                                    <form
+                                                        onSubmit={(e) => {
+                                                            e.preventDefault();
+                                                            const clean = renameDraft.trim();
+                                                            if (clean) {
+                                                                renameSessionMut.mutate({
+                                                                    id: s.id,
+                                                                    title: clean,
+                                                                });
+                                                            } else {
+                                                                setRenamingId(null);
+                                                            }
+                                                        }}
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
+                                                        <input
+                                                            type="text"
+                                                            autoFocus
+                                                            value={renameDraft}
+                                                            onChange={(e) => setRenameDraft(e.target.value)}
+                                                            onBlur={() => setRenamingId(null)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === "Escape") setRenamingId(null);
+                                                            }}
+                                                            className="h-7 w-full rounded-lg border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 text-[12.5px] font-medium text-[var(--text-primary)] focus:outline-none"
+                                                        />
+                                                    </form>
+                                                ) : (
+                                                    <>
+                                                        <div
+                                                            onDoubleClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setRenamingId(s.id);
+                                                                setRenameDraft(s.title);
+                                                            }}
+                                                            className={`truncate text-[13.5px] leading-snug ${
+                                                                active
+                                                                    ? "font-semibold text-[var(--text-primary)]"
+                                                                    : "font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
+                                                            }`}
+                                                        >
+                                                            {s.title}
+                                                        </div>
+                                                        {relTime && (
+                                                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                                                <span>{relTime}</span>
+                                                                {active && (
+                                                                    <span className="font-semibold text-[var(--accent)]">
+                                                                        · Active
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         )}
-                                                    </div>
+                                                    </>
                                                 )}
                                             </div>
                                         </button>
@@ -1179,7 +1273,7 @@ export function AssistantPage() {
                                                         setConfirmDeleteId(null);
                                                         deleteSessionMut.mutate(s.id);
                                                     }}
-                                                    className="cursor-pointer rounded-full bg-rose-500 px-2.5 py-1 text-[11px] font-bold text-white transition active:scale-95"
+                                                    className="cursor-pointer rounded-full bg-[var(--status-err)] px-2.5 py-1 text-[11px] font-bold text-white transition active:scale-95"
                                                 >
                                                     Delete
                                                 </button>
@@ -1193,18 +1287,33 @@ export function AssistantPage() {
                                                 </button>
                                             </div>
                                         ) : (
-                                            <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    hapticTap("light");
-                                                    setConfirmDeleteId(s.id);
-                                                }}
-                                                aria-label={`Delete chat ${s.title}`}
-                                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--text-muted)]/75 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] sm:opacity-0 sm:group-hover:opacity-100"
-                                            >
-                                                <Trash2 className="h-3.5 w-3.5" />
-                                            </button>
+                                            <div className="flex shrink-0 items-center gap-0.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setRenamingId(s.id);
+                                                        setRenameDraft(s.title);
+                                                    }}
+                                                    aria-label={`Rename chat ${s.title}`}
+                                                    title="Rename chat"
+                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:opacity-0 sm:group-hover:opacity-100"
+                                                >
+                                                    <Pencil className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        hapticTap("light");
+                                                        setConfirmDeleteId(s.id);
+                                                    }}
+                                                    aria-label={`Delete chat ${s.title}`}
+                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] sm:opacity-0 sm:group-hover:opacity-100"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
                                         )}
                                     </div>
                                 );
@@ -1378,6 +1487,19 @@ export function AssistantPage() {
 
                 {/* Right: Clean Ghost Icon Buttons on Mobile, Labeled Pills on Desktop */}
                 <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+                    {messages.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={handleExportMarkdown}
+                            title="Export conversation as Markdown"
+                            aria-label="Export conversation as Markdown"
+                            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] md:inline-flex"
+                        >
+                            <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            <span>Export</span>
+                        </button>
+                    )}
+
                     <button
                         type="button"
                         onClick={() => setMemoryOpen(true)}
@@ -1425,12 +1547,14 @@ export function AssistantPage() {
                 </aside>
 
                 {/* Active Conversation Canvas */}
-                <section className="flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)] lg:shadow-[var(--shadow-sm)]">
+                <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)] lg:shadow-[var(--shadow-sm)]">
                     <div
                         ref={scrollContainerRef}
                         onScroll={(e) => {
                             const el = e.currentTarget;
-                            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                            stickToBottomRef.current = distFromBottom < 140;
+                            setShowJumpBottom(distFromBottom > 320);
                         }}
                         onTouchStart={(e) => {
                             if (e.touches.length === 1 && e.touches[0]) {
@@ -1502,19 +1626,47 @@ export function AssistantPage() {
                             </div>
                         ) : (
                             <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-2">
-                                {messages.map((m) => {
+                                {messages.map((m, msgIdx) => {
                                     const isUser = m.role === "user";
                                     if (isUser) {
+                                        const cleanUserText = m.content
+                                            .replace(
+                                                /^(\[(?:Page context|Attached [^\]]+):[^\]]+\]\s*)+/i,
+                                                "",
+                                            )
+                                            .trim();
                                         return (
-                                            <div key={m.id} className="flex justify-end">
+                                            <div
+                                                key={m.id}
+                                                className="group flex items-end justify-end gap-1.5"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    title="Edit & reuse prompt"
+                                                    aria-label="Edit and reuse prompt"
+                                                    onClick={() => {
+                                                        setInputText(cleanUserText || m.content);
+                                                        window.setTimeout(
+                                                            () => textareaRef.current?.focus(),
+                                                            20,
+                                                        );
+                                                    }}
+                                                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                                >
+                                                    <Pencil className="h-3.5 w-3.5" />
+                                                </button>
                                                 <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
-                                                    {m.content}
+                                                    {cleanUserText || m.content}
                                                 </div>
                                             </div>
                                         );
                                     }
                                     const loadedMods = extractLoadedModules(m.tool_calls);
                                     const thinkingSummary = extractThinkingSummary(m.tool_calls);
+                                    const prevUserMsg = [...messages.slice(0, msgIdx)]
+                                        .reverse()
+                                        .find((pm) => pm.role === "user");
+                                    const isLatestAssistant = msgIdx === messages.length - 1 && !liveStream;
                                     return (
                                         <div key={m.id} className="flex items-start gap-2.5">
                                             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -1536,6 +1688,11 @@ export function AssistantPage() {
                                                         <AssistantRichCards
                                                             traces={m.tool_calls}
                                                             onOpenMemory={() => setMemoryOpen(true)}
+                                                            onApproved={() => {
+                                                                void qc.invalidateQueries({
+                                                                    queryKey: ["resources"],
+                                                                });
+                                                            }}
                                                         />
                                                         <ToolTraceSummary
                                                             traces={m.tool_calls}
@@ -1546,6 +1703,28 @@ export function AssistantPage() {
                                                             }}
                                                         />
                                                     </>
+                                                )}
+                                                <AssistantMessageActionBar
+                                                    content={m.content}
+                                                    onRegenerate={
+                                                        prevUserMsg && !liveStream
+                                                            ? () => void handleSend(prevUserMsg.content)
+                                                            : undefined
+                                                    }
+                                                    onSaveToRunbook={
+                                                        !liveStream
+                                                            ? () =>
+                                                                  void handleSend(
+                                                                      "Based on our last answer, check the relevant Infrastructure Runbook page and propose a clean update using runbook_upsert so our docs stay up to date.",
+                                                                  )
+                                                            : undefined
+                                                    }
+                                                />
+                                                {isLatestAssistant && (
+                                                    <FollowUpSuggestionPills
+                                                        traces={m.tool_calls}
+                                                        onSelect={(prompt) => void handleSend(prompt)}
+                                                    />
                                                 )}
                                             </div>
                                         </div>
@@ -1625,143 +1804,69 @@ export function AssistantPage() {
                         <div ref={scrollBottomRef} />
                     </div>
 
-                    {/* Unified Floating Pill Composer */}
-                    <div className="shrink-0 space-y-1.5 px-3 pt-1 pb-2 sm:px-5 sm:pb-3.5">
-                        {pinnedModules.length > 0 && (
-                            <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-1.5 px-1">
-                                {pinnedModules.map((slug) => (
-                                    <button
-                                        key={slug}
-                                        type="button"
-                                        onClick={() => togglePinModule(slug)}
-                                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
-                                    >
-                                        <Pin className="h-2.5 w-2.5" />
-                                        <span>@{slug}</span>
-                                        <X className="h-3 w-3 opacity-75" />
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                        {(isListening || isTranscribing) && (
-                            <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center justify-between gap-2 rounded-2xl border border-[var(--status-err)]/35 bg-[var(--status-err-bg)] px-3.5 py-2 text-[12px] font-semibold text-[var(--status-err)]">
-                                <span className="inline-flex items-center gap-2">
-                                    {isTranscribing ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                    ) : (
-                                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--status-err)]" />
-                                    )}
-                                    <span>
-                                        {isTranscribing
-                                            ? "Transcribing voice command…"
-                                            : `Listening · 0:${String(recordingSecs).padStart(2, "0")} · Release or tap Stop to send`}
-                                    </span>
-                                </span>
-                                {isListening && (
-                                    <button
-                                        type="button"
-                                        onClick={stopVoiceRecording}
-                                        className="rounded-full bg-[var(--status-err)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-fg)]"
-                                    >
-                                        Send
-                                    </button>
-                                )}
-                            </div>
-                        )}
-                        <form
-                            onSubmit={(e) => {
-                                e.preventDefault();
-                                void handleSend();
-                            }}
-                            className={`mx-auto flex w-full max-w-3xl items-end gap-1.5 rounded-2xl border bg-[var(--bg-canvas)]/90 py-1.5 pr-1.5 pl-4 shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
-                                taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]"
-                            }`}
-                        >
-                            <textarea
-                                ref={textareaRef}
-                                rows={1}
-                                value={inputText}
-                                enterKeyHint="send"
-                                onChange={(e) => {
-                                    setInputText(e.target.value);
-                                    e.target.style.height = "auto";
-                                    e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`;
+                    {/* Floating Jump-to-Latest Pill */}
+                    {showJumpBottom && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-[106px] z-20 flex justify-center">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    scrollContainerRef.current?.scrollTo({
+                                        top: scrollContainerRef.current.scrollHeight,
+                                        behavior: "smooth",
+                                    });
+                                    setShowJumpBottom(false);
                                 }}
-                                onKeyDown={(e) => {
-                                    if (e.key === "Enter" && !e.shiftKey) {
-                                        e.preventDefault();
-                                        void handleSend();
-                                    }
-                                }}
-                                placeholder={
-                                    taskMode
-                                        ? "Run a multi-step task (e.g. add child & assign sensor)…"
-                                        : "Ask Sentinel…"
-                                }
-                                className="max-h-30 min-h-[36px] flex-1 resize-none bg-transparent py-[7px] text-[16px] leading-[22px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-[14px]"
-                            />
+                                className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-3 text-[11.5px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-md)] transition hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+                            >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                                <span>Jump to latest</span>
+                            </button>
+                        </div>
+                    )}
 
-                            <div className="flex shrink-0 items-center gap-1 self-end">
-                                {speechSupported && (
-                                    <button
-                                        type="button"
-                                        disabled={isTranscribing}
-                                        onPointerDown={(e) => {
-                                            if (e.pointerType !== "touch" || isListening) return;
-                                            holdStartRef.current = Date.now();
-                                        }}
-                                        onPointerUp={(e) => {
-                                            if (e.pointerType !== "touch") return;
-                                            const heldMs = Date.now() - holdStartRef.current;
-                                            if (isListening && heldMs > 380) {
-                                                stopVoiceRecording();
-                                            }
-                                        }}
-                                        onClick={toggleVoiceInput}
-                                        title="Tap or hold to speak (iOS PWA MediaRecorder + Whisper/Gemini STT)"
-                                        aria-label={isListening ? "Stop voice input" : "Voice input"}
-                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
-                                            isListening
-                                                ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)] ring-2 ring-[var(--status-err)]/40"
-                                                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        {isTranscribing ? (
-                                            <Loader2 className="h-[17px] w-[17px] animate-spin text-[var(--accent)]" />
-                                        ) : isListening ? (
-                                            <MicOff className="h-[18px] w-[18px]" />
-                                        ) : (
-                                            <Mic className="h-[18px] w-[18px]" />
-                                        )}
-                                    </button>
-                                )}
-
-                                {liveStream ? (
-                                    <button
-                                        type="button"
-                                        onClick={stopStreaming}
-                                        aria-label="Stop response"
-                                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-hover)] text-[var(--text-primary)] transition active:scale-95"
-                                    >
-                                        <Square className="h-3.5 w-3.5 fill-current" />
-                                    </button>
-                                ) : (
-                                    <button
-                                        type="submit"
-                                        disabled={!canSend}
-                                        aria-label="Send message"
-                                        className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
-                                            canSend
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-60"
-                                        }`}
-                                    >
-                                        <ArrowUp className="h-[18px] w-[18px]" strokeWidth={2.4} />
-                                    </button>
-                                )}
-                            </div>
-                        </form>
-                    </div>
+                    {/* Flagship Agentic Composer (Slash Commands + Live Context Picker + Voice) */}
+                    <AssistantComposer
+                        inputText={inputText}
+                        onChangeInput={setInputText}
+                        textareaRef={textareaRef}
+                        canSend={canSend}
+                        isStreaming={Boolean(liveStream)}
+                        taskMode={taskMode}
+                        onToggleTaskMode={() => {
+                            hapticTap("light");
+                            setTaskMode((v) => !v);
+                        }}
+                        pinnedModules={pinnedModules}
+                        onTogglePinModule={togglePinModule}
+                        attachedContext={attachedContext}
+                        onAddContext={(chip) =>
+                            setAttachedContext((prev) =>
+                                prev.some((c) => c.id === chip.id) ? prev : [...prev, chip],
+                            )
+                        }
+                        onRemoveContext={(id) =>
+                            setAttachedContext((prev) => prev.filter((c) => c.id !== id))
+                        }
+                        speechSupported={speechSupported}
+                        isListening={isListening}
+                        isTranscribing={isTranscribing}
+                        recordingSecs={recordingSecs}
+                        onVoicePointerDown={(e) => {
+                            if (e.pointerType !== "touch" || isListening) return;
+                            holdStartRef.current = Date.now();
+                        }}
+                        onVoicePointerUp={(e) => {
+                            if (e.pointerType !== "touch") return;
+                            const heldMs = Date.now() - holdStartRef.current;
+                            if (isListening && heldMs > 380) {
+                                stopVoiceRecording();
+                            }
+                        }}
+                        onToggleVoice={toggleVoiceInput}
+                        onStopVoice={stopVoiceRecording}
+                        onStopStream={stopStreaming}
+                        onSubmit={(override) => void handleSend(override)}
+                    />
                 </section>
             </div>
 

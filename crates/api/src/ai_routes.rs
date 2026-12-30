@@ -63,7 +63,10 @@ pub fn ai_router() -> Router<ApiState> {
             "/ai/chat/sessions",
             get(list_chat_sessions).post(create_chat_session),
         )
-        .route("/ai/chat/sessions/{id}", delete(delete_chat_session))
+        .route(
+            "/ai/chat/sessions/{id}",
+            delete(delete_chat_session).patch(rename_chat_session),
+        )
         .route(
             "/ai/chat/sessions/{id}/messages",
             get(list_chat_messages).post(post_chat_message),
@@ -74,6 +77,13 @@ pub fn ai_router() -> Router<ApiState> {
         )
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
         .route("/ai/transcribe", post(post_transcribe_audio))
+        .route("/ai/knowledge/stats", get(get_ai_knowledge_stats))
+        .route("/ai/knowledge/reindex", post(post_ai_knowledge_reindex))
+        .route("/ai/knowledge/search", get(get_ai_knowledge_search))
+        .route(
+            "/ai/knowledge/prompt-preview",
+            get(get_ai_knowledge_prompt_preview),
+        )
         .route("/shortcuts/ask", post(post_shortcut_ask))
         .route("/shortcuts/action", post(post_shortcut_action))
 }
@@ -390,6 +400,46 @@ async fn create_chat_session(
         .await
         .map_err(|e| ApiError::internal(e.to_string(), corr))?;
     Ok(Json(session))
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameChatSessionBody {
+    title: String,
+}
+
+async fn rename_chat_session(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<RenameChatSessionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 120 {
+        return Err(ApiError::bad_request(
+            "session title must be 1–120 characters",
+            corr,
+        ));
+    }
+    let mut session = state
+        .app
+        .store()
+        .get_ai_chat_session(id.clone())
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("chat session not found", corr.clone()))?;
+    if session.actor_id != actor.actor_id {
+        return Err(ApiError::forbidden("session belongs to another user", corr));
+    }
+    state
+        .app
+        .store()
+        .update_ai_chat_session_title(id, title.to_string())
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    session.title = title.to_string();
+    Ok(Json(json!(session)))
 }
 
 async fn delete_chat_session(
@@ -980,4 +1030,114 @@ async fn post_shortcut_action(
             corr,
         )),
     }
+}
+
+// ── Hybrid Vector Knowledge Store & Layered System Instruction Inspector ─────
+
+#[derive(Deserialize)]
+struct ReindexKnowledgeBody {
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+struct SearchKnowledgeQuery {
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    sources: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PromptPreviewQuery {
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn get_ai_knowledge_stats(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let stats = state
+        .app
+        .get_vector_knowledge_stats()
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(stats)))
+}
+
+async fn post_ai_knowledge_reindex(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<ReindexKnowledgeBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    if !actor.has_scope(sentinel_core::PermissionScope::Control)
+        && !actor.has_scope(sentinel_core::PermissionScope::Admin)
+    {
+        return Err(ApiError::forbidden(
+            "Control or Admin scope required to reindex vector knowledge",
+            corr,
+        ));
+    }
+    let force = body.map(|Json(b)| b.force).unwrap_or(false);
+    let report = state
+        .app
+        .reindex_vector_knowledge(force)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(report)))
+}
+
+async fn get_ai_knowledge_search(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<SearchKnowledgeQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let sources = q
+        .sources
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let hits = state
+        .app
+        .semantic_search_knowledge(
+            actor.actor_id,
+            &q.q,
+            sources,
+            None,
+            q.limit.unwrap_or(8).clamp(1, 20),
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(
+        json!({ "query": q.q, "count": hits.len(), "hits": hits }),
+    ))
+}
+
+async fn get_ai_knowledge_prompt_preview(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<PromptPreviewQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let preview = state
+        .app
+        .preview_agent_system_prompt(&actor, q.q.as_deref())
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!(preview)))
 }

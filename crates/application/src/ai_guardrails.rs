@@ -60,7 +60,13 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "runbook_search"
         | "runbook_read"
         | "get_homelab_pulse"
-        | "telemetry_summary" => Some(ToolRiskClass::ReadOnly),
+        | "telemetry_summary"
+        | "list_launcher_apps"
+        | "list_integrations"
+        | "get_homekit_status"
+        | "list_vision_subjects"
+        | "get_uptime_status"
+        | "semantic_recall" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"
@@ -78,7 +84,9 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "toggle_or_sync_memory_module"
         | "add_family_member"
         | "assign_device_to_member"
-        | "control_hatch" => Some(ToolRiskClass::SafeReversibleMutation),
+        | "control_hatch"
+        | "manage_launcher_app"
+        | "trigger_discovery_scan" => Some(ToolRiskClass::SafeReversibleMutation),
 
         // ── High-Impact / Always-Confirmed Mutations ──
         "create_unified_scene"
@@ -89,7 +97,9 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "create_guest_wifi_pass"
         | "control_device_display"
         | "runbook_upsert"
-        | "power_cycle_poe_port" => Some(ToolRiskClass::GuardedHighImpact),
+        | "runbook_delete"
+        | "power_cycle_poe_port"
+        | "run_system_backup" => Some(ToolRiskClass::GuardedHighImpact),
 
         _ => None,
     }

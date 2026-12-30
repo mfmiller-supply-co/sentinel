@@ -117,7 +117,7 @@ impl AppService {
         self.store().secrets().decrypt_string(s).ok()
     }
 
-    pub(super) async fn resolve_runtime(&self, profile_id: Option<&str>) -> EffectiveModelRuntime {
+    pub(crate) async fn resolve_runtime(&self, profile_id: Option<&str>) -> EffectiveModelRuntime {
         let base_cfg = self.load_stored_ai_config().await;
         if let Some(pid) = profile_id.filter(|s| !s.trim().is_empty())
             && let Ok(Some(prof)) = self.store().get_ai_model_profile(pid.to_string()).await

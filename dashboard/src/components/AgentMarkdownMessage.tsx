@@ -116,10 +116,27 @@ function renderInline(raw: string): ReactNode[] {
 type Block =
     | { kind: "code"; lang: string; code: string }
     | { kind: "heading"; level: number; text: string }
+    | { kind: "table"; headers: string[]; rows: string[][] }
     | { kind: "quote"; lines: string[] }
     | { kind: "ul"; items: string[] }
     | { kind: "ol"; items: Array<{ num: string; text: string }> }
     | { kind: "paragraph"; text: string };
+
+function splitTableCells(line: string): string[] {
+    return line
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => c.trim());
+}
+
+function isTableSeparatorRow(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+    const cells = splitTableCells(trimmed);
+    return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
 
 function parseMarkdownBlocks(raw: string): Block[] {
     const lines = raw.replace(/\r\n/g, "\n").split("\n");
@@ -158,6 +175,21 @@ function parseMarkdownBlocks(raw: string): Block[] {
                 text: hMatch[2] ?? "",
             });
             i++;
+            continue;
+        }
+
+        // GFM Markdown Table
+        if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1] ?? "")) {
+            const headers = splitTableCells(trimmed);
+            i += 2;
+            const rows: string[][] = [];
+            while (i < lines.length) {
+                const rowLine = (lines[i] ?? "").trim();
+                if (!rowLine || !rowLine.includes("|")) break;
+                rows.push(splitTableCells(rowLine));
+                i++;
+            }
+            blocks.push({ kind: "table", headers, rows });
             continue;
         }
 
@@ -247,6 +279,46 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
             {blocks.map((b, idx) => {
                 if (b.kind === "code") {
                     return <CodeBlock key={idx} lang={b.lang} code={b.code} />;
+                }
+                if (b.kind === "table") {
+                    return (
+                        <div
+                            key={idx}
+                            className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        >
+                            <table className="w-full border-collapse text-left text-[12px]">
+                                <thead>
+                                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70">
+                                        {b.headers.map((h, hi) => (
+                                            <th
+                                                key={hi}
+                                                className="px-3 py-2 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                                            >
+                                                {renderInline(h)}
+                                            </th>
+                                        ))}
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[var(--border-subtle)]/65">
+                                    {b.rows.map((row, ri) => (
+                                        <tr
+                                            key={ri}
+                                            className="transition-colors hover:bg-[var(--bg-hover)]/40"
+                                        >
+                                            {b.headers.map((_, ci) => (
+                                                <td
+                                                    key={ci}
+                                                    className="px-3 py-2 align-top tabular-nums text-[var(--text-secondary)]"
+                                                >
+                                                    {renderInline(row[ci] ?? "")}
+                                                </td>
+                                            ))}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    );
                 }
                 if (b.kind === "heading") {
                     const cls =

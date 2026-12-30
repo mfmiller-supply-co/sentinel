@@ -9,6 +9,8 @@ pub mod pool;
 pub mod repositories;
 pub mod schema;
 pub mod stats_repo;
+pub mod uptime_repo;
+pub mod vector_repo;
 
 pub use ai_repo::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
@@ -40,4 +42,9 @@ pub use repositories::{
 pub use stats_repo::{
     ClimateStats, DailyStatPoint, DayHighlight, HourlyRhythmPoint, HouseholdStatsReport,
     LightingStats, NetworkStats, RankedEntity, SecurityStats, WrappedHighlight, WrappedSummary,
+};
+pub use uptime_repo::{NewUptimeCheck, UptimeCheckRecord, UptimeMonitorRecord, UptimeWindowStats};
+pub use vector_repo::{
+    AiChatSummaryRecord, AiVectorChunkRecord, UpsertAiVectorChunk, VectorIndexStats,
+    cosine_similarity_packed, pack_f32_embedding, unpack_f32_embedding,
 };

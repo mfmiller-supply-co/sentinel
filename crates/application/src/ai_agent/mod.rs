@@ -30,7 +30,7 @@ pub use proactive::{
 pub use speech::strip_markdown_for_speech;
 pub use types::*;
 
-pub(super) fn ai_http_client() -> reqwest::Client {
+pub(crate) fn ai_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()
@@ -99,9 +99,19 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "runbook_search" => "Searching Infrastructure Runbook",
         "runbook_read" => "Reading Runbook page",
         "runbook_upsert" => "Proposing Runbook page update",
+        "runbook_delete" => "Proposing Runbook page deletion",
         "get_homelab_pulse" => "Checking Homelab, Uptime Kuma & UPS pulse",
         "telemetry_summary" => "Querying live Prometheus telemetry",
         "power_cycle_poe_port" => "Power-cycling UniFi PoE port",
+        "list_launcher_apps" => "Checking Apps & Bookmarks launcher",
+        "manage_launcher_app" => "Updating Apps & Bookmarks launcher",
+        "list_integrations" => "Checking connected integrations",
+        "trigger_discovery_scan" => "Scanning LAN for new devices",
+        "get_homekit_status" => "Checking Apple HomeKit bridge",
+        "list_vision_subjects" => "Checking Visual Memory people & pets",
+        "get_uptime_status" => "Checking native Uptime monitors & TLS certs",
+        "semantic_recall" => "Searching hybrid vector knowledge store",
+        "run_system_backup" => "Running backup / restore drill",
         _ => "Running Sentinel tool",
     }
 }

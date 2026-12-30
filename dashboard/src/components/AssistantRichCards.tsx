@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
 import { toast } from "../store/toastStore";
+import { renderExtendedToolWidget } from "./AssistantWidgetsExt";
 
 interface CameraEventCardData {
     event_id?: string;
@@ -1783,7 +1784,11 @@ export function AssistantRichCards({
             return;
         }
 
-        if (tr.status === "pending_approval") return;
+        if (tr.status === "pending_approval") {
+            const extPending = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved);
+            if (extPending) cards.push(extPending);
+            return;
+        }
 
         if (tr.tool === "runbook_list" || tr.tool === "runbook_search") {
             cards.push(<RunbookPagesCard key={`rb-list-${idx}`} data={r} />);
@@ -1878,6 +1883,11 @@ export function AssistantRichCards({
                     <span className="shrink-0 text-[11px] font-semibold text-[var(--accent)]">Manage →</span>
                 </button>,
             );
+        } else {
+            const extCard = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved);
+            if (extCard) {
+                cards.push(extCard);
+            }
         }
     });
 

@@ -156,14 +156,14 @@ pub struct DailyBriefAiNarrative {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct EffectiveModelRuntime {
-    pub(super) provider: String,
-    pub(super) base_url: String,
-    pub(super) chat_model: String,
-    pub(super) vision_model: String,
-    pub(super) api_key: Option<String>,
-    pub(super) system_prompt_extra: String,
-    pub(super) temperature: f64,
-    pub(super) max_tool_rounds: usize,
-    pub(super) allow_safe_auto_actions: bool,
+pub(crate) struct EffectiveModelRuntime {
+    pub(crate) provider: String,
+    pub(crate) base_url: String,
+    pub(crate) chat_model: String,
+    pub(crate) vision_model: String,
+    pub(crate) api_key: Option<String>,
+    pub(crate) system_prompt_extra: String,
+    pub(crate) temperature: f64,
+    pub(crate) max_tool_rounds: usize,
+    pub(crate) allow_safe_auto_actions: bool,
 }

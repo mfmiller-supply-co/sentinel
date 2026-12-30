@@ -1,0 +1,1573 @@
+//! Native SQLite Hybrid Vector + FTS5 Knowledge Engine, Automatic Post-Turn Memory Distillation,
+//! and Rolling Session Summarization for Sentinel AI.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use sentinel_core::{ActorContext, ActorId, DomainError, DomainResult};
+use sentinel_storage::{
+    AiVectorChunkRecord, UpsertAiMemory, UpsertAiVectorChunk, VectorIndexStats,
+    cosine_similarity_packed, pack_f32_embedding, unpack_f32_embedding,
+};
+
+use crate::AppService;
+use crate::ai_agent::{EffectiveModelRuntime, ai_http_client};
+
+const LOCAL_EMBEDDER_ID: &str = "local:hybrid-ngram-256";
+const LOCAL_EMBED_DIM: usize = 256;
+const PROVIDER_EMBED_DIM: usize = 768;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VectorSearchHit {
+    pub id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub title: String,
+    pub section: String,
+    pub snippet: String,
+    pub score: f64,
+    pub relevance_pct: u8,
+    pub vec_score: f32,
+    pub lex_score: f32,
+    pub route: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VectorReindexReport {
+    pub ok: bool,
+    pub embedder_id: String,
+    pub embedding_dim: usize,
+    pub total_candidates: usize,
+    pub embedded_new_or_updated: usize,
+    pub skipped_unchanged: usize,
+    pub pruned_stale: usize,
+    pub duration_ms: u64,
+    pub stats: VectorIndexStats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemPromptSectionPreview {
+    pub id: String,
+    pub label: String,
+    pub token_estimate: usize,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemPromptPreviewResponse {
+    pub total_tokens: usize,
+    pub model: String,
+    pub provider: String,
+    pub vector_stats: VectorIndexStats,
+    pub sections: Vec<SystemPromptSectionPreview>,
+    pub retrieved_hits: Vec<VectorSearchHit>,
+}
+
+#[derive(Debug, Clone)]
+struct CandidateChunk {
+    id: String,
+    source_kind: String,
+    source_id: String,
+    title: String,
+    section: String,
+    content: String,
+    content_hash: String,
+    metadata: Value,
+}
+
+fn sha256_hex(input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Deterministic, zero-dependency 256-dim signed feature-hashing vector over stemmed unigrams,
+/// bigrams, and character 3-grams. L2-normalized so dot product == cosine similarity.
+pub fn local_ngram_embed(text: &str) -> Vec<f32> {
+    let mut vec = vec![0.0_f32; LOCAL_EMBED_DIM];
+    let tokens = tokenize_for_search(text);
+    if tokens.is_empty() {
+        return vec;
+    }
+
+    let mut add_feat = |feat: &str, weight: f32| {
+        // FNV-1a 64-bit for fast, deterministic signed feature hashing
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in feat.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let idx = (h as usize) % LOCAL_EMBED_DIM;
+        let sign = if (h >> 63) == 0 { 1.0_f32 } else { -1.0_f32 };
+        vec[idx] += sign * weight;
+    };
+
+    for (i, tok) in tokens.iter().enumerate() {
+        let w = if tok.len() >= 5 { 1.35 } else { 1.0 };
+        add_feat(&format!("u:{tok}"), w);
+        // Light suffix stem
+        let stem = stem_token(tok);
+        if stem != tok.as_str() {
+            add_feat(&format!("s:{stem}"), 0.85);
+        }
+        // Word bigram
+        if let Some(next) = tokens.get(i + 1) {
+            add_feat(&format!("b:{tok}_{next}"), 1.25);
+        }
+        // Character trigrams for fuzzy morphology/acronym matching (e.g. vlans, synology, unifi)
+        if tok.len() >= 4 && tok.is_ascii() {
+            let bytes = tok.as_bytes();
+            for win in bytes.windows(3) {
+                if let Ok(tri) = std::str::from_utf8(win) {
+                    add_feat(&format!("c:{tri}"), 0.35);
+                }
+            }
+        }
+    }
+
+    let norm = vec
+        .iter()
+        .map(|v| (*v as f64) * (*v as f64))
+        .sum::<f64>()
+        .sqrt();
+    if norm > 1e-12 {
+        let inv = (1.0 / norm) as f32;
+        for v in &mut vec {
+            *v *= inv;
+        }
+    }
+    vec
+}
+
+fn stem_token(tok: &str) -> &str {
+    for suffix in ["ing", "ed", "es", "s"] {
+        if tok.len() > suffix.len() + 3
+            && let Some(stripped) = tok.strip_suffix(suffix)
+        {
+            return stripped;
+        }
+    }
+    tok
+}
+
+pub fn tokenize_for_search(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "that", "this", "with", "from", "have", "are", "was", "were", "not",
+        "but", "you", "your", "our", "its", "can", "will", "just", "into", "about", "what", "when",
+        "where", "which", "who", "how", "does", "did", "has", "had", "been", "they", "them",
+        "their", "there", "then", "than", "also", "more", "some", "any",
+    ];
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_')
+        .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|s| s.len() >= 2 && !STOP.contains(s))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Splits a Markdown document cleanly along `##` / `###` headings while preserving code blocks
+/// and carrying heading breadcrumbs into each chunk.
+pub fn chunk_markdown_document(
+    title: &str,
+    markdown: &str,
+    max_chars: usize,
+) -> Vec<(String, String)> {
+    let cap = max_chars.max(320);
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut current_heading = String::from("Overview");
+    let mut current_body = String::new();
+    let mut in_fence = false;
+
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if !in_fence && (trimmed.starts_with("## ") || trimmed.starts_with("### ")) {
+            if !current_body.trim().is_empty() {
+                sections.push((current_heading.clone(), current_body.trim().to_string()));
+                current_body.clear();
+            }
+            current_heading = trimmed.trim_start_matches('#').trim().to_string();
+        } else {
+            current_body.push_str(line);
+            current_body.push('\n');
+        }
+    }
+    if !current_body.trim().is_empty() {
+        sections.push((current_heading, current_body.trim().to_string()));
+    }
+
+    if sections.is_empty() {
+        return Vec::new();
+    }
+
+    let mut chunks = Vec::new();
+    for (heading, body) in sections {
+        let prefix = format!("{title} — {heading}\n");
+        if prefix.len() + body.len() <= cap {
+            chunks.push((heading, format!("{prefix}{body}")));
+            continue;
+        }
+        // Split large section by paragraph boundaries with light overlap
+        let mut buf = prefix.clone();
+        let mut part_idx = 1usize;
+        for para in body.split("\n\n") {
+            let p = para.trim();
+            if p.is_empty() {
+                continue;
+            }
+            if buf.len() + p.len() + 2 > cap && buf.len() > prefix.len() {
+                let sec_label = if part_idx == 1 {
+                    heading.clone()
+                } else {
+                    format!("{heading} (part {part_idx})")
+                };
+                chunks.push((sec_label, buf.trim().to_string()));
+                part_idx += 1;
+                buf = prefix.clone();
+            }
+            if p.len() > cap {
+                let clipped: String = p.chars().take(cap.saturating_sub(prefix.len())).collect();
+                buf.push_str(&clipped);
+                buf.push_str("\n\n");
+            } else {
+                buf.push_str(p);
+                buf.push_str("\n\n");
+            }
+        }
+        if buf.len() > prefix.len() {
+            let sec_label = if part_idx == 1 {
+                heading
+            } else {
+                format!("{heading} (part {part_idx})")
+            };
+            chunks.push((sec_label, buf.trim().to_string()));
+        }
+    }
+    chunks
+}
+
+fn desired_embedder_for_runtime(rt: &EffectiveModelRuntime) -> (String, usize) {
+    match rt.provider.as_str() {
+        "gemini" if rt.api_key.as_deref().is_some_and(|k| !k.is_empty()) => {
+            ("gemini:gemini-embedding-001".into(), PROVIDER_EMBED_DIM)
+        }
+        "openai" if rt.api_key.as_deref().is_some_and(|k| !k.is_empty()) => {
+            ("openai:text-embedding-3-small".into(), PROVIDER_EMBED_DIM)
+        }
+        "ollama" if !rt.base_url.trim().is_empty() => {
+            ("ollama:nomic-embed-text".into(), PROVIDER_EMBED_DIM)
+        }
+        _ => (LOCAL_EMBEDDER_ID.into(), LOCAL_EMBED_DIM),
+    }
+}
+
+async fn embed_batch_with_provider(
+    rt: &EffectiveModelRuntime,
+    texts: &[String],
+    is_query: bool,
+) -> Option<(String, Vec<Vec<f32>>)> {
+    if texts.is_empty() {
+        return None;
+    }
+    let client = ai_http_client();
+    match rt.provider.as_str() {
+        "gemini" => {
+            let api_key = rt.api_key.as_deref().filter(|k| !k.is_empty())?;
+            let task_type = if is_query {
+                "RETRIEVAL_QUERY"
+            } else {
+                "RETRIEVAL_DOCUMENT"
+            };
+            let url = format!(
+                "{}/models/gemini-embedding-001:batchEmbedContents?key={}",
+                rt.base_url.trim_end_matches('/'),
+                api_key
+            );
+            let requests: Vec<Value> = texts
+                .iter()
+                .map(|t| {
+                    let clipped: String = t.chars().take(4000).collect();
+                    json!({
+                        "model": "models/gemini-embedding-001",
+                        "content": { "parts": [{ "text": clipped }] },
+                        "taskType": task_type,
+                        "outputDimensionality": PROVIDER_EMBED_DIM,
+                    })
+                })
+                .collect();
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(20))
+                .json(&json!({ "requests": requests }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                tracing::debug!(status = %resp.status(), "Gemini batchEmbedContents unavailable, falling back to local embeddings");
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            let arr = val.get("embeddings").and_then(Value::as_array)?;
+            if arr.len() != texts.len() {
+                return None;
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let vals = item.get("values").and_then(Value::as_array)?;
+                let v: Vec<f32> = vals
+                    .iter()
+                    .filter_map(|n| n.as_f64().map(|f| f as f32))
+                    .collect();
+                if v.is_empty() {
+                    return None;
+                }
+                out.push(v);
+            }
+            Some(("gemini:gemini-embedding-001".into(), out))
+        }
+        "openai" => {
+            let api_key = rt.api_key.as_deref().filter(|k| !k.is_empty())?;
+            let url = format!("{}/embeddings", rt.base_url.trim_end_matches('/'));
+            let input: Vec<String> = texts
+                .iter()
+                .map(|t| t.chars().take(4000).collect())
+                .collect();
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(20))
+                .bearer_auth(api_key)
+                .json(&json!({
+                    "model": "text-embedding-3-small",
+                    "dimensions": PROVIDER_EMBED_DIM,
+                    "input": input,
+                }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            let data = val.get("data").and_then(Value::as_array)?;
+            if data.len() != texts.len() {
+                return None;
+            }
+            let mut out = Vec::with_capacity(data.len());
+            for item in data {
+                let vals = item.get("embedding").and_then(Value::as_array)?;
+                let v: Vec<f32> = vals
+                    .iter()
+                    .filter_map(|n| n.as_f64().map(|f| f as f32))
+                    .collect();
+                if v.is_empty() {
+                    return None;
+                }
+                out.push(v);
+            }
+            Some(("openai:text-embedding-3-small".into(), out))
+        }
+        "ollama" => {
+            let url = format!("{}/api/embed", rt.base_url.trim_end_matches('/'));
+            let input: Vec<String> = texts
+                .iter()
+                .map(|t| t.chars().take(4000).collect())
+                .collect();
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(20))
+                .json(&json!({
+                    "model": "nomic-embed-text",
+                    "input": input,
+                }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            let arr = val.get("embeddings").and_then(Value::as_array)?;
+            if arr.len() != texts.len() {
+                return None;
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let vals = item.as_array()?;
+                let v: Vec<f32> = vals
+                    .iter()
+                    .filter_map(|n| n.as_f64().map(|f| f as f32))
+                    .collect();
+                if v.is_empty() {
+                    return None;
+                }
+                out.push(v);
+            }
+            Some(("ollama:nomic-embed-text".into(), out))
+        }
+        _ => None,
+    }
+}
+
+async fn embed_texts_resilient(
+    rt: &EffectiveModelRuntime,
+    texts: &[String],
+    is_query: bool,
+) -> (String, Vec<Vec<f32>>) {
+    if let Some(res) = embed_batch_with_provider(rt, texts, is_query).await {
+        return res;
+    }
+    let vecs = texts.iter().map(|t| local_ngram_embed(t)).collect();
+    (LOCAL_EMBEDDER_ID.to_string(), vecs)
+}
+
+fn bm25_lexical_score(query_tokens: &[String], chunk: &AiVectorChunkRecord) -> f32 {
+    if query_tokens.is_empty() {
+        return 0.0;
+    }
+    let title_l = chunk.title.to_ascii_lowercase();
+    let section_l = chunk.section.to_ascii_lowercase();
+    let body_l = chunk.content.to_ascii_lowercase();
+    let doc_len = (body_l.len().max(80) as f32) / 400.0;
+    let len_norm = 1.0 + 0.35 * (doc_len - 1.0).max(0.0);
+
+    let mut score = 0.0_f32;
+    let mut matched_terms = 0usize;
+    for q in query_tokens {
+        let mut term_tf = 0.0_f32;
+        if title_l.contains(q.as_str()) {
+            term_tf += 3.2;
+        }
+        if section_l.contains(q.as_str()) {
+            term_tf += 2.0;
+        }
+        let body_hits = body_l.matches(q.as_str()).count().min(6) as f32;
+        if body_hits > 0.0 {
+            term_tf += 1.0 + body_hits.ln();
+        }
+        if term_tf > 0.0 {
+            matched_terms += 1;
+            score += (term_tf * 2.2) / (term_tf + 1.2 * len_norm);
+        }
+    }
+    let coverage = (matched_terms as f32) / (query_tokens.len() as f32);
+    score * (0.65 + 0.35 * coverage)
+}
+
+fn build_clean_snippet(content: &str, query_tokens: &[String], max_chars: usize) -> String {
+    let trimmed = content.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    // Try to center around the first matched query token
+    let lower = trimmed.to_ascii_lowercase();
+    let best_byte = query_tokens
+        .iter()
+        .filter_map(|t| lower.find(t.as_str()))
+        .min();
+    if let Some(pos) = best_byte
+        && pos > 120
+    {
+        let start_char = trimmed[..pos].chars().count().saturating_sub(60);
+        let excerpt: String = trimmed.chars().skip(start_char).take(max_chars).collect();
+        return format!("…{}…", excerpt.trim());
+    }
+    let excerpt: String = trimmed.chars().take(max_chars).collect();
+    format!("{}…", excerpt.trim())
+}
+
+impl AppService {
+    /// Returns live statistics about Sentinel's SQLite Vector Knowledge Store.
+    pub async fn get_vector_knowledge_stats(&self) -> DomainResult<VectorIndexStats> {
+        self.store()
+            .get_ai_vector_stats()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    /// Incrementally chunks, embeds, and indexes all household knowledge sources:
+    /// Runbook Wiki pages, Household Memories, Memory Modules, House Assets & Maintenance,
+    /// Indexed PDF Manuals, Uptime Monitors, and Past Chat Sessions.
+    pub async fn reindex_vector_knowledge(&self, force: bool) -> DomainResult<VectorReindexReport> {
+        let started = Instant::now();
+        let rt = self.resolve_runtime(None).await;
+        let (target_embedder, _target_dim) = desired_embedder_for_runtime(&rt);
+
+        let candidates = self.collect_all_vector_candidates().await;
+        let existing = self
+            .store()
+            .list_ai_vector_chunk_hashes(None)
+            .await
+            .unwrap_or_default();
+
+        // Partition into unchanged vs needs-embedding
+        let mut to_embed: Vec<&CandidateChunk> = Vec::new();
+        let mut skipped_unchanged = 0usize;
+        let mut keep_by_kind: HashMap<String, HashSet<String>> = HashMap::new();
+        for k in [
+            "runbook", "memory", "module", "asset", "manual", "uptime", "chat",
+        ] {
+            keep_by_kind.insert(k.to_string(), HashSet::new());
+        }
+
+        for c in &candidates {
+            keep_by_kind
+                .entry(c.source_kind.clone())
+                .or_default()
+                .insert(c.id.clone());
+
+            let unchanged = !force
+                && existing
+                    .get(&c.id)
+                    .is_some_and(|(h, emb)| h == &c.content_hash && emb == &target_embedder);
+            if unchanged {
+                skipped_unchanged += 1;
+            } else {
+                to_embed.push(c);
+            }
+        }
+
+        let mut actual_embedder = target_embedder.clone();
+        let mut actual_dim = if actual_embedder == LOCAL_EMBEDDER_ID {
+            LOCAL_EMBED_DIM
+        } else {
+            PROVIDER_EMBED_DIM
+        };
+        let mut embedded_count = 0usize;
+
+        // Embed in batches of 24 to stay fast and friendly to provider quotas
+        for batch in to_embed.chunks(24) {
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|c| {
+                    if c.section.is_empty() {
+                        format!("{}\n{}", c.title, c.content)
+                    } else {
+                        format!("{} ({})\n{}", c.title, c.section, c.content)
+                    }
+                })
+                .collect();
+            let (emb_id, vecs) = embed_texts_resilient(&rt, &texts, false).await;
+            actual_embedder = emb_id.clone();
+            for (cand, vec) in batch.iter().zip(vecs) {
+                actual_dim = vec.len();
+                let blob = pack_f32_embedding(&vec);
+                let _ = self
+                    .store()
+                    .upsert_ai_vector_chunk(UpsertAiVectorChunk {
+                        id: cand.id.clone(),
+                        source_kind: cand.source_kind.clone(),
+                        source_id: cand.source_id.clone(),
+                        title: cand.title.clone(),
+                        section: cand.section.clone(),
+                        content: cand.content.clone(),
+                        content_hash: cand.content_hash.clone(),
+                        embedder_id: emb_id.clone(),
+                        embedding_dim: vec.len() as i32,
+                        embedding_blob: blob,
+                        metadata: cand.metadata.clone(),
+                    })
+                    .await;
+                embedded_count += 1;
+            }
+        }
+
+        let mut pruned_stale = 0usize;
+        for (kind, keep) in keep_by_kind {
+            if let Ok(n) = self
+                .store()
+                .prune_ai_vector_chunks_for_kind(kind, keep)
+                .await
+            {
+                pruned_stale += n;
+            }
+        }
+
+        let stats = self
+            .store()
+            .get_ai_vector_stats()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        Ok(VectorReindexReport {
+            ok: true,
+            embedder_id: stats.dominant_embedder.clone().unwrap_or(actual_embedder),
+            embedding_dim: if stats.embedding_dim > 0 {
+                stats.embedding_dim as usize
+            } else {
+                actual_dim
+            },
+            total_candidates: candidates.len(),
+            embedded_new_or_updated: embedded_count,
+            skipped_unchanged,
+            pruned_stale,
+            duration_ms: started.elapsed().as_millis() as u64,
+            stats,
+        })
+    }
+
+    async fn collect_all_vector_candidates(&self) -> Vec<CandidateChunk> {
+        let mut out = Vec::new();
+        let sys_actor = ActorContext::system("vector-indexer");
+
+        // 1. Live Infrastructure Runbook Wiki pages (chunked by ## / ### heading)
+        if let Ok(rb) = self.runbook_list_pages(&sys_actor, None, None).await {
+            for p in rb.pages {
+                if let Ok(detail) = self.runbook_get_page(&sys_actor, &p.slug).await {
+                    let chunks = chunk_markdown_document(&detail.title, &detail.body, 1100);
+                    for (idx, (section, content)) in chunks.into_iter().enumerate() {
+                        let hash =
+                            sha256_hex(&format!("rb:{}:{}:{}", detail.slug, section, content));
+                        out.push(CandidateChunk {
+                            id: format!("runbook:{}:{idx}", detail.slug),
+                            source_kind: "runbook".into(),
+                            source_id: detail.slug.clone(),
+                            title: detail.title.clone(),
+                            section,
+                            content,
+                            content_hash: hash,
+                            metadata: json!({
+                                "slug": detail.slug,
+                                "category": detail.category,
+                                "tags": detail.tags,
+                                "route": format!("/runbook?page={}", detail.slug),
+                            }),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Persistent Household Memories
+        if let Ok(memories) = self.store().list_ai_memories(None, 200).await {
+            for m in memories {
+                let content = format!(
+                    "[{} · {}] {}: {}",
+                    m.category, m.source, m.memory_key, m.content
+                );
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("memory:{}", m.id),
+                    source_kind: "memory".into(),
+                    source_id: m.id.clone(),
+                    title: m.memory_key.clone(),
+                    section: m.category.clone(),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "actor_id": m.actor_id.map(|a| a.to_string()),
+                        "category": m.category,
+                        "source": m.source,
+                        "route": "/assistant",
+                    }),
+                });
+            }
+        }
+
+        // 3. Composable Memory Modules ("Brain Cartridges")
+        if let Ok(modules) = self.store().list_ai_memory_modules().await {
+            for m in modules {
+                if !m.enabled || m.content.trim().is_empty() {
+                    continue;
+                }
+                let chunks = chunk_markdown_document(&m.name, &m.content, 1100);
+                for (idx, (section, content)) in chunks.into_iter().enumerate() {
+                    let hash = sha256_hex(&format!("mod:{}:{}:{}", m.slug, section, content));
+                    out.push(CandidateChunk {
+                        id: format!("module:{}:{idx}", m.id),
+                        source_kind: "module".into(),
+                        source_id: m.slug.clone(),
+                        title: m.name.clone(),
+                        section,
+                        content,
+                        content_hash: hash,
+                        metadata: json!({
+                            "slug": m.slug,
+                            "activation_mode": m.activation_mode,
+                            "route": "/assistant",
+                        }),
+                    });
+                }
+            }
+        }
+
+        // 4. House Operations Assets & Maintenance History
+        if let Ok(assets) = self.store().list_house_assets(None).await {
+            let maint = self
+                .store()
+                .list_house_maintenance_entries(None, 120)
+                .await
+                .unwrap_or_default();
+            let mut maint_by_asset: HashMap<String, Vec<String>> = HashMap::new();
+            for entry in maint {
+                let line = format!(
+                    "{}: {}{}",
+                    entry.service_date.as_deref().unwrap_or("undated"),
+                    entry.work_performed,
+                    entry
+                        .notes
+                        .as_deref()
+                        .filter(|n| !n.trim().is_empty())
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default()
+                );
+                maint_by_asset.entry(entry.asset_id).or_default().push(line);
+            }
+
+            for a in assets {
+                let mut lines = vec![format!("{} [{} / {}]", a.name, a.system_id, a.category)];
+                if let Some(mfr) = a.manufacturer.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(format!("Manufacturer: {mfr}"));
+                }
+                if let Some(mdl) = a.model.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(format!("Model: {mdl}"));
+                }
+                if let Some(loc) = a.location_text.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(format!("Location: {loc}"));
+                }
+                if let Some(purp) = a.purpose.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(format!("Purpose: {purp}"));
+                }
+                if let Some(logs) = maint_by_asset.get(&a.id) {
+                    lines.push(format!(
+                        "Maintenance history: {}",
+                        logs.iter().take(4).cloned().collect::<Vec<_>>().join(" | ")
+                    ));
+                }
+                let content = lines.join("\n");
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("asset:{}", a.id),
+                    source_kind: "asset".into(),
+                    source_id: a.id.clone(),
+                    title: a.name.clone(),
+                    section: a.category.clone(),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "system_id": a.system_id,
+                        "category": a.category,
+                        "route": format!("/house/assets/{}", a.id),
+                    }),
+                });
+            }
+        }
+
+        // 5. Indexed House Manuals (PDF extracted text, grouped 2 pages per chunk, capped per doc)
+        if let Ok(docs) = self.store().list_house_documents().await {
+            for doc in docs.into_iter().take(25) {
+                if let Ok(pages) = self
+                    .store()
+                    .list_house_document_pages(&doc.id, None, None)
+                    .await
+                {
+                    for pair in pages.chunks(2).take(12) {
+                        let first_p = pair.first().map(|(p, _)| *p).unwrap_or(1);
+                        let last_p = pair.last().map(|(p, _)| *p).unwrap_or(first_p);
+                        let combined: String = pair
+                            .iter()
+                            .map(|(p, txt)| format!("[p.{p}] {}", txt.trim()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .chars()
+                            .take(1200)
+                            .collect();
+                        if combined.trim().len() < 40 {
+                            continue;
+                        }
+                        let sec = if first_p == last_p {
+                            format!("Page {first_p}")
+                        } else {
+                            format!("Pages {first_p}–{last_p}")
+                        };
+                        let hash = sha256_hex(&format!("man:{}:{}:{}", doc.id, sec, combined));
+                        out.push(CandidateChunk {
+                            id: format!("manual:{}:p{first_p}", doc.id),
+                            source_kind: "manual".into(),
+                            source_id: doc.id.clone(),
+                            title: doc.title.clone(),
+                            section: sec,
+                            content: combined,
+                            content_hash: hash,
+                            metadata: json!({
+                                "document_id": doc.id,
+                                "route": "/house/manuals",
+                            }),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 6. Uptime Monitors & Recent Health State
+        if let Ok(monitors) = self.store().list_uptime_monitors().await {
+            for mon in monitors {
+                let recent = self
+                    .store()
+                    .list_recent_uptime_checks(mon.id.clone(), 3)
+                    .await
+                    .unwrap_or_default();
+                let latest = recent.first();
+                let status = latest.map(|c| c.status.as_str()).unwrap_or("pending");
+                let msg = latest
+                    .and_then(|c| c.message.as_deref())
+                    .unwrap_or("No probes recorded yet");
+                let content = format!(
+                    "Uptime Monitor: {} ({})\nGroup: {}\nKind: {} · Target: {}\nLatest status: {} ({})\nInterval: {}s · Retries: {}",
+                    mon.name,
+                    mon.slug,
+                    mon.group_name,
+                    mon.kind,
+                    mon.target,
+                    status,
+                    msg,
+                    mon.interval_secs,
+                    mon.retries
+                );
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("uptime:{}", mon.id),
+                    source_kind: "uptime".into(),
+                    source_id: mon.slug.clone(),
+                    title: mon.name.clone(),
+                    section: mon.group_name.clone(),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "slug": mon.slug,
+                        "group": mon.group_name,
+                        "route": "/telemetry?tab=uptime",
+                    }),
+                });
+            }
+        }
+
+        // 7. Cross-Session Past Chat Summaries & Recent Exchanges (strictly scoped by actor_id!)
+        if let Ok(sessions) = self.store().list_recent_ai_chat_sessions_all(35).await {
+            for s in sessions {
+                let actor_str = s.actor_id.to_string();
+                if let Ok(Some(summary)) = self.store().get_ai_chat_summary(s.id.clone()).await {
+                    let content = format!(
+                        "Past Conversation Summary ({}):\n{}",
+                        s.title, summary.summary
+                    );
+                    let hash = sha256_hex(&content);
+                    out.push(CandidateChunk {
+                        id: format!("chat:{}:summary", s.id),
+                        source_kind: "chat".into(),
+                        source_id: s.id.clone(),
+                        title: s.title.clone(),
+                        section: "Conversation Summary".into(),
+                        content,
+                        content_hash: hash,
+                        metadata: json!({
+                            "actor_id": actor_str,
+                            "session_id": s.id,
+                            "route": "/assistant",
+                        }),
+                    });
+                }
+                if let Ok(msgs) = self.store().list_ai_chat_messages(s.id.clone(), 12).await {
+                    let mut pair_idx = 0usize;
+                    let mut i = 0usize;
+                    while i < msgs.len() {
+                        if msgs[i].role == "user" {
+                            let u_txt: String = msgs[i].content.chars().take(360).collect();
+                            let a_txt: String = msgs
+                                .get(i + 1)
+                                .filter(|m| m.role == "assistant")
+                                .map(|m| m.content.chars().take(540).collect())
+                                .unwrap_or_default();
+                            if u_txt.trim().len() >= 12 && !a_txt.trim().is_empty() {
+                                let content =
+                                    format!("User asked: {u_txt}\nSentinel replied: {a_txt}");
+                                let hash = sha256_hex(&content);
+                                out.push(CandidateChunk {
+                                    id: format!("chat:{}:t{pair_idx}", s.id),
+                                    source_kind: "chat".into(),
+                                    source_id: s.id.clone(),
+                                    title: s.title.clone(),
+                                    section: format!("Past exchange {}", pair_idx + 1),
+                                    content,
+                                    content_hash: hash,
+                                    metadata: json!({
+                                        "actor_id": actor_str,
+                                        "session_id": s.id,
+                                        "route": "/assistant",
+                                    }),
+                                });
+                                pair_idx += 1;
+                            }
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Hybrid Vector Cosine + BM25 Lexical Search fused via Reciprocal Rank Fusion (RRF).
+    /// Enforces strict per-actor privacy isolation on `chat` and user-scoped `memory` chunks.
+    pub async fn semantic_search_knowledge(
+        &self,
+        actor_id: ActorId,
+        query: &str,
+        source_kinds: Option<Vec<String>>,
+        exclude_session_id: Option<&str>,
+        limit: usize,
+    ) -> DomainResult<Vec<VectorSearchHit>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cap = limit.clamp(1, 20);
+        let chunks = self
+            .store()
+            .list_ai_vector_chunks(source_kinds)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if chunks.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let actor_str = actor_id.to_string();
+        let visible: Vec<AiVectorChunkRecord> = chunks
+            .into_iter()
+            .filter(|c| {
+                // Privacy isolation for chat and private memories
+                if let Some(owner) = c.metadata.get("actor_id").and_then(Value::as_str)
+                    && !owner.is_empty()
+                    && owner != actor_str
+                {
+                    return false;
+                }
+                if let Some(excl) = exclude_session_id
+                    && c.source_kind == "chat"
+                    && c.source_id == excl
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if visible.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Determine dominant embedder in visible chunks so query embedding matches stored vectors
+        let mut emb_counts: HashMap<&str, usize> = HashMap::new();
+        for c in &visible {
+            *emb_counts.entry(c.embedder_id.as_str()).or_insert(0) += 1;
+        }
+        let dominant = emb_counts
+            .into_iter()
+            .max_by_key(|(_, n)| *n)
+            .map(|(k, _)| k.to_string())
+            .unwrap_or_else(|| LOCAL_EMBEDDER_ID.to_string());
+
+        let local_q = local_ngram_embed(trimmed);
+        let provider_q: Option<(String, Vec<f32>)> = if dominant != LOCAL_EMBEDDER_ID {
+            let rt = self.resolve_runtime(None).await;
+            embed_batch_with_provider(&rt, &[trimmed.to_string()], true)
+                .await
+                .and_then(|(eid, mut vs)| {
+                    vs.pop().map(|v| {
+                        let unit = unpack_f32_embedding(&pack_f32_embedding(&v));
+                        (eid, unit)
+                    })
+                })
+        } else {
+            None
+        };
+
+        let query_tokens = tokenize_for_search(trimmed);
+
+        // Score every chunk on both vector cosine similarity and BM25 lexical relevance
+        let mut vec_scores: Vec<(usize, f32)> = Vec::with_capacity(visible.len());
+        let mut lex_scores: Vec<(usize, f32)> = Vec::with_capacity(visible.len());
+
+        for (idx, chunk) in visible.iter().enumerate() {
+            let v_score = if let Some((ref peid, ref pq)) = provider_q
+                && &chunk.embedder_id == peid
+            {
+                cosine_similarity_packed(pq, &chunk.embedding_blob)
+            } else if chunk.embedder_id == LOCAL_EMBEDDER_ID {
+                cosine_similarity_packed(&local_q, &chunk.embedding_blob)
+            } else {
+                // Cross-embedder safety: compute on-the-fly local n-gram cosine so zero chunks are blind
+                let fallback_vec = pack_f32_embedding(&local_ngram_embed(&chunk.content));
+                cosine_similarity_packed(&local_q, &fallback_vec) * 0.85
+            };
+            let l_score = bm25_lexical_score(&query_tokens, chunk);
+            vec_scores.push((idx, v_score));
+            lex_scores.push((idx, l_score));
+        }
+
+        // Rank by vector similarity descending
+        let mut vec_order = vec_scores.clone();
+        vec_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut vec_rank: HashMap<usize, usize> = HashMap::with_capacity(visible.len());
+        for (rank, (idx, score)) in vec_order.iter().enumerate() {
+            if *score > 0.08 {
+                vec_rank.insert(*idx, rank + 1);
+            }
+        }
+
+        // Rank by lexical score descending
+        let mut lex_order = lex_scores.clone();
+        lex_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut lex_rank: HashMap<usize, usize> = HashMap::with_capacity(visible.len());
+        for (rank, (idx, score)) in lex_order.iter().enumerate() {
+            if *score > 0.05 {
+                lex_rank.insert(*idx, rank + 1);
+            }
+        }
+
+        // Reciprocal Rank Fusion + source priority weighting
+        let mut fused: Vec<(usize, f64, f32, f32)> = Vec::new();
+        for idx in 0..visible.len() {
+            let vr = vec_rank.get(&idx).copied();
+            let lr = lex_rank.get(&idx).copied();
+            if vr.is_none() && lr.is_none() {
+                continue;
+            }
+            let rrf_v = vr.map_or(0.0, |r| 1.0 / (50.0 + r as f64));
+            let rrf_l = lr.map_or(0.0, |r| 1.0 / (50.0 + r as f64));
+            let vs = vec_scores[idx].1;
+            let ls = lex_scores[idx].1;
+            // Slight boost for authoritative Runbook & Memories over noisy chat snippets
+            let kind_boost = match visible[idx].source_kind.as_str() {
+                "runbook" => 1.12,
+                "memory" | "module" => 1.08,
+                "asset" | "manual" => 1.04,
+                "uptime" => 1.02,
+                _ => 0.96,
+            };
+            let combined = (rrf_v * 1.15 + rrf_l + (vs.max(0.0) as f64) * 0.015) * kind_boost;
+            // Require meaningful signal so unrelated queries don't pollute context
+            if vs < 0.22 && ls < 0.45 {
+                continue;
+            }
+            fused.push((idx, combined, vs, ls));
+        }
+
+        fused.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let top_score = fused.first().map(|x| x.1).unwrap_or(1.0).max(1e-6);
+
+        let hits = fused
+            .into_iter()
+            .take(cap)
+            .map(|(idx, score, vs, ls)| {
+                let c = &visible[idx];
+                let rel_ratio = (score / top_score).clamp(0.0, 1.0);
+                // Blend absolute cosine confidence with relative rank
+                let abs_signal =
+                    (vs.clamp(0.0, 1.0) as f64 * 0.65) + ((ls / (ls + 2.5)) as f64 * 0.35);
+                let pct =
+                    ((rel_ratio * 45.0 + abs_signal * 55.0).round() as i32).clamp(35, 99) as u8;
+                VectorSearchHit {
+                    id: c.id.clone(),
+                    source_kind: c.source_kind.clone(),
+                    source_id: c.source_id.clone(),
+                    title: c.title.clone(),
+                    section: c.section.clone(),
+                    snippet: build_clean_snippet(&c.content, &query_tokens, 360),
+                    score,
+                    relevance_pct: pct,
+                    vec_score: vs,
+                    lex_score: ls,
+                    route: c
+                        .metadata
+                        .get("route")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    updated_at: c.updated_at,
+                }
+            })
+            .collect();
+
+        Ok(hits)
+    }
+
+    /// Background post-turn pipeline (non-blocking):
+    /// 1. Indexes the new chat Q&A exchange into `ai_vector_chunks` for cross-session recall.
+    /// 2. Distills durable household preferences/facts into `ai_memories` (with deduplication).
+    /// 3. Maintains a rolling conversation summary once a thread exceeds 18 messages.
+    pub(crate) fn spawn_post_turn_knowledge_pipeline(
+        &self,
+        actor: ActorContext,
+        session_id: String,
+        session_title: String,
+        user_text: String,
+        assistant_text: String,
+        rt: EffectiveModelRuntime,
+    ) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            // 1. Index this exchange into the vector store immediately
+            if user_text.trim().len() >= 12 && assistant_text.trim().len() >= 20 {
+                let content = format!(
+                    "User asked: {}\nSentinel replied: {}",
+                    user_text.chars().take(420).collect::<String>(),
+                    assistant_text.chars().take(640).collect::<String>()
+                );
+                let hash = sha256_hex(&content);
+                let chunk_id = format!("chat:{}:{}", session_id, &hash[..10]);
+                let (emb_id, vecs) =
+                    embed_texts_resilient(&rt, std::slice::from_ref(&content), false).await;
+                if let Some(vec) = vecs.into_iter().next() {
+                    let dim = vec.len() as i32;
+                    let blob = pack_f32_embedding(&vec);
+                    let _ = app
+                        .store()
+                        .upsert_ai_vector_chunk(UpsertAiVectorChunk {
+                            id: chunk_id,
+                            source_kind: "chat".into(),
+                            source_id: session_id.clone(),
+                            title: session_title.clone(),
+                            section: "Recent exchange".into(),
+                            content,
+                            content_hash: hash,
+                            embedder_id: emb_id,
+                            embedding_dim: dim,
+                            embedding_blob: blob,
+                            metadata: json!({
+                                "actor_id": actor.actor_id.to_string(),
+                                "session_id": session_id,
+                                "route": "/assistant",
+                            }),
+                        })
+                        .await;
+                }
+            }
+
+            // 2. Auto-Memory Distillation (explicit cues + lightweight LLM extraction)
+            app.distill_turn_memories(&actor, &rt, &user_text, &assistant_text)
+                .await;
+
+            // 3. Rolling Thread Compaction for long conversations
+            app.maybe_compact_chat_session(&rt, &session_id, &session_title)
+                .await;
+        });
+    }
+
+    async fn distill_turn_memories(
+        &self,
+        actor: &ActorContext,
+        rt: &EffectiveModelRuntime,
+        user_text: &str,
+        assistant_text: &str,
+    ) {
+        let trimmed = user_text.trim();
+        if trimmed.len() < 18 {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+
+        // Skip transient commands/queries that aren't durable preferences or facts
+        let looks_like_preference_or_fact = lower.contains("remember")
+            || lower.contains("prefer")
+            || lower.contains("always ")
+            || lower.contains("never ")
+            || lower.contains("when i say")
+            || lower.contains("my room")
+            || lower.contains("bedtime")
+            || lower.contains("wake up")
+            || lower.contains("setpoint")
+            || lower.contains("allerg")
+            || lower.contains("schedule")
+            || lower.contains("is called")
+            || lower.contains("named ")
+            || lower.contains("lives in")
+            || lower.contains("we use ")
+            || lower.contains("actually ")
+            || lower.contains("correction");
+
+        if !looks_like_preference_or_fact {
+            return;
+        }
+
+        let existing = self
+            .store()
+            .list_ai_memories(Some(actor.actor_id), 60)
+            .await
+            .unwrap_or_default();
+
+        // Extract via lightweight LLM JSON call when an external provider is available
+        let extracted = if rt.provider != "local" {
+            extract_durable_facts_via_llm(rt, trimmed, assistant_text)
+                .await
+                .unwrap_or_default()
+        } else {
+            extract_durable_facts_deterministic(trimmed)
+        };
+
+        for (category, key, content, household_wide) in extracted.into_iter().take(2) {
+            let content_clean = content.trim();
+            if content_clean.len() < 8 {
+                continue;
+            }
+            // Semantic dedupe against existing memories
+            let new_vec = local_ngram_embed(content_clean);
+            let duplicate = existing.iter().any(|m| {
+                if m.memory_key.eq_ignore_ascii_case(&key)
+                    && m.content.eq_ignore_ascii_case(content_clean)
+                {
+                    return true;
+                }
+                let prev_blob = pack_f32_embedding(&local_ngram_embed(&m.content));
+                cosine_similarity_packed(&new_vec, &prev_blob) > 0.88
+            });
+            if duplicate {
+                continue;
+            }
+            let _ = self
+                .store()
+                .upsert_ai_memory(UpsertAiMemory {
+                    actor_id: if household_wide {
+                        None
+                    } else {
+                        Some(actor.actor_id)
+                    },
+                    category,
+                    memory_key: key,
+                    content: content_clean.to_string(),
+                    confidence: 0.78,
+                    source: "auto_distilled".into(),
+                    evidence_count: 1,
+                })
+                .await;
+        }
+    }
+
+    async fn maybe_compact_chat_session(
+        &self,
+        rt: &EffectiveModelRuntime,
+        session_id: &str,
+        session_title: &str,
+    ) {
+        let msgs = match self
+            .store()
+            .list_ai_chat_messages(session_id.to_string(), 100)
+            .await
+        {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+        // Only summarize once thread passes 18 messages (keep latest 12 verbatim)
+        if msgs.len() < 18 {
+            return;
+        }
+        let to_summarize_count = msgs.len().saturating_sub(12) as i32;
+        let existing = self
+            .store()
+            .get_ai_chat_summary(session_id.to_string())
+            .await
+            .ok()
+            .flatten();
+        if let Some(ref prev) = existing
+            && to_summarize_count - prev.summarized_message_count < 6
+        {
+            return;
+        }
+
+        let older_slice = &msgs[..to_summarize_count as usize];
+        let mut transcript = String::new();
+        if let Some(ref prev) = existing {
+            transcript.push_str("Previous summary:\n");
+            transcript.push_str(&prev.summary);
+            transcript.push_str("\n\nAdditional older messages:\n");
+        }
+        for m in older_slice.iter().rev().take(16).rev() {
+            let role = if m.role == "user" {
+                "Homeowner"
+            } else {
+                "Sentinel"
+            };
+            let snippet: String = m.content.chars().take(260).collect();
+            transcript.push_str(&format!("- {role}: {snippet}\n"));
+        }
+
+        let summary_text = if rt.provider != "local" {
+            summarize_thread_via_llm(rt, session_title, &transcript)
+                .await
+                .unwrap_or_else(|| deterministic_thread_summary(older_slice))
+        } else {
+            deterministic_thread_summary(older_slice)
+        };
+
+        if !summary_text.trim().is_empty() {
+            let _ = self
+                .store()
+                .upsert_ai_chat_summary(
+                    session_id.to_string(),
+                    summary_text.trim().chars().take(1800).collect(),
+                    to_summarize_count,
+                )
+                .await;
+        }
+    }
+
+    /// Background Tokio task that warms and periodically refreshes the SQLite Vector Knowledge Store.
+    pub fn spawn_vector_indexer(app: Arc<AppService>) {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(18)).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(600));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                match app.reindex_vector_knowledge(false).await {
+                    Ok(rep) => {
+                        if rep.embedded_new_or_updated > 0 || rep.pruned_stale > 0 {
+                            tracing::info!(
+                                embedder = %rep.embedder_id,
+                                total = rep.stats.total_chunks,
+                                updated = rep.embedded_new_or_updated,
+                                pruned = rep.pruned_stale,
+                                ms = rep.duration_ms,
+                                "Vector knowledge store synchronized"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Background vector knowledge sync failed");
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn extract_durable_facts_deterministic(user_text: &str) -> Vec<(String, String, String, bool)> {
+    let lower = user_text.to_ascii_lowercase();
+    for cue in ["remember that ", "remember: ", "note that "] {
+        if let Some(idx) = lower.find(cue) {
+            let fact = user_text[idx + cue.len()..]
+                .trim()
+                .trim_end_matches('.')
+                .to_string();
+            if fact.len() >= 8 {
+                let key: String = fact
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .take(36)
+                    .collect();
+                return vec![("fact".into(), key.trim_matches('_').to_string(), fact, true)];
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn deterministic_thread_summary(messages: &[sentinel_storage::AiChatMessageRecord]) -> String {
+    let mut bullets = Vec::new();
+    let recent_user: Vec<&sentinel_storage::AiChatMessageRecord> = messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .rev()
+        .take(6)
+        .collect();
+    for m in recent_user.into_iter().rev() {
+        let line: String = m.content.trim().chars().take(140).collect();
+        if !line.is_empty() {
+            bullets.push(format!("- Discussed: {line}"));
+        }
+    }
+    bullets.join("\n")
+}
+
+async fn call_fast_json_helper(rt: &EffectiveModelRuntime, prompt: &str) -> Option<String> {
+    let client = ai_http_client();
+    match rt.provider.as_str() {
+        "gemini" => {
+            let key = rt.api_key.as_deref().filter(|k| !k.is_empty())?;
+            let url = format!(
+                "{}/models/{}:generateContent?key={}",
+                rt.base_url.trim_end_matches('/'),
+                rt.chat_model,
+                key
+            );
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(15))
+                .json(&json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+                    "generationConfig": { "temperature": 0.0, "maxOutputTokens": 450 }
+                }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            val.pointer("/candidates/0/content/parts/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        "openai" => {
+            let key = rt.api_key.as_deref().filter(|k| !k.is_empty())?;
+            let url = format!("{}/chat/completions", rt.base_url.trim_end_matches('/'));
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(15))
+                .bearer_auth(key)
+                .json(&json!({
+                    "model": rt.chat_model,
+                    "temperature": 0.0,
+                    "max_tokens": 450,
+                    "messages": [{ "role": "user", "content": prompt }]
+                }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            val.pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        "anthropic" => {
+            let key = rt.api_key.as_deref().filter(|k| !k.is_empty())?;
+            let url = format!("{}/v1/messages", rt.base_url.trim_end_matches('/'));
+            let resp = client
+                .post(&url)
+                .timeout(Duration::from_secs(15))
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({
+                    "model": rt.chat_model,
+                    "temperature": 0.0,
+                    "max_tokens": 450,
+                    "messages": [{ "role": "user", "content": prompt }]
+                }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: Value = resp.json().await.ok()?;
+            val.pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+async fn extract_durable_facts_via_llm(
+    rt: &EffectiveModelRuntime,
+    user_text: &str,
+    assistant_text: &str,
+) -> Option<Vec<(String, String, String, bool)>> {
+    let prompt = format!(
+        "Extract at most 2 DURABLE personal or household preferences/facts/corrections from this homeowner message that are worth remembering in future conversations. Ignore one-off questions or temporary device commands.\n\
+        Return ONLY valid JSON array of objects: [{{\"category\":\"preference|fact|alias|habit\",\"key\":\"short_snake_key\",\"content\":\"concise factual sentence\",\"household_wide\":true|false}}]. Return [] if nothing durable.\n\n\
+        Homeowner: {}\n\
+        Assistant: {}",
+        user_text.chars().take(600).collect::<String>(),
+        assistant_text.chars().take(400).collect::<String>()
+    );
+    let raw = call_fast_json_helper(rt, &prompt).await?;
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let arr: Vec<Value> = serde_json::from_str(trimmed).ok()?;
+    let mut out = Vec::new();
+    for item in arr.into_iter().take(2) {
+        let cat = item
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("fact")
+            .to_string();
+        let key = item
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let content = item
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let hw = item
+            .get("household_wide")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !key.is_empty() && content.len() >= 8 {
+            out.push((cat, key, content, hw));
+        }
+    }
+    Some(out)
+}
+
+async fn summarize_thread_via_llm(
+    rt: &EffectiveModelRuntime,
+    title: &str,
+    transcript: &str,
+) -> Option<String> {
+    let prompt = format!(
+        "Produce a crisp, factual 4-6 bullet summary of the key decisions, findings, devices, and open context from this earlier part of the Sentinel conversation titled \"{title}\". Keep exact device/page names and values. Under 180 words.\n\n{transcript}"
+    );
+    call_fast_json_helper(rt, &prompt).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_markdown_by_headings_and_preserves_code_fences() {
+        let md = "Intro text here.\n\n## Networking\nVLAN 40 holds cameras.\n```bash\n## not a heading\necho hi\n```\n\n### Storage\nNAS mounts via NFS.\n";
+        let chunks = chunk_markdown_document("Architecture", md, 800);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].0, "Overview");
+        assert_eq!(chunks[1].0, "Networking");
+        assert!(chunks[1].1.contains("## not a heading"));
+        assert_eq!(chunks[2].0, "Storage");
+    }
+
+    #[test]
+    fn local_ngram_embeddings_rank_semantic_overlap_higher() {
+        let q = local_ngram_embed("camera vlan isolation firewall rules");
+        let relevant = pack_f32_embedding(&local_ngram_embed(
+            "Security cameras sit on isolated VLAN 40 with strict firewall rules blocking LAN.",
+        ));
+        let unrelated = pack_f32_embedding(&local_ngram_embed(
+            "Bedroom thermostat schedule keeps temperature at 68 degrees overnight.",
+        ));
+        let s_rel = cosine_similarity_packed(&q, &relevant);
+        let s_unrel = cosine_similarity_packed(&q, &unrelated);
+        assert!(
+            s_rel > s_unrel + 0.15,
+            "expected relevant ({s_rel}) > unrelated ({s_unrel})"
+        );
+    }
+}

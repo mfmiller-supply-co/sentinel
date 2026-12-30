@@ -6,6 +6,7 @@ import {
     Check,
     CheckCircle2,
     Cpu,
+    Database,
     Eye,
     KeyRound,
     Loader2,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import { api, type AiConfigView, type AiModelProfileView, type AiProviderTestResult } from "../api/client";
 import { toast } from "../store/toastStore";
+import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { MemoryModulesPanel } from "./MemoryModulesPanel";
 import { Badge, Button, IosSwitch, ModalDialog } from "./ui";
 
@@ -68,10 +70,10 @@ export const PROVIDER_PRESETS: Array<{
     {
         id: "gemini",
         label: "Gemini",
-        subtitle: "Google Gemini 2.5 Flash / Pro multimodal",
+        subtitle: "Google Gemini Flash / Pro multimodal + 768d embeddings",
         defaultUrl: "https://generativelanguage.googleapis.com/v1beta",
-        defaultChat: "gemini-2.5-flash",
-        defaultVision: "gemini-2.5-flash",
+        defaultChat: "gemini-3.5-flash-lite",
+        defaultVision: "gemini-3.5-flash-lite",
         needsKey: true,
     },
 ];
@@ -153,7 +155,7 @@ export function MemoryManagerModal({
     onTogglePin?: (slug: string) => void;
 }) {
     const qc = useQueryClient();
-    const [view, setView] = useState<"modules" | "list" | "add">("modules");
+    const [view, setView] = useState<"vector" | "modules" | "list" | "add">("vector");
     const [category, setCategory] = useState<string>("alias");
     const [customKey, setCustomKey] = useState("");
     const [showAdvancedKey, setShowAdvancedKey] = useState(false);
@@ -223,8 +225,20 @@ export function MemoryManagerModal({
             title="Neural Core & Memory"
         >
             <div className="space-y-4">
-                {/* Clean 3-Tab Segmented Switcher: Brain Modules, Individual Memories, Teach */}
-                <div className="grid grid-cols-3 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1">
+                {/* Clean 4-Tab Segmented Switcher: Vector DB, Brain Modules, Facts, Teach */}
+                <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1 sm:grid-cols-4">
+                    <button
+                        type="button"
+                        onClick={() => setView("vector")}
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
+                            view === "vector"
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Vector DB</span>
+                    </button>
                     <button
                         type="button"
                         onClick={() => setView("modules")}
@@ -263,7 +277,9 @@ export function MemoryManagerModal({
                     </button>
                 </div>
 
-                {view === "modules" ? (
+                {view === "vector" ? (
+                    <AssistantKnowledgePanel />
+                ) : view === "modules" ? (
                     <MemoryModulesPanel pinnedSlugs={pinnedSlugs} onTogglePin={onTogglePin} />
                 ) : view === "add" ? (
                     <div className="space-y-4">
