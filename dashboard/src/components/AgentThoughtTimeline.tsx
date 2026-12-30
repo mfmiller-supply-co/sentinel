@@ -2,7 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, ChevronDown, ChevronRight, Loader2, ShieldAlert, Wrench } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 
-const META_TOOLS = new Set(["memory_modules", "guardrail_audit", "task_loop_summary", "thinking_summary"]);
+const META_TOOLS = new Set([
+    "memory_modules",
+    "knowledge_recall",
+    "guardrail_audit",
+    "task_loop_summary",
+    "thinking_summary",
+]);
 
 function humanizeToolName(tool: string): string {
     return tool.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -77,6 +83,8 @@ export function AgentThoughtTimeline({
     }, [isActivelyThinking, startedAtMs]);
 
     const stepTraces = completedTraces.filter((t) => !META_TOOLS.has(t.tool));
+    const recallTrace = completedTraces.find((t) => t.tool === "knowledge_recall");
+    const recalledCount = typeof recallTrace?.result?.count === "number" ? recallTrace.result.count : 0;
     const totalSteps = stepTraces.length + (activeTool ? 1 : 0);
 
     // Nothing meaningful to show on simple instant turns with no thoughts or steps
@@ -98,7 +106,14 @@ export function AgentThoughtTimeline({
           ? `Thought for ${formatSeconds(effectiveMs)}`
           : "Thought process";
 
-    const stepCountSuffix = totalSteps > 0 ? ` · ${totalSteps} ${totalSteps === 1 ? "step" : "steps"}` : "";
+    const suffixParts: string[] = [];
+    if (totalSteps > 0) {
+        suffixParts.push(`${totalSteps} ${totalSteps === 1 ? "step" : "steps"}`);
+    }
+    if (recalledCount > 0) {
+        suffixParts.push(`${recalledCount} recalled`);
+    }
+    const stepCountSuffix = suffixParts.length > 0 ? ` · ${suffixParts.join(" · ")}` : "";
 
     return (
         <div className="space-y-1.5">
@@ -246,9 +261,9 @@ export function SmoothStreamingReply({
                 const target = targetRef.current.length;
                 if (prev >= target) return target;
                 const backlog = target - prev;
-                // Crisp, responsive streaming pace (~260–520 chars/sec) so replies appear fluidly without dragging
-                const charsPerMs = backlog > 160 ? 0.55 : backlog > 60 ? 0.36 : 0.24;
-                const step = Math.max(2, Math.round(dt * charsPerMs));
+                // Calm, natural 60fps word glide (~110–210 chars/sec) matching backend conversational pacing
+                const charsPerMs = backlog > 180 ? 0.28 : backlog > 70 ? 0.19 : 0.13;
+                const step = Math.max(1, Math.round(dt * charsPerMs));
                 return Math.min(target, prev + step);
             });
             rafId = window.requestAnimationFrame(tick);

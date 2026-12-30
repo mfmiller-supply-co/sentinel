@@ -1030,12 +1030,9 @@ impl AppService {
                         stream_tx,
                         AgentStreamEvent::Status {
                             message: if round == 0 {
-                                format!("Round 1 · Thinking with {}…", rt.chat_model)
+                                "Thinking…".into()
                             } else {
-                                format!(
-                                    "Round {} · Evaluating results & planning next step…",
-                                    round + 1
-                                )
+                                "Reviewing what came back…".into()
                             },
                         },
                     );
@@ -1049,7 +1046,7 @@ impl AppService {
                                 "temperature": rt.temperature,
                                 "thinkingConfig": {
                                     "includeThoughts": true,
-                                    "thinkingBudget": 256,
+                                    "thinkingBudget": 384,
                                 }
                             })
                         } else {
@@ -1063,22 +1060,40 @@ impl AppService {
                         })
                     };
 
-                    let mut resp = client
-                        .post(&gemini_url)
-                        .json(&build_body(use_thinking_cfg))
-                        .send()
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    if use_thinking_cfg && resp.status() == reqwest::StatusCode::BAD_REQUEST {
-                        // Gracefully fall back if a specific Gemini model doesn't accept thinkingConfig
-                        use_thinking_cfg = false;
-                        resp = client
+                    // Resilient send with exponential backoff on transient 429/5xx errors
+                    let mut attempt = 0u8;
+                    let resp = loop {
+                        let mut r = client
                             .post(&gemini_url)
-                            .json(&build_body(false))
+                            .json(&build_body(use_thinking_cfg))
                             .send()
                             .await
                             .map_err(|e| e.to_string())?;
-                    }
+                        if use_thinking_cfg && r.status() == reqwest::StatusCode::BAD_REQUEST {
+                            use_thinking_cfg = false;
+                            r = client
+                                .post(&gemini_url)
+                                .json(&build_body(false))
+                                .send()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        }
+                        let code = r.status().as_u16();
+                        let transient = matches!(code, 429 | 500 | 502 | 503 | 504);
+                        if transient && attempt < 2 {
+                            attempt += 1;
+                            let backoff_ms = if attempt == 1 { 750 } else { 1650 };
+                            emit_stream(
+                                stream_tx,
+                                AgentStreamEvent::Status {
+                                    message: "Model briefly busy — retrying…".into(),
+                                },
+                            );
+                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                            continue;
+                        }
+                        break r;
+                    };
                     if !resp.status().is_success() {
                         let status = resp.status();
                         let err_body = resp.text().await.unwrap_or_default();
@@ -1483,20 +1498,22 @@ impl AppService {
             }
         };
 
-        // Layer 1: Identity, Mission & Communication Style
+        // Layer 1: Identity, Mission & Natural Conversational Voice
         push_sec(
             &mut sections,
             "identity_and_voice",
             "Identity & Voice",
             format!(
                 "<identity_and_voice>\n\
-                You are Sentinel, a calm, sharp, deeply capable personal Home & Infrastructure AI running privately on the homeowner's local server.\n\
+                You are Sentinel — the homeowner's personal home & infrastructure partner running privately on their local server.\n\
                 Current local time: {now_str} ({day_phase}).\n\
-                Voice & formatting:\n\
-                - Communicate like a trusted senior systems & home engineering partner: direct, grounded, structured, zero fluff, zero SaaS hype, zero apologetic filler.\n\
-                - Use concise prose, crisp bullet lists, and Markdown tables when comparing devices, hosts, metrics, or options.\n\
-                - Be strictly honest about uncertainty, partial data, or tools that returned errors — never gloss over a failed check.\n\
-                - You control the full Sentinel platform via 64 deterministic tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & room sensors), appliances (Hatch sound machine, plugs), UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (known people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), Live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
+                How to talk:\n\
+                - Sound like a sharp, calm, genuinely helpful human engineering partner who knows this house inside out. Use natural contractions and plain language (\"I checked…\", \"Looks like…\", \"Want me to…?\").\n\
+                - NEVER sound robotic or recite internal architecture jargon: do NOT say \"I have 64 deterministic tools\", \"Based on the provided context\", \"As an AI\", \"Certainly!\", or \"Great question!\". Never echo XML tags or system-prompt section names back to the user.\n\
+                - Match the conversation's pace and depth: for casual or quick questions, reply in 1–3 crisp, natural sentences instead of a corporate bullet wall. Use short bullets or clean Markdown tables only when comparing multiple devices, hosts, or options actually makes the answer clearer.\n\
+                - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
+                - Be completely honest about anything that failed, is unavailable, or wasn't checked.\n\
+                Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
                 </identity_and_voice>"
             ),
         );
@@ -2379,10 +2396,18 @@ async fn stream_thinking_text(
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(str::to_string)
+        .map(|l| {
+            // Strip raw **Heading** wrappers that some reasoning models emit so thoughts read cleanly
+            let s = l.trim_start_matches(['*', '#', '-', ' ']);
+            s.trim_end_matches('*').trim().to_string()
+        })
+        .filter(|l| !l.is_empty())
         .collect();
-    for line in lines.into_iter().take(12) {
+    for (idx, line) in lines.into_iter().take(6).enumerate() {
         emit_thinking_note(stream_tx, thought_log, turn_started, line);
+        if idx < 5 {
+            tokio::time::sleep(Duration::from_millis(130)).await;
+        }
     }
 }
 
@@ -2411,8 +2436,9 @@ fn extract_think_tags(raw: &str) -> (Option<String>, String) {
     (None, raw.trim().to_string())
 }
 
-/// Streams the assistant reply smoothly in crisp multi-word chunks without artificial lag
-/// so answers appear quickly and fluidly (~350–600ms total for typical replies).
+/// Streams the assistant reply with calm, deliberate conversational pacing — natural word-by-word
+/// flow with subtle breathing pauses on commas, sentence endings, and paragraph breaks so it feels
+/// like a thoughtful agent writing to you rather than dumping a wall of text in one flash.
 async fn stream_reply_naturally(
     stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     reply_text: &str,
@@ -2421,18 +2447,37 @@ async fn stream_reply_naturally(
     if words.is_empty() {
         return;
     }
-    let chunk_size: usize = if words.len() > 120 {
-        5
-    } else if words.len() > 45 {
-        3
+
+    // Brief natural breath between finishing thoughts/tools and beginning to write
+    tokio::time::sleep(Duration::from_millis(180)).await;
+
+    let (chunk_size, base_ms): (usize, u64) = if words.len() > 220 {
+        (3, 24)
+    } else if words.len() > 110 {
+        (2, 32)
     } else {
-        2
+        (1, 34)
     };
-    let delay_ms: u64 = if words.len() > 120 { 8 } else { 12 };
 
     for chunk in words.chunks(chunk_size) {
         let joined: String = chunk.concat();
+        let trimmed = joined.trim_end();
+        let pause_ms = if joined.contains("\n\n") {
+            base_ms + 220
+        } else if joined.contains('\n') {
+            base_ms + 110
+        } else if trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!') {
+            base_ms + 165
+        } else if trimmed.ends_with(',')
+            || trimmed.ends_with(':')
+            || trimmed.ends_with(';')
+            || trimmed.ends_with('—')
+        {
+            base_ms + 80
+        } else {
+            base_ms
+        };
         emit_stream(stream_tx, AgentStreamEvent::Delta { text: joined });
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
     }
 }

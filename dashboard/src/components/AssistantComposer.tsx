@@ -240,10 +240,13 @@ export function AssistantComposer({
     const hasAttachments = pinnedModules.length > 0 || attachedContext.length > 0;
 
     return (
-        <div ref={containerRef} className="relative shrink-0 space-y-1.5 px-3 pt-1 pb-2.5 sm:px-5 sm:pb-4">
-            {/* Slash Command Palette */}
+        <div
+            ref={containerRef}
+            className="relative shrink-0 px-3 pt-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:px-5 sm:pb-4"
+        >
+            {/* Slash Command Palette — floating above composer so chat layout never shifts */}
             {showSlashMenu && matchingCommands.length > 0 && (
-                <div className="mx-auto mb-1.5 w-full max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1.5 shadow-[var(--shadow-md)]">
+                <div className="absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1.5 shadow-[var(--shadow-lg)] sm:inset-x-5">
                     <div className="flex items-center justify-between px-2.5 py-1">
                         <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                             Agent Commands
@@ -256,7 +259,7 @@ export function AssistantComposer({
                             Close
                         </button>
                     </div>
-                    <div className="grid max-h-60 grid-cols-1 gap-0.5 overflow-y-auto sm:grid-cols-2">
+                    <div className="grid max-h-[40dvh] grid-cols-1 gap-0.5 overflow-y-auto sm:max-h-60 sm:grid-cols-2">
                         {matchingCommands.map((item, idx) => {
                             const Icon = item.icon;
                             const active = idx === highlightIdx % matchingCommands.length;
@@ -295,8 +298,8 @@ export function AssistantComposer({
 
             {/* Context Attachment Picker (Runbook pages, Live Telemetry, Memory Modules) */}
             {contextMenuOpen && (
-                <div className="mx-auto mb-1.5 w-full max-w-3xl space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-3 shadow-[var(--shadow-md)]">
-                    <div className="flex items-center justify-between gap-2">
+                <div className="absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-h-[46dvh] max-w-3xl space-y-2 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-3 shadow-[var(--shadow-lg)] sm:inset-x-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                             Attach Live Context
                         </span>
@@ -305,8 +308,8 @@ export function AssistantComposer({
                                 type="search"
                                 value={contextFilter}
                                 onChange={(e) => setContextFilter(e.target.value)}
-                                placeholder="Filter Runbook pages…"
-                                className="h-7 w-44 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                placeholder="Filter Runbook…"
+                                className="h-7 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
                             />
                             <button
                                 type="button"
@@ -416,13 +419,13 @@ export function AssistantComposer({
                 </div>
             )}
 
-            {/* Main Unified Composer Card */}
+            {/* Main Unified Composer Pill */}
             <form
                 onSubmit={(e) => {
                     e.preventDefault();
                     onSubmit();
                 }}
-                className={`mx-auto w-full max-w-3xl rounded-2xl border bg-[var(--bg-canvas)]/90 shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
+                className={`mx-auto w-full max-w-3xl rounded-[24px] border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
                     taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]"
                 }`}
             >
@@ -511,18 +514,14 @@ export function AssistantComposer({
                                 onSubmit();
                             }
                         }}
-                        placeholder={
-                            taskMode
-                                ? "Describe a multi-step task across devices, Runbook, Telemetry, or Automations…"
-                                : "Message Sentinel… Type / for commands or attach a Runbook page"
-                        }
-                        className="max-h-40 min-h-[28px] w-full resize-none bg-transparent text-[16px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-[14px]"
+                        placeholder={taskMode ? "Describe a multi-step task…" : "Message Sentinel…"}
+                        className="max-h-36 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:max-h-40 sm:text-[14px]"
                     />
                 </div>
 
                 {/* Bottom Action Toolbar */}
-                <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-2">
-                    <div className="flex items-center gap-1">
+                <div className="flex items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
+                    <div className="flex items-center gap-0.5 sm:gap-1">
                         <button
                             type="button"
                             onClick={() => {
@@ -530,13 +529,14 @@ export function AssistantComposer({
                                 setContextMenuOpen((v) => !v);
                             }}
                             title="Attach Runbook page, Telemetry, or Memory module"
-                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                            aria-label="Attach context"
+                            className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
                                 contextMenuOpen
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <Plus className="h-3.5 w-3.5" />
+                            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                             <span className="hidden sm:inline">Context</span>
                         </button>
 
@@ -547,13 +547,14 @@ export function AssistantComposer({
                                 setSlashMenuForced((v) => !v);
                             }}
                             title="Browse Agent Slash Commands (/)"
-                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                            aria-label="Slash commands"
+                            className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
                                 showSlashMenu
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <Slash className="h-3 w-3" />
+                            <Slash className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                             <span className="hidden sm:inline">Commands</span>
                         </button>
 
@@ -562,7 +563,7 @@ export function AssistantComposer({
                             onClick={onToggleTaskMode}
                             aria-pressed={taskMode}
                             title="Autonomous multi-step Task Mode"
-                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition ${
+                            className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
                                 taskMode
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -573,7 +574,7 @@ export function AssistantComposer({
                         </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                         <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
                             <Kbd size="xs">↵</Kbd>
                             <span>send</span>
@@ -588,7 +589,7 @@ export function AssistantComposer({
                                 onClick={onToggleVoice}
                                 title="Voice input"
                                 aria-label={isListening ? "Stop voice input" : "Voice input"}
-                                className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-50 ${
+                                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
                                     isListening
                                         ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)]"
                                         : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -609,7 +610,7 @@ export function AssistantComposer({
                                 type="button"
                                 onClick={onStopStream}
                                 aria-label="Stop response"
-                                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
+                                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
                             >
                                 <Square className="h-3.5 w-3.5 fill-current" />
                             </button>
@@ -618,7 +619,7 @@ export function AssistantComposer({
                                 type="submit"
                                 disabled={!canSend}
                                 aria-label="Send message"
-                                className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl transition active:scale-95 ${
+                                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                     canSend
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs hover:brightness-110"
                                         : "bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-55"

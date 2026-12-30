@@ -45,7 +45,7 @@ fn default_cooldown() -> u64 {
     25
 }
 fn default_temperature() -> f64 {
-    0.2
+    0.55
 }
 fn default_max_rounds() -> usize {
     8

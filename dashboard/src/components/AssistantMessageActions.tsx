@@ -48,28 +48,32 @@ export function AssistantMessageActionBar({
     };
 
     return (
-        <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[11px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-0.5 pt-1 text-[11px] text-[var(--text-muted)]/85">
             <button
                 type="button"
                 onClick={handleCopy}
-                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                title={copied ? "Copied" : "Copy response"}
+                aria-label={copied ? "Copied" : "Copy response"}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
             >
                 {copied ? (
-                    <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                    <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                 ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" />
                 )}
-                <span>{copied ? "Copied" : "Copy"}</span>
+                <span className="hidden sm:inline">{copied ? "Copied" : "Copy"}</span>
             </button>
 
             {onRegenerate && (
                 <button
                     type="button"
                     onClick={onRegenerate}
-                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    title="Retry response"
+                    aria-label="Retry response"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                 >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Retry</span>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Retry</span>
                 </button>
             )}
 
@@ -77,10 +81,12 @@ export function AssistantMessageActionBar({
                 <button
                     type="button"
                     onClick={onSaveToRunbook}
-                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                    title="Sync findings to Runbook"
+                    aria-label="Sync findings to Runbook"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] active:scale-95"
                 >
-                    <BookOpen className="h-3 w-3" />
-                    <span>Update Runbook</span>
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Runbook</span>
                 </button>
             )}
 
@@ -88,14 +94,16 @@ export function AssistantMessageActionBar({
                 <button
                     type="button"
                     onClick={handleSpeak}
-                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    title={speaking ? "Stop reading" : "Read aloud"}
+                    aria-label={speaking ? "Stop reading" : "Read aloud"}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                 >
                     {speaking ? (
-                        <VolumeX className="h-3 w-3 text-[var(--accent)]" />
+                        <VolumeX className="h-3.5 w-3.5 text-[var(--accent)]" />
                     ) : (
-                        <Volume2 className="h-3 w-3" />
+                        <Volume2 className="h-3.5 w-3.5" />
                     )}
-                    <span>{speaking ? "Stop" : "Read"}</span>
+                    <span className="hidden sm:inline">{speaking ? "Stop" : "Read"}</span>
                 </button>
             )}
         </div>

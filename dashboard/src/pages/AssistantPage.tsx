@@ -1417,7 +1417,41 @@ export function AssistantPage() {
                                             )}
                                         </button>
                                     ))}
-                                    <div className="mt-1 border-t border-[var(--border-subtle)]/70 pt-1">
+                                    <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)]/70 pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                hapticTap("light");
+                                                const next = !mobilePrefs.voiceReadbackEnabled;
+                                                updateMobilePrefs({ voiceReadbackEnabled: next });
+                                                if (
+                                                    !next &&
+                                                    typeof window !== "undefined" &&
+                                                    "speechSynthesis" in window
+                                                ) {
+                                                    window.speechSynthesis.cancel();
+                                                }
+                                                toast.info(
+                                                    next
+                                                        ? "Spoken AI voice replies enabled"
+                                                        : "Spoken AI voice replies muted",
+                                                );
+                                                setModelMenuOpen(false);
+                                            }}
+                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        >
+                                            <span className="inline-flex items-center gap-2">
+                                                {mobilePrefs.voiceReadbackEnabled ? (
+                                                    <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                ) : (
+                                                    <VolumeX className="h-3.5 w-3.5" />
+                                                )}
+                                                <span>Spoken Replies</span>
+                                            </span>
+                                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                {mobilePrefs.voiceReadbackEnabled ? "ON" : "OFF"}
+                                            </span>
+                                        </button>
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -1438,23 +1472,6 @@ export function AssistantPage() {
                         type="button"
                         onClick={() => {
                             hapticTap("light");
-                            setTaskMode((v) => !v);
-                        }}
-                        title="Task Mode: deterministic multi-step workflow loop"
-                        aria-pressed={taskMode}
-                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 sm:h-9 sm:px-3 sm:text-[12px] ${
-                            taskMode
-                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)] shadow-xs"
-                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <ListChecks className="h-3.5 w-3.5 shrink-0" />
-                        <span>Task</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
                             const next = !mobilePrefs.voiceReadbackEnabled;
                             updateMobilePrefs({ voiceReadbackEnabled: next });
                             if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -1471,7 +1488,7 @@ export function AssistantPage() {
                         }
                         aria-label="Toggle spoken AI replies"
                         aria-pressed={mobilePrefs.voiceReadbackEnabled}
-                        className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 sm:h-9 sm:w-9 ${
+                        className={`hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 sm:inline-flex ${
                             mobilePrefs.voiceReadbackEnabled
                                 ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1485,8 +1502,8 @@ export function AssistantPage() {
                     </button>
                 </div>
 
-                {/* Right: Clean Ghost Icon Buttons on Mobile, Labeled Pills on Desktop */}
-                <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+                {/* Right: Minimal Mobile Controls (Brain + New Chat), Full Pills on Desktop */}
+                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
                     {messages.length > 0 && (
                         <button
                             type="button"
@@ -1503,14 +1520,14 @@ export function AssistantPage() {
                     <button
                         type="button"
                         onClick={() => setMemoryOpen(true)}
-                        title="Sentinel Memory & Learned Habits"
-                        aria-label="Sentinel Memory & Learned Habits"
-                        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:w-auto sm:gap-1.5 sm:rounded-full sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
+                        title="Neural Core, Vector DB & Memory"
+                        aria-label="Neural Core, Vector DB and Memory"
+                        className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:w-auto sm:gap-1.5 sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
                     >
                         <Brain className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
-                        <span className="hidden sm:inline">Memory</span>
+                        <span className="hidden sm:inline">Brain</span>
                         {memories.length > 0 && (
-                            <span className="absolute top-1 right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] sm:static sm:h-auto sm:bg-[var(--accent-soft)] sm:px-1.5 sm:py-0.5 sm:text-[10.5px] sm:text-[var(--accent)]">
+                            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] sm:static sm:h-auto sm:bg-[var(--accent-soft)] sm:px-1.5 sm:py-0.5 sm:text-[10.5px] sm:text-[var(--accent)]">
                                 {memories.length}
                             </span>
                         )}
@@ -1521,7 +1538,7 @@ export function AssistantPage() {
                         onClick={() => createSessionMut.mutate()}
                         title="New Chat"
                         aria-label="New Chat"
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                     >
                         <SquarePen className="h-[17px] w-[17px]" />
                     </button>
@@ -1531,10 +1548,10 @@ export function AssistantPage() {
                         onClick={openSettings}
                         title="Model & Prompt Settings"
                         aria-label="Model & Prompt Settings"
-                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:w-auto sm:gap-1.5 sm:rounded-full sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:hover:border-[var(--accent)]/60"
+                        className="hidden h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
                     >
-                        <Settings2 className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
-                        <span className="hidden sm:inline">Models</span>
+                        <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Models</span>
                     </button>
                 </div>
             </div>
@@ -1573,7 +1590,7 @@ export function AssistantPage() {
                         onTouchEnd={() => {
                             chatSwipeRef.current = null;
                         }}
-                        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 sm:px-5 sm:py-5"
+                        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 sm:py-5"
                     >
                         {loadingMessages && messages.length === 0 && !liveStream ? (
                             <div className="flex min-h-full items-center justify-center text-xs text-[var(--text-muted)]">
@@ -1625,7 +1642,7 @@ export function AssistantPage() {
                                 </div>
                             </div>
                         ) : (
-                            <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-2">
+                            <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-3">
                                 {messages.map((m, msgIdx) => {
                                     const isUser = m.role === "user";
                                     if (isUser) {
@@ -1667,22 +1684,38 @@ export function AssistantPage() {
                                         .reverse()
                                         .find((pm) => pm.role === "user");
                                     const isLatestAssistant = msgIdx === messages.length - 1 && !liveStream;
+                                    const hasActionableIssue = (m.tool_calls ?? []).some(
+                                        (t) =>
+                                            t.status === "error" ||
+                                            (t.status === "pending_approval" && t.tool !== "runbook_upsert"),
+                                    );
                                     return (
-                                        <div key={m.id} className="flex items-start gap-2.5">
-                                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <div
+                                            key={m.id}
+                                            className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3"
+                                        >
+                                            {/* Desktop left avatar */}
+                                            <div className="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)] sm:flex">
                                                 <Sparkles className="h-3.5 w-3.5" />
                                             </div>
+                                            {/* Mobile compact inline header (zero wasted horizontal gutter) */}
+                                            <div className="flex items-center gap-2 sm:hidden">
+                                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                    <Sparkles className="h-3 w-3" />
+                                                </span>
+                                                <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                                                    Sentinel
+                                                </span>
+                                            </div>
                                             <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
-                                                <LoadedModulesStrip
-                                                    modules={loadedMods}
-                                                    onOpenMemory={() => setMemoryOpen(true)}
-                                                />
                                                 <AgentThoughtTimeline
                                                     thoughts={thinkingSummary.thoughts}
                                                     thinkingMs={thinkingSummary.thinkingMs}
                                                     completedTraces={m.tool_calls ?? []}
                                                 />
-                                                {renderFormattedText(m.content)}
+                                                <div className="text-[15px] leading-[1.6] sm:text-[14px]">
+                                                    {renderFormattedText(m.content)}
+                                                </div>
                                                 {m.tool_calls && m.tool_calls.length > 0 && (
                                                     <>
                                                         <AssistantRichCards
@@ -1694,16 +1727,24 @@ export function AssistantPage() {
                                                                 });
                                                             }}
                                                         />
-                                                        <ToolTraceSummary
-                                                            traces={m.tool_calls}
-                                                            onApproved={() => {
-                                                                void qc.invalidateQueries({
-                                                                    queryKey: ["resources"],
-                                                                });
-                                                            }}
-                                                        />
+                                                        {hasActionableIssue && (
+                                                            <ToolTraceSummary
+                                                                traces={m.tool_calls}
+                                                                onApproved={() => {
+                                                                    void qc.invalidateQueries({
+                                                                        queryKey: ["resources"],
+                                                                    });
+                                                                }}
+                                                            />
+                                                        )}
                                                     </>
                                                 )}
+                                                <div className="hidden sm:block">
+                                                    <LoadedModulesStrip
+                                                        modules={loadedMods}
+                                                        onOpenMemory={() => setMemoryOpen(true)}
+                                                    />
+                                                </div>
                                                 <AssistantMessageActionBar
                                                     content={m.content}
                                                     onRegenerate={
@@ -1747,16 +1788,19 @@ export function AssistantPage() {
                                             </div>
                                         )}
 
-                                        <div className="flex items-start gap-2.5">
-                                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
+                                            <div className="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)] sm:flex">
                                                 <Sparkles className="h-3.5 w-3.5 animate-pulse" />
                                             </div>
+                                            <div className="flex items-center gap-2 sm:hidden">
+                                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+                                                    <Sparkles className="h-3 w-3 animate-pulse" />
+                                                </span>
+                                                <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                                                    Sentinel
+                                                </span>
+                                            </div>
                                             <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
-                                                <LoadedModulesStrip
-                                                    modules={liveStream.loadedModules}
-                                                    onOpenMemory={() => setMemoryOpen(true)}
-                                                />
-
                                                 <AgentThoughtTimeline
                                                     isLive
                                                     hasReplyStarted={liveStream.partialText.length > 0}
@@ -1769,10 +1813,12 @@ export function AssistantPage() {
                                                 />
 
                                                 {liveStream.partialText && (
-                                                    <SmoothStreamingReply
-                                                        text={liveStream.partialText}
-                                                        render={renderFormattedText}
-                                                    />
+                                                    <div className="text-[15px] leading-[1.6] sm:text-[14px]">
+                                                        <SmoothStreamingReply
+                                                            text={liveStream.partialText}
+                                                            render={renderFormattedText}
+                                                        />
+                                                    </div>
                                                 )}
 
                                                 {liveStream.completedTraces.length > 0 && (
