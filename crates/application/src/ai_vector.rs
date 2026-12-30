@@ -131,6 +131,16 @@ pub fn is_turn_eligible_for_semantic_cache(user_text: &str, tool_traces: &[Value
         "ram",
         "power",
         "ups",
+        "logs",
+        "loki",
+        "journal",
+        "reboot",
+        "restart",
+        "pause ",
+        "resume ",
+        "move ",
+        "probe",
+        "ping",
     ];
     if LIVE_OR_MUTATING_CUES.iter().any(|cue| clean.contains(cue)) {
         return false;
@@ -861,7 +871,7 @@ impl AppService {
         let mut skipped_unchanged = 0usize;
         let mut keep_by_kind: HashMap<String, HashSet<String>> = HashMap::new();
         for k in [
-            "runbook", "memory", "module", "asset", "manual", "uptime", "chat",
+            "runbook", "memory", "module", "asset", "manual", "uptime", "infra", "chat",
         ] {
             keep_by_kind.insert(k.to_string(), HashSet::new());
         }
@@ -1264,6 +1274,196 @@ impl AppService {
                         }
                     }
                 }
+            }
+        }
+
+        // 8. Live Infrastructure Topology (UniFi Gateways, Switches + PoE Ports, APs, SSIDs/VLANs, Prometheus Hosts & UPS)
+        if let Ok(resources) = self.store().list_resources().await {
+            for r in resources {
+                if !matches!(
+                    r.kind,
+                    sentinel_core::ResourceKind::NetworkDevice
+                        | sentinel_core::ResourceKind::NetworkInterface
+                ) {
+                    continue;
+                }
+                let role = r
+                    .state
+                    .get("device_role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("network_device");
+                let model = r.state.get("model").and_then(Value::as_str).unwrap_or("");
+                let ip = r.state.get("ip").and_then(Value::as_str).unwrap_or("");
+                let mac = r.state.get("mac").and_then(Value::as_str).unwrap_or("");
+                let poe_w = r
+                    .state
+                    .get("total_poe_watts")
+                    .or_else(|| r.state.get("poe_watts"))
+                    .or_else(|| r.state.get("poe_power_w"))
+                    .and_then(Value::as_f64);
+                let cmds: Vec<String> = r
+                    .capabilities
+                    .iter()
+                    .flat_map(|c| c.supported_commands.iter().cloned())
+                    .collect();
+
+                let mut lines = vec![format!(
+                    "Infrastructure Device: {} [role: {}]",
+                    r.name, role
+                )];
+                if !model.is_empty() {
+                    lines.push(format!("Model: {model}"));
+                }
+                if !ip.is_empty() || !mac.is_empty() {
+                    lines.push(format!("Network: IP={ip} · MAC={mac}"));
+                }
+                if let Some(w) = poe_w
+                    && w > 0.0
+                {
+                    lines.push(format!("PoE Draw: {w:.1}W"));
+                }
+                if !cmds.is_empty() {
+                    lines.push(format!("Controllable commands: {}", cmds.join(", ")));
+                }
+                if let Some(ports) = r.state.get("poe_ports").and_then(Value::as_array) {
+                    let port_lines: Vec<String> = ports
+                        .iter()
+                        .filter_map(|p| {
+                            let idx = p.get("port_idx").and_then(Value::as_u64)?;
+                            let pname = p.get("name").and_then(Value::as_str).unwrap_or("Port");
+                            let watts = p
+                                .get("poe_power_w")
+                                .or_else(|| p.get("watts"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
+                            let up = p.get("up").and_then(Value::as_bool).unwrap_or(false);
+                            if up || watts > 0.0 {
+                                Some(format!("P{idx} ({pname}, {watts:.1}W)"))
+                            } else {
+                                None
+                            }
+                        })
+                        .take(28)
+                        .collect();
+                    if !port_lines.is_empty() {
+                        lines.push(format!(
+                            "Active PoE/Switch Ports: {}",
+                            port_lines.join(" · ")
+                        ));
+                    }
+                }
+                if let Some(wlans) = r.state.get("wlans").and_then(Value::as_array) {
+                    let ssids: Vec<String> = wlans
+                        .iter()
+                        .filter_map(|w| {
+                            let n = w.get("name").and_then(Value::as_str)?;
+                            let en = w.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                            Some(format!("{n} ({})", if en { "enabled" } else { "disabled" }))
+                        })
+                        .collect();
+                    if !ssids.is_empty() {
+                        lines.push(format!("Wi-Fi SSIDs: {}", ssids.join(" · ")));
+                    }
+                }
+                if let Some(nets) = r.state.get("networks").and_then(Value::as_array) {
+                    let vlans: Vec<String> = nets
+                        .iter()
+                        .filter_map(|n| {
+                            let nm = n.get("name").and_then(Value::as_str)?;
+                            let vid = n.get("vlan_id").and_then(Value::as_u64);
+                            let sub = n.get("subnet").and_then(Value::as_str).unwrap_or("");
+                            Some(match vid {
+                                Some(v) if !sub.is_empty() => format!("{nm} (VLAN {v}, {sub})"),
+                                Some(v) => format!("{nm} (VLAN {v})"),
+                                None if !sub.is_empty() => format!("{nm} ({sub})"),
+                                None => nm.to_string(),
+                            })
+                        })
+                        .collect();
+                    if !vlans.is_empty() {
+                        lines.push(format!("VLANs / Networks: {}", vlans.join(" · ")));
+                    }
+                }
+                let content = lines.join("\n");
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("infra:net:{}", r.id),
+                    source_kind: "infra".into(),
+                    source_id: r.id.to_string(),
+                    title: r.name.clone(),
+                    section: format!("Network · {role}"),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "resource_id": r.id,
+                        "role": role,
+                        "route": "/network",
+                    }),
+                });
+            }
+        }
+
+        // Index live Prometheus Compute Hosts & UPS Units (short 3s timeout so indexing never stalls)
+        if let Ok(Ok(tel)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.get_telemetry_overview(&sys_actor, Some("1h")),
+        )
+        .await
+            && tel.available
+        {
+            for h in &tel.hosts {
+                let role = h.role.as_deref().unwrap_or("compute");
+                let mem_gb = h
+                    .mem_total_bytes
+                    .map(|b| format!("{:.1} GiB RAM", b / 1_073_741_824.0))
+                    .unwrap_or_else(|| "RAM n/a".into());
+                let content = format!(
+                    "Compute Host: {} [role: {}]\nPrometheus Instance: {}\nCapacity: {}\nKernel: {}\nLogs: Queryable via query_infra_logs(host='{}')\nTelemetry: Queryable via telemetry_summary",
+                    h.host,
+                    role,
+                    h.instance,
+                    mem_gb,
+                    h.kernel.as_deref().unwrap_or("Linux"),
+                    h.host
+                );
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("infra:host:{}", h.host),
+                    source_kind: "infra".into(),
+                    source_id: h.host.clone(),
+                    title: h.host.clone(),
+                    section: format!("Compute Host · {role}"),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "host": h.host,
+                        "role": role,
+                        "route": "/telemetry",
+                    }),
+                });
+            }
+            for u in &tel.ups_units {
+                let loc = u.location.as_deref().unwrap_or("homelab");
+                let model = u.model.as_deref().unwrap_or("UPS");
+                let content = format!(
+                    "Power & UPS Unit: {} ({})\nLocation: {}\nStatus: {}\nInstance: {}\nTelemetry: Battery charge, runtime, load % and line voltage live in telemetry_summary",
+                    u.label, model, loc, u.status_label, u.instance
+                );
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("infra:ups:{}", u.id),
+                    source_kind: "infra".into(),
+                    source_id: u.id.clone(),
+                    title: u.label.clone(),
+                    section: format!("Power & UPS · {loc}"),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "ups_id": u.id,
+                        "location": loc,
+                        "route": "/telemetry",
+                    }),
+                });
             }
         }
 

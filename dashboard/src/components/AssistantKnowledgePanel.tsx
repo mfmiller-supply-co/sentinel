@@ -16,6 +16,7 @@ import {
     MessageSquare,
     RefreshCw,
     Search,
+    Server,
     Sparkles,
     Terminal,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import { toast } from "../store/toastStore";
 import { Badge, Button } from "./ui";
 
 const SOURCE_META: Record<string, { label: string; icon: typeof BookOpen }> = {
+    infra: { label: "Infrastructure", icon: Server },
     runbook: { label: "Runbook", icon: BookOpen },
     chat: { label: "Past Chats", icon: MessageSquare },
     memory: { label: "Memories", icon: Brain },

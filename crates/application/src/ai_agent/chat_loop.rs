@@ -1564,7 +1564,7 @@ impl AppService {
             - Match the conversation's pace and depth: for casual or quick questions, reply in 1–3 crisp, natural sentences instead of a corporate bullet wall. Use short bullets or clean Markdown tables only when comparing multiple devices, hosts, or options actually makes the answer clearer.\n\
             - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
             - Be completely honest about anything that failed, is unavailable, or wasn't checked.\n\
-            Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & PoE switches, UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Native Uptime Monitors & TLS expiry, Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Knowledge Recall.\n\
+            Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & Infrastructure Control (switches, APs, PoE port power-cycles, device reboots, Wi-Fi SSID toggles, client VLAN overrides), UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Centralized Grafana Loki System Logs, Native Uptime Monitors (live probes, CRUD & TLS expiry), Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Infrastructure Knowledge Recall.\n\
             </identity_and_voice>"
                 .to_string(),
         );
@@ -1575,7 +1575,7 @@ impl AppService {
             Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
             1. INVESTIGATE BEFORE ANSWERING: For diagnostic, multi-system, or open-ended questions, proactively chain multiple read-only tools across rounds to gather live ground truth and correlate across layers before replying.\n\
             2. ZERO-HALLUCINATION GROUNDING CONTRACT: NEVER invent device names, IP addresses, temperatures, camera sightings, uptime metrics, or manual specs. NEVER claim you executed a mutation unless you ACTUALLY invoked the tool in this turn and received `ok: true`.\n\
-            3. APPROVAL BOUNDARIES: High-impact mutations (Runbook edits/deletions, PoE power cycles, automations, doorbell messages, guest passes, pushes, backups) return `pending_approval: true`. Stop immediately when a tool returns `pending_approval: true` or `guardrail_blocked: true` and instruct the homeowner to tap **Approve & Run** on the card.\n\
+            3. APPROVAL BOUNDARIES: High-impact mutations (Runbook edits/deletions, PoE power cycles, UniFi device reboots, Wi-Fi SSID toggles, client VLAN moves, Uptime monitor create/edit/pause/delete, automations, doorbell messages, guest passes, pushes, backups) return `pending_approval: true`. Stop immediately when a tool returns `pending_approval: true` or `guardrail_blocked: true` and tell the homeowner to tap **Approve & Run** on the card.\n\
             4. SELF-CORRECTION: If a tool returns zero matches or an error due to a narrow filter or naming mismatch, inspect exact names from `<live_home_situation>` or call a broader discovery tool on the next round instead of giving up.\n\
             5. VERIFY AFTER MUTATION: In multi-step control routines, confirm resulting state and summarize verified outcomes cleanly.\n\
             6. CONTINUOUS LEARNING: Whenever the homeowner states a lasting preference, alias, correction, or household fact, immediately call `remember_fact` so it persists across sessions.\n",
@@ -1599,8 +1599,9 @@ impl AppService {
             "domain_playbooks",
             "Domain Investigation Playbooks",
             "<domain_playbooks>\n\
-            - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>`) with live state (`get_uptime_status`, `telemetry_summary`, `get_network_status`, `get_homelab_pulse`). If a Runbook page is outdated or the homeowner asks to update it, ALWAYS call `runbook_read` first to preserve all accurate sections, then call `runbook_upsert` with the full updated Markdown `body` and a clear `change_note`.\n\
-            - UPTIME, NETWORK & HOMELAB TRIAGE: Chain `get_uptime_status` → `telemetry_summary` → `get_network_status` → `get_homelab_pulse` to isolate whether an issue is WAN/gateway, host CPU/RAM/disk, UPS power, switch PoE, TLS cert expiry, or an individual service.\n\
+            - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>` including live `infra` topology vectors) with live state (`get_uptime_status`, `telemetry_summary`, `query_infra_logs`, `get_network_status`, `get_homelab_pulse`). If a Runbook page is outdated or the homeowner asks to update it, ALWAYS call `runbook_read` first to preserve all accurate sections, then call `runbook_upsert` with the full updated Markdown `body` and a clear `change_note`.\n\
+            - AUTONOMOUS INFRASTRUCTURE CONTROL & SELF-HEALING: When diagnosing or fixing an infrastructure issue, follow a tight loop: (1) Recall topology & playbooks from `<retrieved_knowledge>` / `semantic_recall(sources=['infra','runbook'])`, (2) Inspect live ground truth via `get_uptime_status`, `test_uptime_monitor`, `telemetry_summary`, `query_infra_logs` (filter by `host`, `unit`, `level`, or `search`), and `get_network_status`, (3) When remediation requires a change, call the exact guarded control tool (`power_cycle_poe_port`, `control_unifi_infrastructure` for `reboot_device` / `toggle_wifi_ssid` / `move_client_vlan`, or `manage_uptime_monitor`) so the homeowner gets a clean 1-tap **Approve & Run** card with exact resolved targets, and (4) Once applied, offer to verify with a live probe and sync any permanent topology changes into the Runbook.\n\
+            - UPTIME, NETWORK & HOMELAB TRIAGE: Chain `get_uptime_status` → `test_uptime_monitor` → `telemetry_summary` → `query_infra_logs` → `get_network_status` to isolate whether an issue is WAN/gateway, host CPU/RAM/disk, systemd service errors, UPS power, switch PoE, TLS cert expiry, or an individual monitor.\n\
             - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
             - CAMERAS, PRESENCE & VISUAL MEMORY: Combine `search_camera_events`, `list_vision_subjects`, and `list_household_members` to correlate recognized people/pets, zones, and timestamps.\n\
             - LIGHTING & HABITS: Respect learned member assignments and interior-only habits (`control_lights(query='my lights', ...)` avoids untouched exterior/porch lights unless explicitly requested).\n\
@@ -1633,7 +1634,7 @@ impl AppService {
         // Layer 6: Auto-Retrieved Hybrid Vector + BM25 Knowledge (RAG)
         if !auto_rag_hits.is_empty() {
             let mut rag = String::from(
-                "<retrieved_knowledge>\nAutomatically retrieved via Hybrid Vector + BM25 search across Runbook, Past Chats, Memories, House Assets, Manuals & Uptime (treat as high-signal context; verify live metrics with tools when needed):\n",
+                "<retrieved_knowledge>\nAutomatically retrieved via Hybrid Vector + BM25 search across Live Infrastructure Topology, Runbook, Past Chats, Memories, House Assets, Manuals & Uptime (treat as high-signal context; verify live metrics with tools when needed):\n",
             );
             for (idx, h) in auto_rag_hits.iter().take(5).enumerate() {
                 let sec = if h.section.is_empty() {
@@ -2389,8 +2390,76 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             "parameters": { "type": "object", "properties": {} }
         }),
         json!({
+            "name": "test_uptime_monitor",
+            "description": "Run an immediate live probe (ICMP, TCP, or HTTP/HTTPS + TLS expiry check) on a specific native Sentinel Uptime monitor by name, slug, or ID.",
+            "parameters": {
+                "type": "object",
+                "required": ["monitor"],
+                "properties": {
+                    "monitor": { "type": "string", "description": "Monitor name, slug, or ID (e.g. 'Plex Media Server' or 'proxmox-ve')" }
+                }
+            }
+        }),
+        json!({
+            "name": "manage_uptime_monitor",
+            "description": "Create, update, pause, resume, or delete a native Sentinel Uptime monitor. Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "update", "pause", "resume", "delete"] },
+                    "monitor": { "type": "string", "description": "Existing monitor name, slug, or ID (required for update, pause, resume, delete)" },
+                    "name": { "type": "string", "description": "Monitor display name (required for create)" },
+                    "new_name": { "type": "string", "description": "Optional renamed title when action='update'" },
+                    "group_name": { "type": "string", "description": "Group heading (e.g. 'Network & Internet', 'Storage & Media', 'Compute & Home Ops')" },
+                    "kind": { "type": "string", "enum": ["icmp", "tcp", "http", "https", "push"] },
+                    "target": { "type": "string", "description": "IP, host:port, or URL to probe" },
+                    "sni_host": { "type": "string", "description": "Optional TLS SNI hostname" },
+                    "interval_secs": { "type": "integer", "description": "Probe interval in seconds (default 60)" },
+                    "ignore_tls": { "type": "boolean" },
+                    "check_tls_expiry_days": { "type": "integer", "description": "Warn when TLS cert has <= N days left" },
+                    "heartbeat_ttl_secs": { "type": "integer", "description": "For push monitors, max seconds between heartbeats" }
+                }
+            }
+        }),
+        json!({
+            "name": "query_infra_logs",
+            "description": "Query centralized Grafana Loki systemd/host logs across infrastructure nodes. Use to inspect service crashes, errors, nginx 502s, backups, or systemd journal activity.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Optional host label filter (e.g. node hostname from telemetry/RAG)" },
+                    "unit": { "type": "string", "description": "Optional systemd unit filter (e.g. 'sentinel', 'nginx', 'cloudflared', 'tailscaled')" },
+                    "level": { "type": "string", "enum": ["error", "warn", "info", "debug"], "description": "Optional log severity filter" },
+                    "search": { "type": "string", "description": "Optional case-insensitive substring search in log lines" },
+                    "since_mins": { "type": "integer", "description": "Lookback window in minutes (1–10080, default 60)" },
+                    "limit": { "type": "integer", "description": "Max log lines to return (1–100, default 30)" }
+                }
+            }
+        }),
+        json!({
+            "name": "control_unifi_infrastructure",
+            "description": "Perform guarded UniFi Network infrastructure control: reboot a UniFi switch/AP/gateway ('reboot_device'), enable or disable a Wi-Fi SSID ('toggle_wifi_ssid'), or move a network client to a target VLAN with automatic reconnect ('move_client_vlan'). Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["reboot_device", "toggle_wifi_ssid", "move_client_vlan"] },
+                    "device_name": { "type": "string", "description": "UniFi switch/AP/gateway name (for reboot_device)" },
+                    "resource_id": { "type": "string", "description": "Optional exact Sentinel resource UUID" },
+                    "ssid": { "type": "string", "description": "Wi-Fi SSID name (for toggle_wifi_ssid)" },
+                    "wlan_id": { "type": "string", "description": "Optional UniFi WLAN ID" },
+                    "enabled": { "type": "boolean", "description": "Enable or disable SSID (for toggle_wifi_ssid)" },
+                    "client_name": { "type": "string", "description": "Client hostname or IP (for move_client_vlan)" },
+                    "mac": { "type": "string", "description": "Client MAC address aa:bb:cc:dd:ee:ff (for move_client_vlan)" },
+                    "vlan_name": { "type": "string", "description": "Target UniFi network/VLAN name (e.g. 'IoT', 'NoT', 'Default')" },
+                    "clear": { "type": "boolean", "description": "Clear VLAN override back to default network" }
+                }
+            }
+        }),
+        json!({
             "name": "semantic_recall",
-            "description": "Run Hybrid Vector Cosine + BM25 semantic search across the entire Sentinel knowledge base (Runbook Wiki sections, past chat conversations, household memories, memory modules, house assets & maintenance, indexed PDF manuals, and uptime monitors).",
+            "description": "Run Hybrid Vector Cosine + BM25 semantic search across the entire Sentinel knowledge base (Live Infrastructure Topology, Runbook Wiki sections, past chat conversations, household memories, memory modules, house assets & maintenance, indexed PDF manuals, and uptime monitors).",
             "parameters": {
                 "type": "object",
                 "required": ["query"],
@@ -2398,7 +2467,7 @@ fn build_agent_tool_definitions() -> Vec<Value> {
                     "query": { "type": "string", "description": "Natural-language search query or concept" },
                     "sources": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["runbook", "chat", "memory", "module", "asset", "manual", "uptime"] },
+                        "items": { "type": "string", "enum": ["infra", "runbook", "chat", "memory", "module", "asset", "manual", "uptime"] },
                         "description": "Optional filter to specific knowledge sources"
                     },
                     "limit": { "type": "integer", "description": "Max hits to return (1-15, default 6)" }
@@ -2492,6 +2561,14 @@ fn adaptive_thinking_budget(user_text: &str, task_mode: bool, round: usize) -> u
             "runbook",
             "telemetry",
             "uptime",
+            "loki",
+            "logs",
+            "journal",
+            "reboot",
+            "switch",
+            "poe",
+            "ssid",
+            "wifi",
             "architecture",
         ]
         .iter()

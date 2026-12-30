@@ -523,6 +523,21 @@ select:focus-visible {
     padding-bottom: 0.5rem;
 }
 
+/* Native iOS PWA keyboard lock for full-screen /assistant chat:
+   Shrinks html/body/#root to the exact visualViewport height so WebKit has zero scrollable
+   overflow to pan the chat header under the status bar when the software keyboard opens. */
+@media (max-width: 767px) {
+    html[data-chat-fullscreen="true"][data-keyboard-open="true"],
+    html[data-chat-fullscreen="true"][data-keyboard-open="true"] body,
+    html[data-chat-fullscreen="true"][data-keyboard-open="true"] #root {
+        height: var(--sentinel-vvh, 100dvh) !important;
+        min-height: var(--sentinel-vvh, 100dvh) !important;
+        max-height: var(--sentinel-vvh, 100dvh) !important;
+        overflow: hidden !important;
+        overscroll-behavior: none !important;
+    }
+}
+
 @media (display-mode: standalone) {
     .safe-pt-header {
         padding-top: max(12px, env(safe-area-inset-top, 12px));

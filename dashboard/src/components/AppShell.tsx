@@ -453,19 +453,39 @@ export function AppShell({
     const mobilePrefs = useMobilePrefs();
     const { keyboardOpen, viewportHeight, viewportOffsetTop } = useVisualViewportKeyboard();
 
-    // Prevent iOS Safari / PWA from scrolling the layout viewport under the status bar while typing in chat
+    // Mark document as full-screen native chat on /assistant so iOS locks html/body/#root to visualViewport
+    useEffect(() => {
+        if (typeof document === "undefined") return;
+        const root = document.documentElement;
+        if (isAssistantRoute) {
+            root.dataset.chatFullscreen = "true";
+        } else {
+            delete root.dataset.chatFullscreen;
+        }
+        return () => {
+            delete root.dataset.chatFullscreen;
+        };
+    }, [isAssistantRoute]);
+
+    // Prevent iOS Safari / PWA from panning the layout viewport under the status bar while typing in chat
     useEffect(() => {
         if (!isAssistantRoute || !keyboardOpen || typeof window === "undefined") return;
         const resetScroll = () => {
-            if (window.scrollY !== 0) {
+            if (window.scrollY !== 0 || window.scrollX !== 0) {
                 window.scrollTo(0, 0);
             }
         };
         resetScroll();
+        const t1 = window.setTimeout(resetScroll, 60);
+        const t2 = window.setTimeout(resetScroll, 180);
+        const t3 = window.setTimeout(resetScroll, 360);
         const vv = window.visualViewport;
         vv?.addEventListener("scroll", resetScroll);
         vv?.addEventListener("resize", resetScroll);
         return () => {
+            window.clearTimeout(t1);
+            window.clearTimeout(t2);
+            window.clearTimeout(t3);
             vv?.removeEventListener("scroll", resetScroll);
             vv?.removeEventListener("resize", resetScroll);
         };
@@ -572,8 +592,10 @@ export function AppShell({
                 isRightSidebar ? "md:flex-row-reverse" : ""
             }`}
         >
-            {/* Solid top plate for iOS 26 standalone PWAs so WebKit disables progressive blur over the header */}
-            {!kioskMode && <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />}
+            {/* Solid top plate for iOS 26 standalone PWAs (hidden while full-screen chat manages its own safe-area header) */}
+            {!kioskMode && !isAssistantRoute && (
+                <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />
+            )}
 
             {/* Tablet & Desktop Sidebar / Touch Rail (hidden on topbar / dock-bottom / compact-strip skins, and hidden on full-screen native chat) */}
             {showSidebar && !isAssistantRoute && (

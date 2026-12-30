@@ -1333,241 +1333,252 @@ export function AssistantPage() {
     return (
         <div className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-canvas)] lg:gap-3 lg:p-3">
             {/* Native Full-Screen Chat Header (safe-area aware on iOS/Android PWAs, sleek 1-tap exit to Sentinel Home) */}
-            <div className="safe-pt-header flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)] px-3 pb-2.5 lg:border-0 lg:bg-transparent lg:px-1 lg:pt-0 lg:pb-0">
-                {/* Left: Back to Home + Conversations Drawer Trigger (mobile) + Compact Model Pill */}
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <Link
-                        to="/"
-                        aria-label="Back to Sentinel Home"
-                        title="Back to Sentinel Home"
-                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:px-3"
-                    >
-                        <ArrowLeft className="h-4 w-4 shrink-0" />
-                        <span className="hidden sm:inline">Home</span>
-                    </Link>
+            <header className="safe-pt-header relative z-20 shrink-0 border-b border-[var(--border-subtle)]/40 bg-[var(--bg-canvas)] lg:border-0 lg:bg-transparent lg:pt-0">
+                <div className="flex h-12 items-center justify-between gap-2 px-3 lg:h-auto lg:px-1">
+                    {/* Left: Back to Home + Conversations Drawer Trigger (mobile) + Compact Model Pill */}
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <Link
+                            to="/"
+                            aria-label="Back to Sentinel Home"
+                            title="Back to Sentinel Home"
+                            className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:px-3"
+                        >
+                            <ArrowLeft className="h-4 w-4 shrink-0" />
+                            <span className="hidden sm:inline">Home</span>
+                        </Link>
 
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
-                            dismissMobileKeyboard();
-                            setConfirmDeleteId(null);
-                            setMobileDrawerOpen(true);
-                        }}
-                        aria-label="Chat history"
-                        title="Chat history"
-                        className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
-                    >
-                        <MessageSquareText className="h-[15px] w-[15px]" />
-                        {sessions.length > 1 && (
-                            <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] shadow-xs">
-                                {sessions.length > 9 ? "9+" : sessions.length}
-                            </span>
-                        )}
-                    </button>
-
-                    <div className="relative min-w-0 max-w-full">
                         <button
                             type="button"
-                            onClick={() => setModelMenuOpen((v) => !v)}
-                            className="inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-9 sm:px-3 sm:text-[12.5px]"
+                            onClick={() => {
+                                hapticTap("light");
+                                dismissMobileKeyboard();
+                                setConfirmDeleteId(null);
+                                setMobileDrawerOpen(true);
+                            }}
+                            aria-label="Chat history"
+                            title="Chat history"
+                            className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                         >
-                            <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                            <span className="truncate">{activeModelLabel}</span>
-                            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                            <MessageSquareText className="h-[15px] w-[15px]" />
+                            {sessions.length > 1 && (
+                                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] shadow-xs">
+                                    {sessions.length > 9 ? "9+" : sessions.length}
+                                </span>
+                            )}
                         </button>
 
-                        {modelMenuOpen && (
-                            <>
-                                <div className="fixed inset-0 z-40" onClick={() => setModelMenuOpen(false)} />
-                                <div className="sentinel-elevated-panel absolute top-full left-0 z-50 mt-1.5 w-[min(18rem,calc(100vw-2rem))] rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
-                                    <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                                        Switch Model
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setSelectedProfileId(null);
-                                            setModelMenuOpen(false);
-                                        }}
-                                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
-                                            selectedProfileId === null
-                                                ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                                        }`}
-                                    >
-                                        <span className="truncate">
-                                            Active Default (
-                                            {formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model)})
-                                        </span>
-                                        {selectedProfileId === null && (
-                                            <Check className="h-3.5 w-3.5 shrink-0" />
-                                        )}
-                                    </button>
-                                    {profiles.map((p) => (
+                        <div className="relative min-w-0 max-w-full">
+                            <button
+                                type="button"
+                                onClick={() => setModelMenuOpen((v) => !v)}
+                                className="inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-9 sm:px-3 sm:text-[12.5px]"
+                            >
+                                <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <span className="truncate">{activeModelLabel}</span>
+                                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                            </button>
+
+                            {modelMenuOpen && (
+                                <>
+                                    <div
+                                        className="fixed inset-0 z-40"
+                                        onClick={() => setModelMenuOpen(false)}
+                                    />
+                                    <div className="sentinel-elevated-panel absolute top-full left-0 z-50 mt-1.5 w-[min(18rem,calc(100vw-2rem))] rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
+                                        <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                            Switch Model
+                                        </div>
                                         <button
-                                            key={p.id}
                                             type="button"
                                             onClick={() => {
-                                                setSelectedProfileId(p.id);
+                                                setSelectedProfileId(null);
                                                 setModelMenuOpen(false);
-                                                toast.info(`Switched model to ${p.name}`);
                                             }}
                                             className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
-                                                selectedProfileId === p.id
+                                                selectedProfileId === null
                                                     ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
                                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                             }`}
                                         >
-                                            <div className="min-w-0">
-                                                <div className="truncate">{p.name}</div>
-                                                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                                                    {p.provider} · {p.chat_model}
-                                                </div>
-                                            </div>
-                                            {selectedProfileId === p.id && (
+                                            <span className="truncate">
+                                                Active Default (
+                                                {formatShortModelLabel(
+                                                    aiConfig?.provider,
+                                                    aiConfig?.chat_model,
+                                                )}
+                                                )
+                                            </span>
+                                            {selectedProfileId === null && (
                                                 <Check className="h-3.5 w-3.5 shrink-0" />
                                             )}
                                         </button>
-                                    ))}
-                                    <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)]/70 pt-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                hapticTap("light");
-                                                const next = !mobilePrefs.voiceReadbackEnabled;
-                                                updateMobilePrefs({ voiceReadbackEnabled: next });
-                                                if (
-                                                    !next &&
-                                                    typeof window !== "undefined" &&
-                                                    "speechSynthesis" in window
-                                                ) {
-                                                    window.speechSynthesis.cancel();
-                                                }
-                                                toast.info(
-                                                    next
-                                                        ? "Spoken AI voice replies enabled"
-                                                        : "Spoken AI voice replies muted",
-                                                );
-                                                setModelMenuOpen(false);
-                                            }}
-                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                        >
-                                            <span className="inline-flex items-center gap-2">
-                                                {mobilePrefs.voiceReadbackEnabled ? (
-                                                    <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                ) : (
-                                                    <VolumeX className="h-3.5 w-3.5" />
+                                        {profiles.map((p) => (
+                                            <button
+                                                key={p.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setSelectedProfileId(p.id);
+                                                    setModelMenuOpen(false);
+                                                    toast.info(`Switched model to ${p.name}`);
+                                                }}
+                                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                    selectedProfileId === p.id
+                                                        ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                }`}
+                                            >
+                                                <div className="min-w-0">
+                                                    <div className="truncate">{p.name}</div>
+                                                    <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                                        {p.provider} · {p.chat_model}
+                                                    </div>
+                                                </div>
+                                                {selectedProfileId === p.id && (
+                                                    <Check className="h-3.5 w-3.5 shrink-0" />
                                                 )}
-                                                <span>Spoken Replies</span>
-                                            </span>
-                                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                {mobilePrefs.voiceReadbackEnabled ? "ON" : "OFF"}
-                                            </span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setModelMenuOpen(false);
-                                                openSettings();
-                                            }}
-                                            className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)]"
-                                        >
-                                            <Settings2 className="h-3.5 w-3.5" />
-                                            <span>Configure / Upgrade Models…</span>
-                                        </button>
+                                            </button>
+                                        ))}
+                                        <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)]/70 pt-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("light");
+                                                    const next = !mobilePrefs.voiceReadbackEnabled;
+                                                    updateMobilePrefs({ voiceReadbackEnabled: next });
+                                                    if (
+                                                        !next &&
+                                                        typeof window !== "undefined" &&
+                                                        "speechSynthesis" in window
+                                                    ) {
+                                                        window.speechSynthesis.cancel();
+                                                    }
+                                                    toast.info(
+                                                        next
+                                                            ? "Spoken AI voice replies enabled"
+                                                            : "Spoken AI voice replies muted",
+                                                    );
+                                                    setModelMenuOpen(false);
+                                                }}
+                                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            >
+                                                <span className="inline-flex items-center gap-2">
+                                                    {mobilePrefs.voiceReadbackEnabled ? (
+                                                        <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                    ) : (
+                                                        <VolumeX className="h-3.5 w-3.5" />
+                                                    )}
+                                                    <span>Spoken Replies</span>
+                                                </span>
+                                                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                    {mobilePrefs.voiceReadbackEnabled ? "ON" : "OFF"}
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setModelMenuOpen(false);
+                                                    openSettings();
+                                                }}
+                                                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                            >
+                                                <Settings2 className="h-3.5 w-3.5" />
+                                                <span>Configure / Upgrade Models…</span>
+                                            </button>
+                                        </div>
                                     </div>
-                                </div>
-                            </>
-                        )}
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            hapticTap("light");
-                            const next = !mobilePrefs.voiceReadbackEnabled;
-                            updateMobilePrefs({ voiceReadbackEnabled: next });
-                            if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
-                                window.speechSynthesis.cancel();
-                            }
-                            toast.info(
-                                next ? "Spoken AI voice replies enabled" : "Spoken AI voice replies muted",
-                            );
-                        }}
-                        title={
-                            mobilePrefs.voiceReadbackEnabled
-                                ? "Spoken replies ON (tap to mute)"
-                                : "Spoken replies OFF (tap to speak answers aloud)"
-                        }
-                        aria-label="Toggle spoken AI replies"
-                        aria-pressed={mobilePrefs.voiceReadbackEnabled}
-                        className={`hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 sm:inline-flex ${
-                            mobilePrefs.voiceReadbackEnabled
-                                ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        {mobilePrefs.voiceReadbackEnabled ? (
-                            <Volume2 className="h-3.5 w-3.5" />
-                        ) : (
-                            <VolumeX className="h-3.5 w-3.5" />
-                        )}
-                    </button>
-                </div>
-
-                {/* Right: Minimal Mobile Controls (Brain + New Chat), Full Pills on Desktop */}
-                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-                    {messages.length > 0 && (
+                                </>
+                            )}
+                        </div>
                         <button
                             type="button"
-                            onClick={handleExportMarkdown}
-                            title="Export conversation as Markdown"
-                            aria-label="Export conversation as Markdown"
-                            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] md:inline-flex"
+                            onClick={() => {
+                                hapticTap("light");
+                                const next = !mobilePrefs.voiceReadbackEnabled;
+                                updateMobilePrefs({ voiceReadbackEnabled: next });
+                                if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                                    window.speechSynthesis.cancel();
+                                }
+                                toast.info(
+                                    next
+                                        ? "Spoken AI voice replies enabled"
+                                        : "Spoken AI voice replies muted",
+                                );
+                            }}
+                            title={
+                                mobilePrefs.voiceReadbackEnabled
+                                    ? "Spoken replies ON (tap to mute)"
+                                    : "Spoken replies OFF (tap to speak answers aloud)"
+                            }
+                            aria-label="Toggle spoken AI replies"
+                            aria-pressed={mobilePrefs.voiceReadbackEnabled}
+                            className={`hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition active:scale-95 sm:inline-flex ${
+                                mobilePrefs.voiceReadbackEnabled
+                                    ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
                         >
-                            <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            <span>Export</span>
+                            {mobilePrefs.voiceReadbackEnabled ? (
+                                <Volume2 className="h-3.5 w-3.5" />
+                            ) : (
+                                <VolumeX className="h-3.5 w-3.5" />
+                            )}
                         </button>
-                    )}
+                    </div>
 
-                    <button
-                        type="button"
-                        onClick={() => setMemoryOpen(true)}
-                        title="Neural Core, Vector DB & Memory"
-                        aria-label="Neural Core, Vector DB and Memory"
-                        className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:w-auto sm:gap-1.5 sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
-                    >
-                        <Brain className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
-                        <span className="hidden sm:inline">Brain</span>
-                        {memories.length > 0 && (
-                            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] sm:static sm:h-auto sm:bg-[var(--accent-soft)] sm:px-1.5 sm:py-0.5 sm:text-[10.5px] sm:text-[var(--accent)]">
-                                {memories.length}
-                            </span>
+                    {/* Right: Minimal Mobile Controls (Brain + New Chat), Full Pills on Desktop */}
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                        {messages.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={handleExportMarkdown}
+                                title="Export conversation as Markdown"
+                                aria-label="Export conversation as Markdown"
+                                className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] md:inline-flex"
+                            >
+                                <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span>Export</span>
+                            </button>
                         )}
-                    </button>
 
-                    <button
-                        type="button"
-                        onClick={() => createSessionMut.mutate()}
-                        title="New Chat"
-                        aria-label="New Chat"
-                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
-                    >
-                        <SquarePen className="h-[17px] w-[17px]" />
-                    </button>
+                        <button
+                            type="button"
+                            onClick={() => setMemoryOpen(true)}
+                            title="Neural Core, Vector DB & Memory"
+                            aria-label="Neural Core, Vector DB and Memory"
+                            className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:w-auto sm:gap-1.5 sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
+                        >
+                            <Brain className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
+                            <span className="hidden sm:inline">Brain</span>
+                            {memories.length > 0 && (
+                                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9px] font-bold text-[var(--accent-fg)] sm:static sm:h-auto sm:bg-[var(--accent-soft)] sm:px-1.5 sm:py-0.5 sm:text-[10.5px] sm:text-[var(--accent)]">
+                                    {memories.length}
+                                </span>
+                            )}
+                        </button>
 
-                    <button
-                        type="button"
-                        onClick={openSettings}
-                        title="Model & Prompt Settings"
-                        aria-label="Model & Prompt Settings"
-                        className="hidden h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
-                    >
-                        <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Models</span>
-                    </button>
+                        <button
+                            type="button"
+                            onClick={() => createSessionMut.mutate()}
+                            title="New Chat"
+                            aria-label="New Chat"
+                            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+                        >
+                            <SquarePen className="h-[17px] w-[17px]" />
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={openSettings}
+                            title="Model & Prompt Settings"
+                            aria-label="Model & Prompt Settings"
+                            className="hidden h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
+                        >
+                            <Settings2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            <span>Models</span>
+                        </button>
+                    </div>
                 </div>
-            </div>
+            </header>
 
             {/* Main Chat Layout: Frameless Edge-to-Edge on Mobile, 2-Pane Elevated on Desktop */}
             <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-12 lg:gap-3">

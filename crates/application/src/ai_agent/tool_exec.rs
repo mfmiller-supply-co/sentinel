@@ -2247,6 +2247,8 @@ impl AppService {
                         .flat_map(|g| g.monitors.iter())
                         .map(|m| {
                             json!({
+                                "id": m.id,
+                                "slug": m.slug,
                                 "name": m.name,
                                 "group": m.group_name,
                                 "kind": m.kind,
@@ -2272,6 +2274,41 @@ impl AppService {
                 }
                 Err(e) => json!({ "error": e.to_string() }),
             },
+            "test_uptime_monitor" => {
+                let query = args
+                    .get("monitor")
+                    .or_else(|| args.get("slug"))
+                    .or_else(|| args.get("name"))
+                    .or_else(|| args.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if query.is_empty() {
+                    json!({ "error": "test_uptime_monitor requires 'monitor' (name, slug, or ID)." })
+                } else {
+                    self.ai_test_uptime_monitor(actor, query).await
+                }
+            }
+            "manage_uptime_monitor" => {
+                self.ai_manage_uptime_monitor(actor, args, explicit_approval)
+                    .await
+            }
+            "query_infra_logs" => {
+                let host = args.get("host").and_then(Value::as_str);
+                let unit = args.get("unit").and_then(Value::as_str);
+                let level = args.get("level").and_then(Value::as_str);
+                let search = args.get("search").and_then(Value::as_str);
+                let since_mins = args.get("since_mins").and_then(Value::as_u64).unwrap_or(60);
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
+                let res = self
+                    .query_infra_logs(actor, host, unit, level, search, since_mins, limit)
+                    .await;
+                serde_json::to_value(res).unwrap_or_else(|e| json!({ "error": e.to_string() }))
+            }
+            "control_unifi_infrastructure" => {
+                self.ai_control_unifi_infrastructure(actor, args, explicit_approval)
+                    .await
+            }
             "semantic_recall" => {
                 let query = args
                     .get("query")

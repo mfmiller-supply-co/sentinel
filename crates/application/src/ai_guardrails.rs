@@ -66,6 +66,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "get_homekit_status"
         | "list_vision_subjects"
         | "get_uptime_status"
+        | "test_uptime_monitor"
+        | "query_infra_logs"
         | "semantic_recall" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
@@ -99,6 +101,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "runbook_upsert"
         | "runbook_delete"
         | "power_cycle_poe_port"
+        | "control_unifi_infrastructure"
+        | "manage_uptime_monitor"
         | "run_system_backup" => Some(ToolRiskClass::GuardedHighImpact),
 
         _ => None,
@@ -182,6 +186,56 @@ pub fn validate_tool_arguments(tool_name: &str, args: &Value) -> Result<(), Stri
             .trim();
         if title.is_empty() && body.is_empty() {
             return Err("Push notification requires a non-empty title or body.".into());
+        }
+    }
+    if tool_name == "query_infra_logs" {
+        if let Some(m) = args.get("since_mins").and_then(Value::as_i64)
+            && !(1..=10_080).contains(&m)
+        {
+            return Err(format!(
+                "Safety guardrail rejected log window {m}m (allowed: 1–10080 minutes)."
+            ));
+        }
+        if let Some(lim) = args.get("limit").and_then(Value::as_i64)
+            && !(1..=100).contains(&lim)
+        {
+            return Err(format!(
+                "Safety guardrail rejected log line limit {lim} (allowed: 1–100)."
+            ));
+        }
+    }
+    if tool_name == "manage_uptime_monitor" {
+        let act = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            act.as_str(),
+            "create" | "update" | "pause" | "resume" | "delete"
+        ) {
+            return Err(
+                "manage_uptime_monitor requires action: create | update | pause | resume | delete."
+                    .into(),
+            );
+        }
+    }
+    if tool_name == "control_unifi_infrastructure" {
+        let act = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            act.as_str(),
+            "reboot_device" | "toggle_wifi_ssid" | "move_client_vlan"
+        ) {
+            return Err(
+                "control_unifi_infrastructure requires action: reboot_device | toggle_wifi_ssid | move_client_vlan."
+                    .into(),
+            );
         }
     }
     Ok(())
@@ -429,5 +483,47 @@ mod tests {
         let audit = audit_reply_against_traces("Turned off Bedroom.", &traces);
         assert_eq!(audit.verdict, "verified_action");
         assert!(audit.warnings.is_empty());
+    }
+
+    #[test]
+    fn classifies_and_validates_infra_control_tools() {
+        assert_eq!(
+            classify_tool("query_infra_logs"),
+            Some(ToolRiskClass::ReadOnly)
+        );
+        assert_eq!(
+            classify_tool("test_uptime_monitor"),
+            Some(ToolRiskClass::ReadOnly)
+        );
+        assert_eq!(
+            classify_tool("manage_uptime_monitor"),
+            Some(ToolRiskClass::GuardedHighImpact)
+        );
+        assert_eq!(
+            classify_tool("control_unifi_infrastructure"),
+            Some(ToolRiskClass::GuardedHighImpact)
+        );
+        assert!(
+            validate_tool_arguments(
+                "query_infra_logs",
+                &json!({ "since_mins": 60, "limit": 25 })
+            )
+            .is_ok()
+        );
+        assert!(validate_tool_arguments("query_infra_logs", &json!({ "limit": 500 })).is_err());
+        assert!(
+            validate_tool_arguments(
+                "control_unifi_infrastructure",
+                &json!({ "action": "reboot_device", "device_name": "Switch" })
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_tool_arguments(
+                "control_unifi_infrastructure",
+                &json!({ "action": "wipe_controller" })
+            )
+            .is_err()
+        );
     }
 }

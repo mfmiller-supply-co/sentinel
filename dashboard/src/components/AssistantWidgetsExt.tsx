@@ -30,9 +30,11 @@ import {
     ShieldAlert,
     ShieldCheck,
     Sparkles,
+    Terminal,
     Thermometer,
     Trash2,
     Users,
+    Wifi,
     Workflow,
     Zap,
 } from "lucide-react";
@@ -880,6 +882,176 @@ function VisionSubjectsWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function UptimeProbeWidget({ data }: { data: Record<string, unknown> }) {
+    const status = String(data.status ?? "pending").toLowerCase();
+    const isUp = status === "up";
+    const isDeg = status === "degraded";
+    const dotClass = isUp
+        ? "bg-[var(--status-ok)]"
+        : isDeg
+          ? "bg-[var(--status-warn)]"
+          : "bg-[var(--status-err)]";
+    const toneClass = isUp
+        ? "border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/30 text-[var(--status-ok)]"
+        : isDeg
+          ? "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/35 text-[var(--status-warn)]"
+          : "border-[var(--status-err)]/40 bg-[var(--status-err-bg)]/35 text-[var(--status-err)]";
+
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm">
+            <div className="flex min-w-0 items-center gap-2.5">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass}`} />
+                <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            {String(data.name ?? "Uptime Monitor")}
+                        </span>
+                        <span
+                            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${toneClass}`}
+                        >
+                            {status}
+                        </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {typeof data.latency_ms === "number" && <span>{data.latency_ms}ms</span>}
+                        {typeof data.status_code === "number" && <span>HTTP {data.status_code}</span>}
+                        {typeof data.tls_days_remaining === "number" && (
+                            <span>{data.tls_days_remaining}d TLS</span>
+                        )}
+                        {typeof data.message === "string" && data.message && (
+                            <span className="truncate font-sans text-[11px]">{data.message}</span>
+                        )}
+                    </div>
+                </div>
+            </div>
+            <Link
+                to="/telemetry"
+                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+            >
+                <span>Uptime</span>
+                <ExternalLink className="h-3 w-3" />
+            </Link>
+        </div>
+    );
+}
+
+function InfraLogsWidget({ data }: { data: Record<string, unknown> }) {
+    const entries = Array.isArray(data.entries) ? (data.entries as Array<Record<string, unknown>>) : [];
+    const errorCount = typeof data.error_count === "number" ? data.error_count : 0;
+    const warnCount = typeof data.warn_count === "number" ? data.warn_count : 0;
+    const sinceMins = typeof data.since_mins === "number" ? data.since_mins : 60;
+    const hosts = Array.isArray(data.hosts) ? (data.hosts as string[]) : [];
+    const [expanded, setExpanded] = useState(entries.length > 0 && entries.length <= 8);
+
+    return (
+        <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] shadow-sm">
+            <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-[var(--bg-canvas)]/50"
+            >
+                <div className="flex min-w-0 items-center gap-2">
+                    <Terminal className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Infrastructure Logs · {entries.length} line{entries.length === 1 ? "" : "s"}
+                    </span>
+                    <span className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                        ({sinceMins}m)
+                    </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {errorCount > 0 && (
+                        <span className="rounded-full bg-[var(--status-err-bg)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--status-err)]">
+                            {errorCount} err
+                        </span>
+                    )}
+                    {warnCount > 0 && (
+                        <span className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--status-warn)]">
+                            {warnCount} warn
+                        </span>
+                    )}
+                    {expanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    )}
+                </div>
+            </button>
+            {hosts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/35 px-3.5 py-1.5">
+                    {hosts.slice(0, 6).map((h) => (
+                        <span
+                            key={h}
+                            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]"
+                        >
+                            {h}
+                        </span>
+                    ))}
+                </div>
+            )}
+            {expanded && (
+                <div className="max-h-64 space-y-1 overflow-y-auto border-t border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/60 p-2.5 font-mono text-[11px]">
+                    {entries.length === 0 ? (
+                        <div className="px-1 py-2 text-[var(--text-muted)]">
+                            {String(data.summary ?? "No log lines matched this window.")}
+                        </div>
+                    ) : (
+                        entries.slice(0, 25).map((entry, idx) => {
+                            const lv = String(entry.level ?? "").toLowerCase();
+                            const isErr = lv.includes("err") || lv.includes("crit") || lv.includes("alert");
+                            const isWarn = lv.includes("warn");
+                            const tsRaw = typeof entry.ts === "string" ? entry.ts : "";
+                            const timeLabel = tsRaw
+                                ? new Date(tsRaw).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                      second: "2-digit",
+                                  })
+                                : "";
+                            return (
+                                <div
+                                    key={idx}
+                                    className="rounded-lg border border-[var(--border-subtle)]/65 bg-[var(--bg-surface)] px-2.5 py-1.5 leading-snug"
+                                >
+                                    <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                                        {timeLabel && <span className="tabular-nums">{timeLabel}</span>}
+                                        {typeof entry.host === "string" && entry.host && (
+                                            <span className="font-semibold text-[var(--text-secondary)]">
+                                                {entry.host}
+                                            </span>
+                                        )}
+                                        {typeof entry.unit === "string" && entry.unit && (
+                                            <span className="truncate text-[var(--accent)]">
+                                                {entry.unit}
+                                            </span>
+                                        )}
+                                        {lv && (
+                                            <span
+                                                className={`uppercase ${
+                                                    isErr
+                                                        ? "font-semibold text-[var(--status-err)]"
+                                                        : isWarn
+                                                          ? "font-semibold text-[var(--status-warn)]"
+                                                          : "text-[var(--text-muted)]"
+                                                }`}
+                                            >
+                                                {lv}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="break-words text-[var(--text-primary)]">
+                                        {String(entry.line ?? "")}
+                                    </div>
+                                </div>
+                            );
+                        })
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
 function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
     const qc = useQueryClient();
     const data = trace.result ?? {};
@@ -903,6 +1075,8 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
             toast.ok(typeof res.summary === "string" ? res.summary : "Action completed");
             void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
             void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["uptime-summary"] });
+            void qc.invalidateQueries({ queryKey: ["ai-knowledge-stats"] });
             onApproved?.();
         },
         onError: (err) => toast.err(err instanceof Error ? err.message : "Action failed"),
@@ -920,13 +1094,19 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
             ? Database
             : trace.tool === "power_cycle_poe_port"
               ? Zap
-              : trace.tool === "runbook_delete"
-                ? Trash2
-                : trace.tool === "send_household_push"
-                  ? Bell
-                  : isDone
-                    ? CheckCircle2
-                    : ShieldAlert;
+              : trace.tool === "control_unifi_infrastructure"
+                ? data.action === "toggle_wifi_ssid"
+                    ? Wifi
+                    : Server
+                : trace.tool === "manage_uptime_monitor"
+                  ? Activity
+                  : trace.tool === "runbook_delete"
+                    ? Trash2
+                    : trace.tool === "send_household_push"
+                      ? Bell
+                      : isDone
+                        ? CheckCircle2
+                        : ShieldAlert;
 
     return (
         <div
@@ -1006,6 +1186,8 @@ export function renderExtendedToolWidget(
         r.pending_approval === true ||
         tr.tool === "run_system_backup" ||
         tr.tool === "power_cycle_poe_port" ||
+        tr.tool === "control_unifi_infrastructure" ||
+        tr.tool === "manage_uptime_monitor" ||
         tr.tool === "runbook_delete"
     ) {
         return <GuardedActionWidget key={`guard-${idx}`} trace={tr} onApproved={onApproved} />;
@@ -1046,6 +1228,10 @@ export function renderExtendedToolWidget(
             return <LauncherAppsWidget key={`apps-${idx}`} data={r} />;
         case "list_vision_subjects":
             return <VisionSubjectsWidget key={`vis-${idx}`} data={r} />;
+        case "test_uptime_monitor":
+            return <UptimeProbeWidget key={`uprobe-${idx}`} data={r} />;
+        case "query_infra_logs":
+            return <InfraLogsWidget key={`logs-${idx}`} data={r} />;
         case "get_uptime_status": {
             const up = typeof r.up === "number" ? r.up : 0;
             const tot = typeof r.total === "number" ? r.total : 0;

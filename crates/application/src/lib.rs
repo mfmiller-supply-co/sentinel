@@ -9,6 +9,7 @@ pub mod devices_service;
 pub mod homelab_pulse;
 pub mod house_api;
 pub mod house_files;
+pub mod infra_ops;
 pub mod launcher_api;
 pub mod launcher_services;
 pub mod lighting_engine;
@@ -72,6 +73,7 @@ pub use house_api::{
     UpsertMaintenanceTaskInput, default_house_storage_from_data_dir,
 };
 pub use house_files::HouseStorageConfig;
+pub use infra_ops::{InfraLogQueryResult, LokiLogEntry};
 pub use nas_backup::{
     NasBackupConfigView, NasBackupMode, NasBackupRunResult, NasBackupTestResult,
     NasManualsSyncResult, SaveNasBackupRequest,
