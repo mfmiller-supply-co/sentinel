@@ -225,8 +225,11 @@ export function AssistantUsageRing({
 
             {open && (
                 <>
-                    <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-                    <div className="sentinel-elevated-panel absolute right-0 bottom-full z-50 mb-2.5 w-[min(21rem,calc(100vw-1.5rem))] space-y-3 rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl">
+                    <div
+                        className="fixed inset-0 z-[70] bg-black/25 sm:bg-transparent"
+                        onClick={() => setOpen(false)}
+                    />
+                    <div className="sentinel-elevated-panel fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-[80] mx-auto max-h-[72dvh] max-w-sm space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-full sm:z-50 sm:mx-0 sm:mb-2.5 sm:w-[21rem] sm:max-w-none sm:max-h-[80dvh]">
                         {/* Header */}
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
