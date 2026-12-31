@@ -6,12 +6,15 @@ import {
     BellRing,
     Check,
     CheckCircle2,
+    FileDiff,
     MessageSquare,
+    RotateCcw,
     ShieldAlert,
+    ShieldCheck,
     Sparkles,
     X,
 } from "lucide-react";
-import { aiKnowledgeApi, type AiTriageBrief } from "../api/aiKnowledgeApi";
+import { aiKnowledgeApi, type AiRunbookPatchRevision, type AiTriageBrief } from "../api/aiKnowledgeApi";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
@@ -28,6 +31,8 @@ export function AssistantTriageDrawer({
 }: AssistantTriageDrawerProps) {
     const qc = useQueryClient();
     const [open, setOpen] = useState(false);
+    const [tab, setTab] = useState<"briefs" | "revisions">("briefs");
+    const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
 
     const handleClose = useCallback(() => setOpen(false), []);
 
@@ -49,6 +54,15 @@ export function AssistantTriageDrawer({
         enabled: !hiddenInHouseholdMode,
     });
 
+    const { data: revData } = useQuery({
+        queryKey: ["ai-runbook-revisions"],
+        queryFn: () => aiKnowledgeApi.listRunbookRevisions(),
+        staleTime: 25_000,
+        refetchInterval: open ? 20_000 : 60_000,
+        retry: false,
+        enabled: !hiddenInHouseholdMode,
+    });
+
     const statusMut = useMutation({
         mutationFn: ({ id, status }: { id: string; status: "acknowledged" | "dismissed" }) =>
             aiKnowledgeApi.updateTriageBriefStatus(id, status),
@@ -58,15 +72,49 @@ export function AssistantTriageDrawer({
         onError: () => toast.err("Could not update triage brief"),
     });
 
+    const promoteMut = useMutation({
+        mutationFn: (id: string) => aiKnowledgeApi.promoteRunbookRevision(id),
+        onSuccess: (res) => {
+            hapticTap("success");
+            toast.ok(
+                typeof res.summary === "string"
+                    ? res.summary
+                    : "Promoted Runbook revision to authoritative manual",
+            );
+            void qc.invalidateQueries({ queryKey: ["ai-runbook-revisions"] });
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            void qc.invalidateQueries({ queryKey: ["ai-knowledge-stats"] });
+        },
+        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not promote revision"),
+    });
+
+    const rollbackMut = useMutation({
+        mutationFn: (id: string) => aiKnowledgeApi.rollbackRunbookRevision(id),
+        onSuccess: (res) => {
+            hapticTap("success");
+            toast.ok(typeof res.summary === "string" ? res.summary : "Rolled back Runbook file and vectors");
+            void qc.invalidateQueries({ queryKey: ["ai-runbook-revisions"] });
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            void qc.invalidateQueries({ queryKey: ["ai-knowledge-stats"] });
+        },
+        onError: (err) => toast.err(err instanceof Error ? err.message : "Could not roll back revision"),
+    });
+
     if (hiddenInHouseholdMode) return null;
 
     const briefs = data?.briefs ?? [];
     const openBriefs = briefs.filter((b) => b.status === "open");
-    if (openBriefs.length === 0 && !open) return null;
+    const revisions = revData?.revisions ?? [];
+    const pendingRevisions = revisions.filter(
+        (r) => r.status === "applied_unpromoted" || r.status === "quarantined",
+    );
+    const totalBadgeCount = openBriefs.length + pendingRevisions.length;
+
+    if (totalBadgeCount === 0 && !open) return null;
 
     const hasCritical = openBriefs.some((b) => b.severity === "critical");
 
-    const listBody = (
+    const briefsContent = (
         <div className="space-y-3 pb-2">
             {briefs.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-6 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -202,12 +250,138 @@ export function AssistantTriageDrawer({
         </div>
     );
 
+    const revisionsContent = (
+        <div className="space-y-3 pb-2">
+            {revisions.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-6 text-center text-[12.5px] text-[var(--text-muted)]">
+                    No staged or quarantined Runbook patch revisions yet.
+                </div>
+            ) : (
+                revisions.map((rev: AiRunbookPatchRevision) => {
+                    const isReviewable = rev.status === "applied_unpromoted" || rev.status === "quarantined";
+                    const canRollback = rev.status === "applied_unpromoted" || rev.status === "promoted";
+                    const showDiff = expandedDiffId === rev.id;
+
+                    return (
+                        <div
+                            key={rev.id}
+                            className={`space-y-2 rounded-2xl border p-3.5 ${
+                                isReviewable
+                                    ? "border-[var(--accent)]/45 bg-[var(--bg-surface)]"
+                                    : "border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/45 opacity-80"
+                            }`}
+                        >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <FileDiff className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                        <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                                            {rev.filename}
+                                        </span>
+                                        <span
+                                            className={`rounded-full px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                                rev.status === "promoted"
+                                                    ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                                    : rev.status === "quarantined"
+                                                      ? "bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+                                                      : rev.status === "rolled_back" ||
+                                                          rev.status === "expired"
+                                                        ? "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                        : "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            }`}
+                                        >
+                                            {rev.status === "quarantined"
+                                                ? "Quarantined (72h TTL)"
+                                                : rev.status === "applied_unpromoted"
+                                                  ? "Unpromoted Draft"
+                                                  : rev.status}
+                                        </span>
+                                    </div>
+                                    <p className="mt-1 text-[12px] leading-snug text-[var(--text-secondary)]">
+                                        {rev.rationale}
+                                    </p>
+                                    <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                        Trust: {rev.trust_tier} · {rev.id}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {rev.unified_diff && (
+                                <div>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setExpandedDiffId((prev) => (prev === rev.id ? null : rev.id))
+                                        }
+                                        className="cursor-pointer text-[11px] font-medium text-[var(--accent)] hover:underline"
+                                    >
+                                        {showDiff ? "Hide unified diff" : "Inspect unified diff"}
+                                    </button>
+                                    {showDiff && (
+                                        <div className="mt-1.5 max-h-48 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-2 font-mono text-[10.5px] leading-relaxed">
+                                            {rev.unified_diff.split("\n").map((line, i) => {
+                                                const isAdd = line.startsWith("+") && !line.startsWith("+++");
+                                                const isDel = line.startsWith("-") && !line.startsWith("---");
+                                                const cls = isAdd
+                                                    ? "bg-[var(--status-ok-bg)]/50 text-[var(--status-ok)]"
+                                                    : isDel
+                                                      ? "bg-[var(--status-err-bg)]/50 text-[var(--status-err)]"
+                                                      : "text-[var(--text-secondary)]";
+                                                return (
+                                                    <div key={i} className={`whitespace-pre px-1 ${cls}`}>
+                                                        {line || " "}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {(isReviewable || canRollback) && (
+                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                    {isReviewable && (
+                                        <HapticTapButton
+                                            hapticStyle="medium"
+                                            disabled={promoteMut.isPending || rollbackMut.isPending}
+                                            onClick={() => promoteMut.mutate(rev.id)}
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-50"
+                                        >
+                                            <ShieldCheck className="h-3.5 w-3.5" />
+                                            <span>Promote to Authoritative</span>
+                                        </HapticTapButton>
+                                    )}
+                                    {canRollback && (
+                                        <HapticTapButton
+                                            hapticStyle="light"
+                                            disabled={promoteMut.isPending || rollbackMut.isPending}
+                                            onClick={() => rollbackMut.mutate(rev.id)}
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--status-err)]/40 bg-[var(--status-err-bg)]/35 px-2.5 text-[11.5px] font-semibold text-[var(--status-err)] transition hover:bg-[var(--status-err-bg)]/60 disabled:opacity-50"
+                                        >
+                                            <RotateCcw className="h-3.5 w-3.5" />
+                                            <span>Rollback File + Vectors</span>
+                                        </HapticTapButton>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })
+            )}
+        </div>
+    );
+
     return (
         <>
             <HapticTapButton
                 hapticStyle="light"
-                onClick={() => setOpen(true)}
-                ariaLabel={`${openBriefs.length} autonomous triage brief${openBriefs.length === 1 ? "" : "s"}`}
+                onClick={() => {
+                    if (openBriefs.length === 0 && pendingRevisions.length > 0) {
+                        setTab("revisions");
+                    }
+                    setOpen(true);
+                }}
+                ariaLabel={`${totalBadgeCount} operator review item${totalBadgeCount === 1 ? "" : "s"}`}
                 className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
                     hasCritical
                         ? "border-[var(--status-err)]/50 bg-[var(--status-err-bg)]/60 text-[var(--status-err)]"
@@ -215,8 +389,8 @@ export function AssistantTriageDrawer({
                 }`}
             >
                 <BellRing className="h-3.5 w-3.5 shrink-0" />
-                <span className="font-mono tabular-nums">{openBriefs.length}</span>
-                <span className="hidden sm:inline">Triage</span>
+                <span className="font-mono tabular-nums">{totalBadgeCount}</span>
+                <span className="hidden sm:inline">Review</span>
             </HapticTapButton>
 
             {open &&
@@ -226,7 +400,7 @@ export function AssistantTriageDrawer({
                         className="fixed inset-0 z-[95]"
                         role="dialog"
                         aria-modal="true"
-                        aria-label="Autonomous Triage Briefs"
+                        aria-label="Operator Triage & Runbook Review"
                     >
                         <div
                             ref={sheetSwipe.overlayRef}
@@ -234,7 +408,6 @@ export function AssistantTriageDrawer({
                             onClick={handleClose}
                             aria-hidden="true"
                         />
-                        {/* Mobile glass sheet / Desktop centered drawer */}
                         <div
                             ref={sheetSwipe.sheetRef}
                             className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[85dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)] sm:pb-4"
@@ -247,31 +420,54 @@ export function AssistantTriageDrawer({
                                 <div className="flex justify-center pt-3 pb-2 sm:hidden" aria-hidden="true">
                                     <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
                                 </div>
-                                <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-3 sm:pt-4">
+                                <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2.5 sm:pt-4">
                                     <div>
                                         <div className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
-                                            Autonomous Triage Briefs
+                                            Operator Triage &amp; Review
                                         </div>
                                         <div className="text-[11px] text-[var(--text-muted)]">
-                                            Read-only event-driven investigations (Uptime, Prometheus, Loki,
-                                            Runbook)
+                                            Read-only triage briefs &amp; Runbook patch promotion / rollback
                                         </div>
                                     </div>
                                     <button
                                         type="button"
                                         onClick={handleClose}
-                                        aria-label="Close triage briefs"
+                                        aria-label="Close operator review drawer"
                                         className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                                     >
                                         <X className="h-4 w-4" />
                                     </button>
+                                </div>
+                                <div className="flex gap-1.5 px-4 pb-2.5">
+                                    <HapticTapButton
+                                        hapticStyle="light"
+                                        onClick={() => setTab("briefs")}
+                                        className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                                            tab === "briefs"
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        Triage Briefs ({openBriefs.length})
+                                    </HapticTapButton>
+                                    <HapticTapButton
+                                        hapticStyle="light"
+                                        onClick={() => setTab("revisions")}
+                                        className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                                            tab === "revisions"
+                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        Runbook Patches ({pendingRevisions.length})
+                                    </HapticTapButton>
                                 </div>
                             </div>
                             <div
                                 ref={sheetSwipe.bodyRef}
                                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4"
                             >
-                                {listBody}
+                                {tab === "briefs" ? briefsContent : revisionsContent}
                             </div>
                         </div>
                     </div>,

@@ -1891,11 +1891,17 @@ impl AppService {
                 } else {
                     format!(" › {}", h.section)
                 };
+                let trust_flag = if h.trust_tier != crate::ai_vector::TRUST_AUTHORITATIVE_MANUAL {
+                    " · UNVERIFIED DRAFT (do not treat as authoritative policy)"
+                } else {
+                    ""
+                };
                 rag.push_str(&format!(
-                    "\n[{}] ({} · {}% match) {}{}\n{}\n",
+                    "\n[{}] ({} · {}%{}) {}{}\n{}\n",
                     idx + 1,
                     h.source_kind,
                     h.relevance_pct,
+                    trust_flag,
                     h.title,
                     sec,
                     h.snippet
@@ -2949,7 +2955,9 @@ fn build_agent_tool_definitions() -> Vec<Value> {
                             }
                         }
                     },
-                    "proposed_body": { "type": "string", "description": "Optional full updated Markdown body if replacing larger sections" }
+                    "proposed_body": { "type": "string", "description": "Optional full updated Markdown body if replacing larger sections" },
+                    "triage_brief_id": { "type": "string", "description": "Optional triage brief ID linking this incident claim — automatically quarantines (72h TTL) until explicit operator promotion" },
+                    "quarantine": { "type": "boolean", "description": "When true, stages the diff as a quarantined incident annotation without modifying the Runbook file until an operator promotes it" }
                 }
             }
         }),

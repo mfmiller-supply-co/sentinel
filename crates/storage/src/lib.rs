@@ -14,8 +14,9 @@ pub mod uptime_repo;
 pub mod vector_repo;
 
 pub use agent_ops_repo::{
-    AiActorPreferenceRecord, AiPendingActionRecord, AiTriageBriefRecord, NewAiPendingAction,
-    NewAiTriageBrief, RetentionPruneReport,
+    AiActorPreferenceRecord, AiPendingActionRecord, AiRunbookPatchRevisionRecord,
+    AiTriageBriefRecord, NewAiPendingAction, NewAiRunbookPatchRevision, NewAiTriageBrief,
+    RetentionPruneReport,
 };
 pub use ai_repo::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,

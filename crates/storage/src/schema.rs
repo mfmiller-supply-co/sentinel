@@ -1146,6 +1146,26 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    ai_runbook_patch_revisions (id) {
+        id -> Text,
+        slug -> Text,
+        filename -> Text,
+        rationale -> Text,
+        pre_patch_markdown -> Text,
+        post_patch_markdown -> Text,
+        unified_diff -> Text,
+        trust_tier -> Text,
+        status -> Text,
+        triage_brief_id -> Nullable<Text>,
+        expires_at -> Nullable<Text>,
+        created_by -> Text,
+        promoted_by -> Nullable<Text>,
+        promoted_at -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
 diesel::joinable!(uptime_checks -> uptime_monitors (monitor_id));
 diesel::joinable!(ai_chat_summaries -> ai_chat_sessions (session_id));
 
@@ -1218,4 +1238,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_pending_actions,
     ai_triage_briefs,
     ai_actor_preferences,
+    ai_runbook_patch_revisions,
 );

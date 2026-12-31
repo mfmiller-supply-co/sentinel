@@ -307,6 +307,39 @@ fn provider_rate_limits(provider: &str, model: &str) -> (u32, u64, u32) {
     (120, 1_000_000, 50_000)
 }
 
+pub const TRUST_AUTHORITATIVE_MANUAL: &str = "authoritative_manual";
+pub const TRUST_AGENT_DRAFT: &str = "agent_draft";
+pub const TRUST_INCIDENT_NOTE: &str = "incident_note";
+
+/// Retrieval authority weight by chunk trust tier:
+/// - `authoritative_manual` (Git-merged Runbooks, House Manuals, live infra/uptime): `1.0`
+/// - `agent_draft` (unpromoted agent patch or chat snippet): `0.35`
+/// - `incident_note` (quarantined triage claim awaiting operator promotion): `0.25`
+#[must_use]
+pub fn trust_tier_weight(tier: &str) -> f64 {
+    match tier {
+        TRUST_AUTHORITATIVE_MANUAL => 1.0,
+        TRUST_AGENT_DRAFT => 0.35,
+        TRUST_INCIDENT_NOTE => 0.25,
+        _ => 0.60,
+    }
+}
+
+/// Filters RAG hits to strictly authoritative sources when `trusted_only` is true
+/// (preventing unpromoted agent drafts or quarantined incident notes from poisoning autonomous triage).
+#[must_use]
+pub fn filter_trusted_rag_hits(
+    hits: Vec<VectorSearchHit>,
+    trusted_only: bool,
+) -> Vec<VectorSearchHit> {
+    if !trusted_only {
+        return hits;
+    }
+    hits.into_iter()
+        .filter(|h| h.trust_tier == TRUST_AUTHORITATIVE_MANUAL)
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorSearchHit {
     pub id: String,
@@ -320,7 +353,15 @@ pub struct VectorSearchHit {
     pub vec_score: f32,
     pub lex_score: f32,
     pub route: Option<String>,
+    #[serde(default = "default_authoritative_tier")]
+    pub trust_tier: String,
+    #[serde(default)]
+    pub provenance: String,
     pub updated_at: DateTime<Utc>,
+}
+
+fn default_authoritative_tier() -> String {
+    TRUST_AUTHORITATIVE_MANUAL.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -985,13 +1026,36 @@ impl AppService {
         let sys_actor = ActorContext::system("vector-indexer");
 
         // 1. Live Infrastructure Runbook Wiki pages (chunked by ## / ### heading)
+        // Separate ingestion from retrieval authority: tag unpromoted agent patches as `agent_draft`
+        // (and quarantined incident annotations as `incident_note`) until an operator promotes / merges in Git.
+        let unpromoted_revs = self
+            .store()
+            .latest_active_unpromoted_revisions_by_slug()
+            .await
+            .unwrap_or_default();
         if let Ok(rb) = self.runbook_list_pages(&sys_actor, None, None).await {
             for p in rb.pages {
                 if let Ok(detail) = self.runbook_get_page(&sys_actor, &p.slug).await {
+                    let (trust_tier, provenance, revision_id) =
+                        match unpromoted_revs.get(&detail.slug) {
+                            Some(rev) if rev.status == "quarantined" => (
+                                TRUST_INCIDENT_NOTE,
+                                "triage_incident_quarantine",
+                                Some(rev.id.as_str()),
+                            ),
+                            Some(rev) if rev.status == "applied_unpromoted" => (
+                                TRUST_AGENT_DRAFT,
+                                "agent_unmerged_patch",
+                                Some(rev.id.as_str()),
+                            ),
+                            _ => (TRUST_AUTHORITATIVE_MANUAL, "git_authoritative", None),
+                        };
                     let chunks = chunk_markdown_document(&detail.title, &detail.body, 1100);
                     for (idx, (section, content)) in chunks.into_iter().enumerate() {
-                        let hash =
-                            sha256_hex(&format!("rb:{}:{}:{}", detail.slug, section, content));
+                        let hash = sha256_hex(&format!(
+                            "rb:{}:{}:{}:{}",
+                            detail.slug, trust_tier, section, content
+                        ));
                         out.push(CandidateChunk {
                             id: format!("runbook:{}:{idx}", detail.slug),
                             source_kind: "runbook".into(),
@@ -1004,6 +1068,9 @@ impl AppService {
                                 "slug": detail.slug,
                                 "category": detail.category,
                                 "tags": detail.tags,
+                                "trust_tier": trust_tier,
+                                "provenance": provenance,
+                                "revision_id": revision_id,
                                 "route": format!("/runbook?page={}", detail.slug),
                             }),
                         });
@@ -1634,7 +1701,17 @@ impl AppService {
             let rrf_l = lr.map_or(0.0, |r| 1.0 / (50.0 + r as f64));
             let vs = vec_scores[idx].1;
             let ls = lex_scores[idx].1;
-            // Slight boost for authoritative Runbook & Memories over noisy chat snippets
+            // Slight boost for authoritative Runbook & Memories, scaled strictly by provenance trust tier
+            // so unpromoted agent drafts or quarantined incident notes never outrank authoritative manuals.
+            let chunk_tier = visible[idx]
+                .metadata
+                .get("trust_tier")
+                .and_then(Value::as_str)
+                .unwrap_or(match visible[idx].source_kind.as_str() {
+                    "chat" => TRUST_AGENT_DRAFT,
+                    _ => TRUST_AUTHORITATIVE_MANUAL,
+                });
+            let trust_weight = trust_tier_weight(chunk_tier);
             let kind_boost = match visible[idx].source_kind.as_str() {
                 "runbook" => 1.12,
                 "memory" | "module" => 1.08,
@@ -1642,7 +1719,8 @@ impl AppService {
                 "uptime" => 1.02,
                 _ => 0.96,
             };
-            let combined = (rrf_v * 1.15 + rrf_l + (vs.max(0.0) as f64) * 0.015) * kind_boost;
+            let combined =
+                (rrf_v * 1.15 + rrf_l + (vs.max(0.0) as f64) * 0.015) * kind_boost * trust_weight;
             // Require meaningful signal so unrelated queries don't pollute context
             if vs < 0.22 && ls < 0.45 {
                 continue;
@@ -1664,6 +1742,27 @@ impl AppService {
                     (vs.clamp(0.0, 1.0) as f64 * 0.65) + ((ls / (ls + 2.5)) as f64 * 0.35);
                 let pct =
                     ((rel_ratio * 45.0 + abs_signal * 55.0).round() as i32).clamp(35, 99) as u8;
+                let trust_tier = c
+                    .metadata
+                    .get("trust_tier")
+                    .and_then(Value::as_str)
+                    .unwrap_or(match c.source_kind.as_str() {
+                        "chat" => TRUST_AGENT_DRAFT,
+                        _ => TRUST_AUTHORITATIVE_MANUAL,
+                    })
+                    .to_string();
+                let provenance = c
+                    .metadata
+                    .get("provenance")
+                    .and_then(Value::as_str)
+                    .unwrap_or(match c.source_kind.as_str() {
+                        "runbook" => "git_authoritative",
+                        "manual" | "asset" => "house_registry",
+                        "infra" | "uptime" => "live_system",
+                        "chat" => "chat_history",
+                        _ => "household_memory",
+                    })
+                    .to_string();
                 VectorSearchHit {
                     id: c.id.clone(),
                     source_kind: c.source_kind.clone(),
@@ -1680,6 +1779,8 @@ impl AppService {
                         .get("route")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                    trust_tier,
+                    provenance,
                     updated_at: c.updated_at,
                 }
             })

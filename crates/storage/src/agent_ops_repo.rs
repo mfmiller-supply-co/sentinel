@@ -4,6 +4,8 @@
 //! - Per-actor assistant persona preferences (`ai_actor_preferences`)
 //! - Bounded WAL-friendly historical retention pruner across high-volume telemetry/event tables.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Duration, Utc};
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,9 @@ use uuid::Uuid;
 
 use crate::pool::StorageResult;
 use crate::repositories::Store;
-use crate::schema::{ai_actor_preferences, ai_pending_actions, ai_triage_briefs};
+use crate::schema::{
+    ai_actor_preferences, ai_pending_actions, ai_runbook_patch_revisions, ai_triage_briefs,
+};
 
 fn parse_dt(raw: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(raw)
@@ -186,6 +190,86 @@ impl From<AiActorPreferenceRow> for AiActorPreferenceRecord {
             actor_id: r.actor_id,
             persona: r.persona,
             updated_at: parse_dt(&r.updated_at),
+        }
+    }
+}
+
+// ── Versioned Runbook Patch Revisions & Quarantine Snapshots ─────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRunbookPatchRevisionRecord {
+    pub id: String,
+    pub slug: String,
+    pub filename: String,
+    pub rationale: String,
+    pub pre_patch_markdown: String,
+    pub post_patch_markdown: String,
+    pub unified_diff: String,
+    /// `"authoritative_manual"` | `"agent_draft"` | `"incident_note"`
+    pub trust_tier: String,
+    /// `"applied_unpromoted"` | `"quarantined"` | `"promoted"` | `"rolled_back"` | `"expired"`
+    pub status: String,
+    pub triage_brief_id: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_by: String,
+    pub promoted_by: Option<String>,
+    pub promoted_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAiRunbookPatchRevision {
+    pub slug: String,
+    pub filename: String,
+    pub rationale: String,
+    pub pre_patch_markdown: String,
+    pub post_patch_markdown: String,
+    pub unified_diff: String,
+    pub trust_tier: String,
+    pub status: String,
+    pub triage_brief_id: Option<String>,
+    pub ttl_hours: Option<i64>,
+    pub created_by: String,
+}
+
+#[derive(Debug, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_runbook_patch_revisions)]
+struct AiRunbookPatchRevisionRow {
+    id: String,
+    slug: String,
+    filename: String,
+    rationale: String,
+    pre_patch_markdown: String,
+    post_patch_markdown: String,
+    unified_diff: String,
+    trust_tier: String,
+    status: String,
+    triage_brief_id: Option<String>,
+    expires_at: Option<String>,
+    created_by: String,
+    promoted_by: Option<String>,
+    promoted_at: Option<String>,
+    created_at: String,
+}
+
+impl From<AiRunbookPatchRevisionRow> for AiRunbookPatchRevisionRecord {
+    fn from(r: AiRunbookPatchRevisionRow) -> Self {
+        Self {
+            id: r.id,
+            slug: r.slug,
+            filename: r.filename,
+            rationale: r.rationale,
+            pre_patch_markdown: r.pre_patch_markdown,
+            post_patch_markdown: r.post_patch_markdown,
+            unified_diff: r.unified_diff,
+            trust_tier: r.trust_tier,
+            status: r.status,
+            triage_brief_id: r.triage_brief_id,
+            expires_at: r.expires_at.as_deref().map(parse_dt),
+            created_by: r.created_by,
+            promoted_by: r.promoted_by,
+            promoted_at: r.promoted_at.as_deref().map(parse_dt),
+            created_at: parse_dt(&r.created_at),
         }
     }
 }
@@ -539,6 +623,183 @@ impl Store {
             persona: p,
             updated_at: now,
         })
+    }
+
+    // ── Versioned Runbook Patch Revisions & Quarantine CRUD ──────────────────
+
+    pub async fn create_runbook_patch_revision(
+        &self,
+        input: NewAiRunbookPatchRevision,
+    ) -> StorageResult<AiRunbookPatchRevisionRecord> {
+        let now = Utc::now();
+        let id = format!("rpr-{}", Uuid::now_v7());
+        let expires_at = input
+            .ttl_hours
+            .map(|h| now + Duration::hours(h.clamp(1, 24 * 30)));
+        let row = AiRunbookPatchRevisionRow {
+            id: id.clone(),
+            slug: input.slug.clone(),
+            filename: input.filename.clone(),
+            rationale: input.rationale.clone(),
+            pre_patch_markdown: input.pre_patch_markdown.clone(),
+            post_patch_markdown: input.post_patch_markdown.clone(),
+            unified_diff: input.unified_diff.clone(),
+            trust_tier: input.trust_tier.clone(),
+            status: input.status.clone(),
+            triage_brief_id: input.triage_brief_id.clone(),
+            expires_at: expires_at.map(|dt| dt.to_rfc3339()),
+            created_by: input.created_by.clone(),
+            promoted_by: None,
+            promoted_at: None,
+            created_at: now.to_rfc3339(),
+        };
+        self.db
+            .run(move |conn| {
+                diesel::insert_into(ai_runbook_patch_revisions::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await?;
+        Ok(AiRunbookPatchRevisionRecord {
+            id,
+            slug: input.slug,
+            filename: input.filename,
+            rationale: input.rationale,
+            pre_patch_markdown: input.pre_patch_markdown,
+            post_patch_markdown: input.post_patch_markdown,
+            unified_diff: input.unified_diff,
+            trust_tier: input.trust_tier,
+            status: input.status,
+            triage_brief_id: input.triage_brief_id,
+            expires_at,
+            created_by: input.created_by,
+            promoted_by: None,
+            promoted_at: None,
+            created_at: now,
+        })
+    }
+
+    pub async fn get_runbook_patch_revision(
+        &self,
+        revision_id: &str,
+    ) -> StorageResult<Option<AiRunbookPatchRevisionRecord>> {
+        let rid = revision_id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiRunbookPatchRevisionRow> = ai_runbook_patch_revisions::table
+                    .filter(ai_runbook_patch_revisions::id.eq(&rid))
+                    .select(AiRunbookPatchRevisionRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiRunbookPatchRevisionRecord::from))
+            })
+            .await
+    }
+
+    pub async fn list_runbook_patch_revisions(
+        &self,
+        slug_filter: Option<&str>,
+        status_filter: Option<&str>,
+        limit: i64,
+    ) -> StorageResult<Vec<AiRunbookPatchRevisionRecord>> {
+        let slug = slug_filter.map(str::to_string);
+        let status = status_filter.map(str::to_string);
+        let cap = limit.clamp(1, 100);
+        let now_str = Utc::now().to_rfc3339();
+        self.db
+            .run(move |conn| {
+                // Expire any quarantined incident claims past their TTL
+                let _ = diesel::update(
+                    ai_runbook_patch_revisions::table
+                        .filter(ai_runbook_patch_revisions::status.eq("quarantined"))
+                        .filter(ai_runbook_patch_revisions::expires_at.lt(&now_str)),
+                )
+                .set(ai_runbook_patch_revisions::status.eq("expired"))
+                .execute(conn);
+
+                let mut stmt = ai_runbook_patch_revisions::table.into_boxed();
+                if let Some(ref sl) = slug {
+                    stmt = stmt.filter(ai_runbook_patch_revisions::slug.eq(sl));
+                }
+                if let Some(ref st) = status {
+                    stmt = stmt.filter(ai_runbook_patch_revisions::status.eq(st));
+                }
+                let rows: Vec<AiRunbookPatchRevisionRow> = stmt
+                    .order(ai_runbook_patch_revisions::created_at.desc())
+                    .limit(cap)
+                    .select(AiRunbookPatchRevisionRow::as_select())
+                    .load(conn)?;
+                Ok(rows
+                    .into_iter()
+                    .map(AiRunbookPatchRevisionRecord::from)
+                    .collect())
+            })
+            .await
+    }
+
+    /// Returns the latest active unpromoted revision (`applied_unpromoted` or `quarantined`)
+    /// keyed by Runbook `slug` so the vector indexer can tag unmerged agent patches accurately.
+    pub async fn latest_active_unpromoted_revisions_by_slug(
+        &self,
+    ) -> StorageResult<HashMap<String, AiRunbookPatchRevisionRecord>> {
+        let now_str = Utc::now().to_rfc3339();
+        self.db
+            .run(move |conn| {
+                let _ = diesel::update(
+                    ai_runbook_patch_revisions::table
+                        .filter(ai_runbook_patch_revisions::status.eq("quarantined"))
+                        .filter(ai_runbook_patch_revisions::expires_at.lt(&now_str)),
+                )
+                .set(ai_runbook_patch_revisions::status.eq("expired"))
+                .execute(conn);
+
+                let rows: Vec<AiRunbookPatchRevisionRow> = ai_runbook_patch_revisions::table
+                    .filter(
+                        ai_runbook_patch_revisions::status
+                            .eq_any(["applied_unpromoted", "quarantined"]),
+                    )
+                    .order(ai_runbook_patch_revisions::created_at.desc())
+                    .select(AiRunbookPatchRevisionRow::as_select())
+                    .load(conn)?;
+                let mut map = HashMap::new();
+                for r in rows {
+                    map.entry(r.slug.clone())
+                        .or_insert_with(|| AiRunbookPatchRevisionRecord::from(r));
+                }
+                Ok(map)
+            })
+            .await
+    }
+
+    pub async fn update_runbook_patch_revision_status(
+        &self,
+        revision_id: &str,
+        new_status: &str,
+        new_trust_tier: &str,
+        promoted_by: Option<&str>,
+    ) -> StorageResult<bool> {
+        let rid = revision_id.to_string();
+        let st = new_status.to_string();
+        let tier = new_trust_tier.to_string();
+        let pby = promoted_by.map(str::to_string);
+        let pat = promoted_by.map(|_| Utc::now().to_rfc3339());
+        self.db
+            .run(move |conn| {
+                let updated = diesel::update(
+                    ai_runbook_patch_revisions::table
+                        .filter(ai_runbook_patch_revisions::id.eq(&rid)),
+                )
+                .set((
+                    ai_runbook_patch_revisions::status.eq(st),
+                    ai_runbook_patch_revisions::trust_tier.eq(tier),
+                    ai_runbook_patch_revisions::promoted_by.eq(pby),
+                    ai_runbook_patch_revisions::promoted_at.eq(pat),
+                ))
+                .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
     }
 
     // ── Bounded WAL-Friendly Historical Retention Pruner ─────────────────────

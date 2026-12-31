@@ -140,7 +140,40 @@ export const aiKnowledgeApi = {
             method: "PUT",
             body: JSON.stringify({ persona }),
         }),
+
+    listRunbookRevisions: (opts?: {
+        slug?: string;
+        status?: string;
+    }): Promise<{ revisions: AiRunbookPatchRevision[]; pending_review_count: number }> => {
+        const params = new URLSearchParams();
+        if (opts?.slug) params.set("slug", opts.slug);
+        if (opts?.status) params.set("status", opts.status);
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        return apiFetch(`/ai/runbook-revisions${qs}`);
+    },
+
+    promoteRunbookRevision: (id: string): Promise<Record<string, unknown>> =>
+        apiFetch(`/ai/runbook-revisions/${encodeURIComponent(id)}/promote`, { method: "POST" }),
+
+    rollbackRunbookRevision: (id: string): Promise<Record<string, unknown>> =>
+        apiFetch(`/ai/runbook-revisions/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
 };
+
+export interface AiRunbookPatchRevision {
+    id: string;
+    slug: string;
+    filename: string;
+    rationale: string;
+    unified_diff: string;
+    trust_tier: "authoritative_manual" | "agent_draft" | "incident_note" | string;
+    status: "applied_unpromoted" | "quarantined" | "promoted" | "rolled_back" | "expired" | string;
+    triage_brief_id: string | null;
+    expires_at: string | null;
+    created_by: string;
+    promoted_by: string | null;
+    promoted_at: string | null;
+    created_at: string;
+}
 
 export interface AiTriageFinding {
     source?: string;

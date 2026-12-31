@@ -92,6 +92,15 @@ pub fn ai_router() -> Router<ApiState> {
         )
         .route("/ai/triage-briefs", get(list_triage_briefs_api))
         .route("/ai/triage-briefs/{id}", patch(patch_triage_brief_api))
+        .route("/ai/runbook-revisions", get(list_runbook_revisions_api))
+        .route(
+            "/ai/runbook-revisions/{id}/promote",
+            post(promote_runbook_revision_api),
+        )
+        .route(
+            "/ai/runbook-revisions/{id}/rollback",
+            post(rollback_runbook_revision_api),
+        )
         .route(
             "/ai/preferences",
             get(get_ai_actor_preferences_api).put(put_ai_actor_preferences_api),
@@ -1371,4 +1380,68 @@ async fn put_ai_actor_preferences_api(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(state.app.resolve_actor_persona(&actor).await))
+}
+
+#[derive(Debug, Deserialize)]
+struct RunbookRevisionsQuery {
+    slug: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_runbook_revisions_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<RunbookRevisionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let revisions = state
+        .app
+        .list_runbook_patch_revisions(
+            &actor,
+            q.slug.as_deref(),
+            q.status.as_deref(),
+            q.limit.unwrap_or(25),
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    let pending_review_count = revisions
+        .iter()
+        .filter(|r| r.status == "applied_unpromoted" || r.status == "quarantined")
+        .count();
+    Ok(Json(json!({
+        "revisions": revisions,
+        "pending_review_count": pending_review_count,
+    })))
+}
+
+async fn promote_runbook_revision_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .promote_runbook_patch_revision(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+async fn rollback_runbook_revision_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .rollback_runbook_patch_revision(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
 }
