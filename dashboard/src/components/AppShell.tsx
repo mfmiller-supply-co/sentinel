@@ -592,10 +592,8 @@ export function AppShell({
                 isRightSidebar ? "md:flex-row-reverse" : ""
             }`}
         >
-            {/* Solid top plate for iOS 26 standalone PWAs (hidden while full-screen chat manages its own safe-area header) */}
-            {!kioskMode && !isAssistantRoute && (
-                <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />
-            )}
+            {/* Solid top plate for iOS 26 standalone PWAs — signals WebKit to disable its progressive top-edge fade mask */}
+            {!kioskMode && <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />}
 
             {/* Tablet & Desktop Sidebar / Touch Rail (hidden on topbar / dock-bottom / compact-strip skins, and hidden on full-screen native chat) */}
             {showSidebar && !isAssistantRoute && (

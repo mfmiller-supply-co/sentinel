@@ -39,7 +39,9 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { HapticTapButton } from "./ui";
 
 function formatMb(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
@@ -1052,6 +1054,184 @@ function InfraLogsWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function InfraDiagnosisWidget({ data }: { data: Record<string, unknown> }) {
+    const score = typeof data.score === "number" ? data.score : 100;
+    const overall = String(data.overall ?? "healthy");
+    const subsystems = Array.isArray(data.subsystems)
+        ? (data.subsystems as Array<Record<string, unknown>>)
+        : [];
+    const findings = Array.isArray(data.findings) ? (data.findings as Array<Record<string, unknown>>) : [];
+
+    const scoreTone =
+        overall === "critical"
+            ? "border-[var(--status-err)]/45 bg-[var(--status-err-bg)] text-[var(--status-err)]"
+            : overall === "degraded"
+              ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)] text-[var(--status-warn)]"
+              : "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)] text-[var(--status-ok)]";
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                    <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11.5px] font-bold tabular-nums ${scoreTone}`}
+                    >
+                        <span>{score}/100</span>
+                    </span>
+                    <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        5-Layer Infrastructure Health
+                    </span>
+                </div>
+                <Link
+                    to="/telemetry"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Telemetry</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+
+            {subsystems.length > 0 && (
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {subsystems.map((s, i) => {
+                        const st = String(s.status ?? "ok");
+                        const dot =
+                            st === "critical"
+                                ? "bg-[var(--status-err)]"
+                                : st === "warning"
+                                  ? "bg-[var(--status-warn)]"
+                                  : st === "info" || st === "unknown"
+                                    ? "bg-[var(--text-muted)]"
+                                    : "bg-[var(--status-ok)]";
+                        return (
+                            <div
+                                key={i}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/60 px-2.5 py-2"
+                            >
+                                <span className="flex min-w-0 items-center gap-2">
+                                    <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} />
+                                    <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                        {String(s.name ?? "Layer")}
+                                    </span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                    {String(s.detail ?? "")}
+                                </span>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+
+            {findings.length > 0 && (
+                <div className="space-y-1.5 border-t border-[var(--border-subtle)]/70 pt-2">
+                    {findings.slice(0, 6).map((f, i) => {
+                        const sev = String(f.severity ?? "warning");
+                        return (
+                            <div
+                                key={i}
+                                className={`rounded-xl border px-2.5 py-1.5 text-[11.5px] ${
+                                    sev === "critical"
+                                        ? "border-[var(--status-err)]/40 bg-[var(--status-err-bg)]/35"
+                                        : "border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/30"
+                                }`}
+                            >
+                                <div className="font-semibold text-[var(--text-primary)]">
+                                    {String(f.title ?? "Finding")}
+                                </div>
+                                {typeof f.detail === "string" && f.detail && (
+                                    <div className="text-[11px] text-[var(--text-secondary)]">{f.detail}</div>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function ProxmoxClusterWidget({ data }: { data: Record<string, unknown> }) {
+    const available = data.available === true;
+    const workloads = Array.isArray(data.workloads) ? (data.workloads as Array<Record<string, unknown>>) : [];
+    const storages = Array.isArray(data.storages) ? (data.storages as Array<Record<string, unknown>>) : [];
+
+    if (!available) {
+        return (
+            <div className="rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-sm">
+                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Server className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Proxmox VE</span>
+                </div>
+                <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                    {String(data.hint ?? data.summary ?? "Proxmox API token not configured yet.")}
+                </p>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Server className="h-4 w-4 text-[var(--accent)]" />
+                    <span>
+                        Proxmox VE ({Number(data.running_count ?? 0)}/
+                        {Number(data.total_workloads ?? workloads.length)} running)
+                    </span>
+                </span>
+                <Link
+                    to="/telemetry"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>Telemetry</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            {workloads.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                    {workloads.slice(0, 12).map((w, i) => {
+                        const running = w.status === "running";
+                        return (
+                            <span
+                                key={i}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 px-2.5 py-1 text-[11px]"
+                            >
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                        running ? "bg-[var(--status-ok)]" : "bg-[var(--text-muted)]"
+                                    }`}
+                                />
+                                <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                    {String(w.vmid ?? "")}
+                                </span>
+                                <span className="font-medium text-[var(--text-primary)]">
+                                    {String(w.name ?? "workload")}
+                                </span>
+                                {typeof w.mem_max_gb === "number" && (
+                                    <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                        {w.mem_max_gb}G
+                                    </span>
+                                )}
+                            </span>
+                        );
+                    })}
+                </div>
+            )}
+            {storages.length > 0 && (
+                <div className="flex flex-wrap gap-2 border-t border-[var(--border-subtle)]/65 pt-2 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                    {storages.slice(0, 5).map((st, i) => (
+                        <span key={i}>
+                            {String(st.storage ?? "pool")}:{" "}
+                            {typeof st.used_pct === "number" ? `${st.used_pct}%` : "—"}
+                        </span>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
 function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
     const qc = useQueryClient();
     const data = trace.result ?? {};
@@ -1072,6 +1252,7 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
                 return;
             }
             setDoneResult(res);
+            hapticTap("success");
             toast.ok(typeof res.summary === "string" ? res.summary : "Action completed");
             void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
             void qc.invalidateQueries({ queryKey: ["resources"] });
@@ -1098,15 +1279,17 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
                 ? data.action === "toggle_wifi_ssid"
                     ? Wifi
                     : Server
-                : trace.tool === "manage_uptime_monitor"
-                  ? Activity
-                  : trace.tool === "runbook_delete"
-                    ? Trash2
-                    : trace.tool === "send_household_push"
-                      ? Bell
-                      : isDone
-                        ? CheckCircle2
-                        : ShieldAlert;
+                : trace.tool === "control_proxmox_workload"
+                  ? Cpu
+                  : trace.tool === "manage_uptime_monitor"
+                    ? Activity
+                    : trace.tool === "runbook_delete"
+                      ? Trash2
+                      : trace.tool === "send_household_push"
+                        ? Bell
+                        : isDone
+                          ? CheckCircle2
+                          : ShieldAlert;
 
     return (
         <div
@@ -1145,8 +1328,9 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
                     <span>Done</span>
                 </span>
             ) : (
-                <button
-                    type="button"
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="medium"
                     disabled={execMut.isPending}
                     onClick={() => execMut.mutate()}
                     className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
@@ -1162,7 +1346,7 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
                             <span>Approve & Run</span>
                         </>
                     )}
-                </button>
+                </HapticTapButton>
             )}
         </div>
     );
@@ -1187,7 +1371,9 @@ export function renderExtendedToolWidget(
         tr.tool === "run_system_backup" ||
         tr.tool === "power_cycle_poe_port" ||
         tr.tool === "control_unifi_infrastructure" ||
+        tr.tool === "control_proxmox_workload" ||
         tr.tool === "manage_uptime_monitor" ||
+        tr.tool === "save_upload_to_runbook" ||
         tr.tool === "runbook_delete"
     ) {
         return <GuardedActionWidget key={`guard-${idx}`} trace={tr} onApproved={onApproved} />;
@@ -1228,6 +1414,39 @@ export function renderExtendedToolWidget(
             return <LauncherAppsWidget key={`apps-${idx}`} data={r} />;
         case "list_vision_subjects":
             return <VisionSubjectsWidget key={`vis-${idx}`} data={r} />;
+        case "save_upload_to_house_registry": {
+            const route = typeof r.route === "string" ? r.route : "/house";
+            return (
+                <Link
+                    key={`hreg-up-${idx}`}
+                    to={route as never}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/25 px-3.5 py-2.5 shadow-sm transition hover:border-[var(--accent)]/60"
+                >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
+                            <House className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                {String(r.summary ?? "Saved to House Registry")}
+                            </div>
+                            <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                {String(r.filename ?? "")}
+                                {typeof r.asset_name === "string" && r.asset_name ? ` · ${r.asset_name}` : ""}
+                            </div>
+                        </div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold text-[var(--accent)]">
+                        <span>View</span>
+                        <ExternalLink className="h-3 w-3" />
+                    </span>
+                </Link>
+            );
+        }
+        case "diagnose_infrastructure":
+            return <InfraDiagnosisWidget key={`diag-${idx}`} data={r} />;
+        case "proxmox_cluster_status":
+            return <ProxmoxClusterWidget key={`pve-${idx}`} data={r} />;
         case "test_uptime_monitor":
             return <UptimeProbeWidget key={`uprobe-${idx}`} data={r} />;
         case "query_infra_logs":

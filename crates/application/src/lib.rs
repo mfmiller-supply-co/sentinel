@@ -3,6 +3,7 @@ pub mod ai_guardrails;
 pub mod ai_memory;
 pub mod ai_memory_modules;
 pub mod ai_tools_ext;
+pub mod ai_uploads;
 pub mod ai_vector;
 pub mod demo_seed;
 pub mod devices_service;
@@ -39,6 +40,7 @@ pub use ai_memory::{
 pub use ai_memory_modules::{
     ImportMarkdownModuleRequest, LoadedModuleBadge, ResolvedMemoryModules, SaveMemoryModuleRequest,
 };
+pub use ai_uploads::ChatUploadMeta;
 pub use ai_vector::{
     AiUsageSnapshot, SystemPromptPreviewResponse, SystemPromptSectionPreview, VectorReindexReport,
     VectorSearchHit,

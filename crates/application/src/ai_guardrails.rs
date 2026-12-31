@@ -68,6 +68,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "get_uptime_status"
         | "test_uptime_monitor"
         | "query_infra_logs"
+        | "diagnose_infrastructure"
+        | "proxmox_cluster_status"
         | "semantic_recall" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
@@ -88,7 +90,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "assign_device_to_member"
         | "control_hatch"
         | "manage_launcher_app"
-        | "trigger_discovery_scan" => Some(ToolRiskClass::SafeReversibleMutation),
+        | "trigger_discovery_scan"
+        | "save_upload_to_house_registry" => Some(ToolRiskClass::SafeReversibleMutation),
 
         // ── High-Impact / Always-Confirmed Mutations ──
         "create_unified_scene"
@@ -100,8 +103,10 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "control_device_display"
         | "runbook_upsert"
         | "runbook_delete"
+        | "save_upload_to_runbook"
         | "power_cycle_poe_port"
         | "control_unifi_infrastructure"
+        | "control_proxmox_workload"
         | "manage_uptime_monitor"
         | "run_system_backup" => Some(ToolRiskClass::GuardedHighImpact),
 
@@ -234,6 +239,20 @@ pub fn validate_tool_arguments(tool_name: &str, args: &Value) -> Result<(), Stri
         ) {
             return Err(
                 "control_unifi_infrastructure requires action: reboot_device | toggle_wifi_ssid | move_client_vlan."
+                    .into(),
+            );
+        }
+    }
+    if tool_name == "control_proxmox_workload" {
+        let act = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(act.as_str(), "start" | "shutdown" | "reboot" | "snapshot") {
+            return Err(
+                "control_proxmox_workload requires action: start | shutdown | reboot | snapshot."
                     .into(),
             );
         }
@@ -501,6 +520,18 @@ mod tests {
         );
         assert_eq!(
             classify_tool("control_unifi_infrastructure"),
+            Some(ToolRiskClass::GuardedHighImpact)
+        );
+        assert_eq!(
+            classify_tool("diagnose_infrastructure"),
+            Some(ToolRiskClass::ReadOnly)
+        );
+        assert_eq!(
+            classify_tool("proxmox_cluster_status"),
+            Some(ToolRiskClass::ReadOnly)
+        );
+        assert_eq!(
+            classify_tool("control_proxmox_workload"),
             Some(ToolRiskClass::GuardedHighImpact)
         );
         assert!(

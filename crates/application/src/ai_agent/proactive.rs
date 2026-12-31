@@ -212,7 +212,7 @@ impl AppService {
             .await
             .unwrap_or_default();
 
-        let insights = evaluate_proactive_insights(
+        let mut insights = evaluate_proactive_insights(
             now,
             local_hour,
             &resources,
@@ -220,6 +220,75 @@ impl AppService {
             &runs,
             &recent_events,
         );
+
+        // Live Native Uptime & TLS Expiry Anomaly Insights
+        if let Ok(uptime) = self.build_uptime_summary_internal().await {
+            for grp in &uptime.groups {
+                for m in &grp.monitors {
+                    if m.status == "down" {
+                        insights.insert(
+                            0,
+                            ProactiveInsight {
+                                id: format!("uptime-down-{}", m.slug),
+                                severity: "critical".into(),
+                                category: "infrastructure".into(),
+                                title: format!("{} is down", m.name),
+                                detail: m
+                                    .message
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Monitor {} failed its latest probe.", m.name)),
+                                detected_at: m.last_checked_at.unwrap_or(now),
+                                resource_id: None,
+                                actions: vec![
+                                    ProactiveInsightAction {
+                                        label: "Investigate in AI Chat".into(),
+                                        kind: "navigate".into(),
+                                        href: Some("/assistant".into()),
+                                        command_name: None,
+                                        resource_id: None,
+                                        input: None,
+                                        prompt: Some(format!(
+                                            "Diagnose why '{}' is down using live probes, Prometheus telemetry, and Loki logs.",
+                                            m.name
+                                        )),
+                                    },
+                                    ProactiveInsightAction {
+                                        label: "Open Uptime".into(),
+                                        kind: "navigate".into(),
+                                        href: Some("/telemetry".into()),
+                                        command_name: None,
+                                        resource_id: None,
+                                        input: None,
+                                        prompt: None,
+                                    },
+                                ],
+                            },
+                        );
+                    } else if let Some(days) = m.tls_days_remaining
+                        && days <= 21
+                    {
+                        insights.push(ProactiveInsight {
+                            id: format!("tls-expiring-{}", m.slug),
+                            severity: if days <= 7 { "critical" } else { "warning" }.into(),
+                            category: "infrastructure".into(),
+                            title: format!("{} TLS cert expires in {days}d", m.name),
+                            detail: "Verify ACME auto-renewal and reload the reverse proxy before expiry.".into(),
+                            detected_at: m.last_checked_at.unwrap_or(now),
+                            resource_id: None,
+                            actions: vec![ProactiveInsightAction {
+                                label: "Open Uptime".into(),
+                                kind: "navigate".into(),
+                                href: Some("/telemetry".into()),
+                                command_name: None,
+                                resource_id: None,
+                                input: None,
+                                prompt: None,
+                            }],
+                        });
+                    }
+                }
+            }
+        }
 
         let critical = insights.iter().filter(|i| i.severity == "critical").count();
         let warning = insights.iter().filter(|i| i.severity == "warning").count();

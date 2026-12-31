@@ -18,7 +18,7 @@ import type { AiChatMessage, AiConfigView } from "../api/client";
 import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
-import { hapticTap } from "../pwa/nativeCapabilities";
+import { HapticTapButton } from "./ui";
 
 export interface AssistantUsageRingProps {
     messages: AiChatMessage[];
@@ -439,15 +439,14 @@ export function AssistantUsageRing({
 
     return (
         <div className="relative">
-            <button
-                type="button"
+            <HapticTapButton
+                hapticStyle="light"
                 onClick={() => {
-                    hapticTap("light");
                     if (!open) dismissMobileKeyboard();
                     setOpen((v) => !v);
                 }}
-                aria-expanded={open}
-                aria-label={`Context usage ${metrics.pct < 1 ? "<1" : Math.round(metrics.pct)}% — tap for insights`}
+                ariaExpanded={open}
+                ariaLabel={`Context usage ${metrics.pct < 1 ? "<1" : Math.round(metrics.pct)}% — tap for insights`}
                 title={`Context usage: ${formatCompactTokens(metrics.usedTokens)} / ${formatCompactTokens(metrics.windowLimit)} tokens`}
                 className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition active:scale-95 ${
                     open
@@ -479,7 +478,7 @@ export function AssistantUsageRing({
                 <span className="hidden font-mono text-[10.5px] tabular-nums sm:inline">
                     {metrics.pct < 1 ? "<1%" : `${Math.round(metrics.pct)}%`}
                 </span>
-            </button>
+            </HapticTapButton>
 
             {/* Desktop Popover (sm and above) */}
             {open && (

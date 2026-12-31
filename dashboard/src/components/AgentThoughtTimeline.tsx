@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ShieldAlert, Sparkles } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
+import { HapticTapButton } from "./ui";
 
 const META_TOOLS = new Set([
     "memory_modules",
@@ -50,9 +51,14 @@ const FRIENDLY_ACTION_LABELS: Record<string, string> = {
     get_homelab_pulse: "Checked homelab status",
     telemetry_summary: "Checked live system metrics",
     get_uptime_status: "Checked service uptime",
+    save_upload_to_house_registry: "Saved file to House Registry",
+    save_upload_to_runbook: "Prepared Runbook file import",
     test_uptime_monitor: "Probed service live",
     manage_uptime_monitor: "Prepared uptime monitor update",
     query_infra_logs: "Checked centralized system logs",
+    diagnose_infrastructure: "Ran 5-layer infra diagnosis",
+    proxmox_cluster_status: "Checked Proxmox VE cluster",
+    control_proxmox_workload: "Prepared Proxmox VM/LXC control",
     control_unifi_infrastructure: "Prepared UniFi network action",
     power_cycle_poe_port: "Prepared PoE port power-cycle",
     semantic_recall: "Recalled past context",
@@ -170,10 +176,11 @@ export function AgentThoughtTimeline({
         return (
             <div className="space-y-2">
                 {/* Clean, modern clickable thinking chat bubble */}
-                <button
-                    type="button"
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="light"
                     onClick={() => setExpanded((v) => !v)}
-                    aria-expanded={expanded}
+                    ariaExpanded={expanded}
                     className="group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] rounded-tl-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-left shadow-xs transition hover:border-[var(--accent)]/45 active:scale-[0.99]"
                 >
                     <span className="flex items-center gap-1" aria-hidden="true">
@@ -202,7 +209,7 @@ export function AgentThoughtTimeline({
                             )}
                         </span>
                     )}
-                </button>
+                </HapticTapButton>
 
                 {expanded && (
                     <div className="max-w-xl space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
@@ -244,10 +251,12 @@ export function AgentThoughtTimeline({
     // Completed turn: whisper-quiet, non-technical clickable disclosure link
     return (
         <div className="space-y-1.5">
-            <button
-                type="button"
+            <HapticTapButton
+                scrollSafe
+                hapticStyle="light"
                 onClick={() => hasInspectableDetails && setExpanded((v) => !v)}
                 disabled={!hasInspectableDetails}
+                ariaExpanded={expanded}
                 className={`inline-flex max-w-full items-center gap-1 text-[12px] font-medium text-[var(--text-muted)] transition ${
                     hasInspectableDetails
                         ? "cursor-pointer hover:text-[var(--text-primary)]"
@@ -262,7 +271,7 @@ export function AgentThoughtTimeline({
                     ) : (
                         <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
                     ))}
-            </button>
+            </HapticTapButton>
 
             {expanded && hasInspectableDetails && (
                 <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">

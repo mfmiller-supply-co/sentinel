@@ -20,9 +20,13 @@ export function StatusBoardPage() {
     const isUnauthorized = query.data?.status === 401 || query.data?.status === 403;
 
     return (
-        <div className="min-h-dvh bg-[var(--bg-canvas)] px-4 py-6 text-[var(--text-primary)] sm:px-6 sm:py-8">
-            <div className="mx-auto w-full max-w-5xl space-y-5">
-                <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]/80 pb-4">
+        <div
+            className="h-full w-full overflow-y-auto overscroll-y-contain bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+            style={{ WebkitOverflowScrolling: "touch" }}
+        >
+            <div className="ios-pwa-top-plate md:hidden" aria-hidden="true" />
+            <div className="safe-pt-header mx-auto w-full max-w-5xl space-y-5 px-4 pb-[max(2.5rem,env(safe-area-inset-bottom,2.5rem))] sm:px-6 sm:py-8">
+                <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]/80 pt-3 pb-4 sm:pt-0">
                     <div className="flex items-center gap-2.5">
                         <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]">
                             <ShieldCheck className="h-5 w-5" />

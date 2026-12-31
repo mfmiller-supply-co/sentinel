@@ -2309,6 +2309,25 @@ impl AppService {
                 self.ai_control_unifi_infrastructure(actor, args, explicit_approval)
                     .await
             }
+            "diagnose_infrastructure" => self.diagnose_infrastructure_full(actor).await,
+            "proxmox_cluster_status" => self.query_proxmox_cluster_status(actor).await,
+            "control_proxmox_workload" => {
+                self.ai_control_proxmox_workload(actor, args, explicit_approval)
+                    .await
+            }
+            "save_upload_to_house_registry" => {
+                self.ai_save_upload_to_house_registry(
+                    actor,
+                    args,
+                    allow_auto_mutate,
+                    explicit_approval,
+                )
+                .await
+            }
+            "save_upload_to_runbook" => {
+                self.ai_save_upload_to_runbook(actor, args, explicit_approval)
+                    .await
+            }
             "semantic_recall" => {
                 let query = args
                     .get("query")

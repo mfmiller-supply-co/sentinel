@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -15,6 +16,7 @@ use super::{ai_http_client, emit_stream, human_tool_label};
 impl AppService {
     // ── Agentic Home Chat Loop (Sync + Live SSE Streaming) ───────────────────
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_agent_chat_turn(
         &self,
         actor: &ActorContext,
@@ -23,6 +25,7 @@ impl AppService {
         profile_id: Option<&str>,
         pinned_modules: &[String],
         task_mode: bool,
+        attachment_ids: &[String],
     ) -> DomainResult<AgentChatTurnResponse> {
         self.run_agent_chat_turn_internal(
             actor,
@@ -31,6 +34,7 @@ impl AppService {
             profile_id,
             pinned_modules,
             task_mode,
+            attachment_ids,
             None,
         )
         .await
@@ -45,6 +49,7 @@ impl AppService {
         profile_id: Option<&str>,
         pinned_modules: &[String],
         task_mode: bool,
+        attachment_ids: &[String],
         stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
     ) {
         match self
@@ -55,6 +60,7 @@ impl AppService {
                 profile_id,
                 pinned_modules,
                 task_mode,
+                attachment_ids,
                 Some(stream_tx.clone()),
             )
             .await
@@ -79,12 +85,65 @@ impl AppService {
         profile_id: Option<&str>,
         pinned_modules: &[String],
         task_mode: bool,
+        attachment_ids: &[String],
         stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> DomainResult<AgentChatTurnResponse> {
-        let trimmed = user_text.trim();
-        if trimmed.is_empty() {
+        let attachments = if attachment_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.resolve_chat_attachments(actor, attachment_ids).await
+        };
+        let raw_trimmed = user_text.trim();
+        if raw_trimmed.is_empty() && attachments.is_empty() {
             return Err(DomainError::Validation("message cannot be empty".into()));
         }
+        let fallback_caption = if raw_trimmed.is_empty() && !attachments.is_empty() {
+            format!(
+                "Analyze {} uploaded file{} and let me know what you see or how to file it.",
+                attachments.len(),
+                if attachments.len() == 1 { "" } else { "s" }
+            )
+        } else {
+            raw_trimmed.to_string()
+        };
+        let persisted_user_content = if attachments.is_empty() {
+            fallback_caption.clone()
+        } else {
+            let markers: Vec<String> = attachments
+                .iter()
+                .map(|a| {
+                    format!(
+                        "[[upload:{}|{}|{}]]",
+                        a.meta.kind, a.meta.upload_id, a.meta.filename
+                    )
+                })
+                .collect();
+            format!("{}\n{}", markers.join("\n"), fallback_caption)
+        };
+        let llm_user_text = if attachments.is_empty() {
+            fallback_caption.clone()
+        } else {
+            let mut block = String::from("<uploaded_files>\n");
+            for a in &attachments {
+                block.push_str(&format!(
+                    "- upload_id=\"{}\" filename=\"{}\" kind=\"{}\" mime=\"{}\" bytes={}\n",
+                    a.meta.upload_id,
+                    a.meta.filename,
+                    a.meta.kind,
+                    a.meta.mime_type,
+                    a.meta.byte_size
+                ));
+                if let Some(ref excerpt) = a.meta.text_excerpt {
+                    block.push_str("  Extracted text preview:\n```\n");
+                    block.push_str(excerpt);
+                    block.push_str("\n```\n");
+                }
+            }
+            block.push_str("</uploaded_files>\n\n");
+            block.push_str(&fallback_caption);
+            block
+        };
+        let trimmed = llm_user_text.as_str();
 
         let mut session = self
             .store()
@@ -99,7 +158,7 @@ impl AppService {
         }
 
         if session.title == "New Chat" || session.title.trim().is_empty() {
-            let short_title: String = trimmed.chars().take(54).collect();
+            let short_title: String = fallback_caption.chars().take(54).collect();
             let _ = self
                 .store()
                 .update_ai_chat_session_title(session.id.clone(), short_title.clone())
@@ -118,7 +177,7 @@ impl AppService {
             .append_ai_chat_message(
                 session.id.clone(),
                 "user".into(),
-                trimmed.to_string(),
+                persisted_user_content,
                 vec![],
             )
             .await
@@ -166,7 +225,11 @@ impl AppService {
         }
 
         let model_cache_key = format!("{}:{}", rt.provider, rt.chat_model);
-        let semantic_hit = if !task_mode && pinned_modules.is_empty() && rt.provider != "local" {
+        let semantic_hit = if !task_mode
+            && pinned_modules.is_empty()
+            && attachments.is_empty()
+            && rt.provider != "local"
+        {
             self.lookup_semantic_response_cache(
                 actor.actor_id,
                 &model_cache_key,
@@ -214,6 +277,7 @@ impl AppService {
                     rolling_summary.as_deref(),
                     &history,
                     trimmed,
+                    &attachments,
                     task_mode,
                     turn_started,
                     &mut thought_log,
@@ -467,6 +531,7 @@ impl AppService {
         rolling_summary: Option<&str>,
         history: &[AiChatMessageRecord],
         user_text: &str,
+        attachments: &[crate::ai_uploads::ResolvedChatAttachment],
         task_mode: bool,
         turn_started: Instant,
         thought_log: &mut Vec<String>,
@@ -520,7 +585,38 @@ impl AppService {
                         messages.push(json!({ "role": m.role, "content": m.content }));
                     }
                 }
-                messages.push(json!({ "role": "user", "content": user_text }));
+                let image_atts: Vec<&crate::ai_uploads::ResolvedChatAttachment> = attachments
+                    .iter()
+                    .filter(|a| {
+                        a.meta.kind == "image"
+                            && a.bytes.len() <= crate::ai_uploads::MAX_INLINE_VISION_BYTES
+                    })
+                    .collect();
+                if image_atts.is_empty() {
+                    messages.push(json!({ "role": "user", "content": user_text }));
+                } else if rt.provider == "ollama" {
+                    let b64_imgs: Vec<String> = image_atts
+                        .iter()
+                        .map(|a| base64::engine::general_purpose::STANDARD.encode(&a.bytes))
+                        .collect();
+                    messages.push(json!({
+                        "role": "user",
+                        "content": user_text,
+                        "images": b64_imgs,
+                    }));
+                } else {
+                    let mut content_parts = vec![json!({ "type": "text", "text": user_text })];
+                    for a in image_atts {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&a.bytes);
+                        content_parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{b64}", a.meta.mime_type)
+                            }
+                        }));
+                    }
+                    messages.push(json!({ "role": "user", "content": content_parts }));
+                }
 
                 let openai_tools: Vec<Value> = tool_defs
                     .iter()
@@ -781,7 +877,31 @@ impl AppService {
                         messages.push(json!({ "role": m.role, "content": m.content }));
                     }
                 }
-                messages.push(json!({ "role": "user", "content": user_text }));
+                let claude_imgs: Vec<&crate::ai_uploads::ResolvedChatAttachment> = attachments
+                    .iter()
+                    .filter(|a| {
+                        a.meta.kind == "image"
+                            && a.bytes.len() <= crate::ai_uploads::MAX_INLINE_VISION_BYTES
+                    })
+                    .collect();
+                if claude_imgs.is_empty() {
+                    messages.push(json!({ "role": "user", "content": user_text }));
+                } else {
+                    let mut blocks = Vec::new();
+                    for a in claude_imgs {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&a.bytes);
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": a.meta.mime_type,
+                                "data": b64,
+                            }
+                        }));
+                    }
+                    blocks.push(json!({ "type": "text", "text": user_text }));
+                    messages.push(json!({ "role": "user", "content": blocks }));
+                }
 
                 let claude_tools: Vec<Value> = tool_defs
                     .iter()
@@ -1024,9 +1144,23 @@ impl AppService {
                         }));
                     }
                 }
+                let mut user_parts = vec![json!({ "text": user_text })];
+                for a in attachments {
+                    if a.meta.kind == "image"
+                        && a.bytes.len() <= crate::ai_uploads::MAX_INLINE_VISION_BYTES
+                    {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&a.bytes);
+                        user_parts.push(json!({
+                            "inline_data": {
+                                "mime_type": a.meta.mime_type,
+                                "data": b64,
+                            }
+                        }));
+                    }
+                }
                 contents.push(json!({
                     "role": "user",
-                    "parts": [{ "text": user_text }]
+                    "parts": user_parts
                 }));
 
                 let gemini_decls: Vec<Value> = tool_defs
@@ -1575,7 +1709,7 @@ impl AppService {
             Operate as a true multi-step autonomous agent (Plan → Act → Observe → Self-Correct → Verify → Synthesize):\n\
             1. INVESTIGATE BEFORE ANSWERING: For diagnostic, multi-system, or open-ended questions, proactively chain multiple read-only tools across rounds to gather live ground truth and correlate across layers before replying.\n\
             2. ZERO-HALLUCINATION GROUNDING CONTRACT: NEVER invent device names, IP addresses, temperatures, camera sightings, uptime metrics, or manual specs. NEVER claim you executed a mutation unless you ACTUALLY invoked the tool in this turn and received `ok: true`.\n\
-            3. APPROVAL BOUNDARIES: High-impact mutations (Runbook edits/deletions, PoE power cycles, UniFi device reboots, Wi-Fi SSID toggles, client VLAN moves, Uptime monitor create/edit/pause/delete, automations, doorbell messages, guest passes, pushes, backups) return `pending_approval: true`. Stop immediately when a tool returns `pending_approval: true` or `guardrail_blocked: true` and tell the homeowner to tap **Approve & Run** on the card.\n\
+            3. APPROVAL BOUNDARIES & MULTI-STEP REMEDIATION PLANS: High-impact mutations (Runbook edits/deletions, PoE power cycles, UniFi device reboots, Wi-Fi SSID toggles, client VLAN moves, Proxmox VM/LXC start/shutdown/reboot/snapshot, Uptime monitor create/edit/pause/delete, automations, doorbell messages, guest passes, pushes, backups) return `pending_approval: true`. You may propose multiple related guarded actions in one turn when building a coordinated remediation plan — the UI renders a 1-tap **Approve & Run** card for each plus an **Approve All** button. Never claim a pending action already executed; tell the homeowner clearly what is queued for approval.\n\
             4. SELF-CORRECTION: If a tool returns zero matches or an error due to a narrow filter or naming mismatch, inspect exact names from `<live_home_situation>` or call a broader discovery tool on the next round instead of giving up.\n\
             5. VERIFY AFTER MUTATION: In multi-step control routines, confirm resulting state and summarize verified outcomes cleanly.\n\
             6. CONTINUOUS LEARNING: Whenever the homeowner states a lasting preference, alias, correction, or household fact, immediately call `remember_fact` so it persists across sessions.\n",
@@ -1600,11 +1734,12 @@ impl AppService {
             "Domain Investigation Playbooks",
             "<domain_playbooks>\n\
             - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>` including live `infra` topology vectors) with live state (`get_uptime_status`, `telemetry_summary`, `query_infra_logs`, `get_network_status`, `get_homelab_pulse`). If a Runbook page is outdated or the homeowner asks to update it, ALWAYS call `runbook_read` first to preserve all accurate sections, then call `runbook_upsert` with the full updated Markdown `body` and a clear `change_note`.\n\
-            - AUTONOMOUS INFRASTRUCTURE CONTROL & SELF-HEALING: When diagnosing or fixing an infrastructure issue, follow a tight loop: (1) Recall topology & playbooks from `<retrieved_knowledge>` / `semantic_recall(sources=['infra','runbook'])`, (2) Inspect live ground truth via `get_uptime_status`, `test_uptime_monitor`, `telemetry_summary`, `query_infra_logs` (filter by `host`, `unit`, `level`, or `search`), and `get_network_status`, (3) When remediation requires a change, call the exact guarded control tool (`power_cycle_poe_port`, `control_unifi_infrastructure` for `reboot_device` / `toggle_wifi_ssid` / `move_client_vlan`, or `manage_uptime_monitor`) so the homeowner gets a clean 1-tap **Approve & Run** card with exact resolved targets, and (4) Once applied, offer to verify with a live probe and sync any permanent topology changes into the Runbook.\n\
+            - AUTONOMOUS INFRASTRUCTURE CONTROL & SELF-HEALING: For any broad \"how is my infrastructure?\", outage, slowdown, or root-cause request, START with `diagnose_infrastructure` (5-layer parallel sweep across Uptime/TLS, Prometheus, Loki errors, UniFi Network, and Proxmox VE in one round!) paired with `<retrieved_knowledge>` / `semantic_recall(sources=['infra','runbook'])`. Then drill in with `query_infra_logs`, `test_uptime_monitor`, `proxmox_cluster_status`, `telemetry_summary`, or `get_network_status`. When fixing requires action, propose the exact guarded tool(s) (`power_cycle_poe_port`, `control_unifi_infrastructure`, `control_proxmox_workload`, `manage_uptime_monitor`, `runbook_upsert`) so the homeowner gets crisp 1-tap **Approve & Run** / **Approve All** cards.\n\
             - UPTIME, NETWORK & HOMELAB TRIAGE: Chain `get_uptime_status` → `test_uptime_monitor` → `telemetry_summary` → `query_infra_logs` → `get_network_status` to isolate whether an issue is WAN/gateway, host CPU/RAM/disk, systemd service errors, UPS power, switch PoE, TLS cert expiry, or an individual monitor.\n\
             - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
             - CAMERAS, PRESENCE & VISUAL MEMORY: Combine `search_camera_events`, `list_vision_subjects`, and `list_household_members` to correlate recognized people/pets, zones, and timestamps.\n\
             - LIGHTING & HABITS: Respect learned member assignments and interior-only habits (`control_lights(query='my lights', ...)` avoids untouched exterior/porch lights unless explicitly requested).\n\
+            - UPLOADED PHOTOS, PDFS & HOUSE REGISTRY: When the homeowner attaches a photo (appliance nameplate, breaker panel, receipt, diagram) or PDF manual (`<uploaded_files>`), inspect the image or extracted PDF text carefully to read manufacturer, model, serial number, ratings, or dates. If they ask to save, file, or add it to the House Registry or Runbook, call `search_house_registry` first to see if a matching asset already exists, then call `save_upload_to_house_registry` (linking to the existing asset or setting `create_asset: true` with all extracted fields) or `save_upload_to_runbook`.\n\
             - DEEP SEMANTIC RECALL: `<retrieved_knowledge>` is auto-injected each turn; call `semantic_recall` mid-loop whenever you need deeper cross-session history, additional Runbook sections, or PDF manual excerpts.\n\
             </domain_playbooks>"
                 .to_string(),
@@ -2327,6 +2462,43 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "save_upload_to_house_registry",
+            "description": "Save an uploaded chat photo or PDF manual directly into Sentinel's House Operations Registry: attaches to an existing House Asset (by asset_id or asset_name), or creates a new House Asset with extracted manufacturer/model/serial/location and indexes PDF manuals for full-text + vector search.",
+            "parameters": {
+                "type": "object",
+                "required": ["upload_id"],
+                "properties": {
+                    "upload_id": { "type": "string", "description": "The cup-... upload_id from <uploaded_files>" },
+                    "asset_id": { "type": "string", "description": "Optional existing House Asset ID to attach to" },
+                    "asset_name": { "type": "string", "description": "Existing asset name to match, OR new asset name when create_asset=true" },
+                    "create_asset": { "type": "boolean", "description": "Set true to create a new House Asset if no matching asset exists" },
+                    "system_id": { "type": "string", "enum": ["hvac", "plumbing", "electrical", "appliances", "network", "security", "exterior", "general"] },
+                    "category": { "type": "string", "description": "Asset category (e.g. 'furnace', 'water_heater', 'breaker_panel', 'appliance')" },
+                    "manufacturer": { "type": "string" },
+                    "model": { "type": "string" },
+                    "serial": { "type": "string" },
+                    "location_text": { "type": "string" },
+                    "purpose": { "type": "string" },
+                    "title": { "type": "string", "description": "Human-friendly document/photo title" },
+                    "description": { "type": "string", "description": "Short factual notes extracted from the photo/PDF" },
+                    "role": { "type": "string", "enum": ["photo_evidence", "nameplate", "manual", "receipt", "general"] }
+                }
+            }
+        }),
+        json!({
+            "name": "save_upload_to_runbook",
+            "description": "Import an uploaded chat image/PDF into Infrastructure Runbook `_assets/` (returning Markdown embed syntax) OR import an uploaded `.md` file as a Runbook page. Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["upload_id"],
+                "properties": {
+                    "upload_id": { "type": "string", "description": "The cup-... upload_id from <uploaded_files>" },
+                    "filename": { "type": "string", "description": "Optional target filename in Runbook" },
+                    "overwrite": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
             "name": "runbook_delete",
             "description": "Propose deleting a non-home Infrastructure Runbook page from the NAS (guarded high-impact — always requires homeowner 1-tap approval; never deletes README.md/home).",
             "parameters": {
@@ -2438,6 +2610,30 @@ fn build_agent_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "diagnose_infrastructure",
+            "description": "Run a fast 5-layer parallel infrastructure root-cause sweep simultaneously across Native Uptime & TLS certs, Prometheus Telemetry (hosts, WAN, Wi-Fi, UPS), Centralized Grafana Loki error logs (60m), UniFi Network devices, and Proxmox VE. Returns a 0–100 health score, correlated anomalies, and recommended remediation steps in one call.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "proxmox_cluster_status",
+            "description": "Inspect live Proxmox VE hypervisor nodes, QEMU VMs, LXC containers (status, CPU, RAM, uptime), storage pool usage, and recent backup/cluster tasks.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "control_proxmox_workload",
+            "description": "Start, gracefully shut down, reboot, or create a snapshot of a Proxmox VE QEMU VM or LXC container by VMID or name. Guarded high-impact action — always requires homeowner 1-tap approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "shutdown", "reboot", "snapshot"] },
+                    "vmid": { "type": "integer", "description": "Proxmox VMID (e.g. 102 or 103)" },
+                    "name": { "type": "string", "description": "Proxmox VM or LXC name" },
+                    "snapshot_name": { "type": "string", "description": "Optional snapshot name when action='snapshot'" }
+                }
+            }
+        }),
+        json!({
             "name": "control_unifi_infrastructure",
             "description": "Perform guarded UniFi Network infrastructure control: reboot a UniFi switch/AP/gateway ('reboot_device'), enable or disable a Wi-Fi SSID ('toggle_wifi_ssid'), or move a network client to a target VLAN with automatic reconnect ('move_client_vlan'). Guarded high-impact action — always requires homeowner 1-tap approval.",
             "parameters": {
@@ -2536,13 +2732,13 @@ async fn stream_thinking_text(
 /// in ~1-2 seconds while complex diagnostics, Runbook audits, and Task Mode get deeper reasoning.
 fn adaptive_thinking_budget(user_text: &str, task_mode: bool, round: usize) -> u32 {
     if task_mode {
-        return 384;
+        return if round == 0 { 1024 } else { 384 };
     }
     if round > 0 {
-        return 160;
+        return 256;
     }
     let clean = super::strip_page_context_prefix(user_text).to_ascii_lowercase();
-    let needs_deep_reasoning = clean.len() > 140
+    let needs_deep_reasoning = clean.len() > 120
         || [
             "why",
             "audit",
@@ -2551,6 +2747,7 @@ fn adaptive_thinking_budget(user_text: &str, task_mode: bool, round: usize) -> u
             "troubleshoot",
             "debug",
             "diagnose",
+            "root cause",
             "plan",
             "explain",
             "analyze",
@@ -2564,16 +2761,23 @@ fn adaptive_thinking_budget(user_text: &str, task_mode: bool, round: usize) -> u
             "loki",
             "logs",
             "journal",
+            "proxmox",
+            "vm",
+            "lxc",
+            "container",
+            "snapshot",
             "reboot",
             "switch",
             "poe",
             "ssid",
             "wifi",
+            "infra",
+            "infrastructure",
             "architecture",
         ]
         .iter()
         .any(|kw| clean.contains(kw));
-    if needs_deep_reasoning { 192 } else { 0 }
+    if needs_deep_reasoning { 512 } else { 0 }
 }
 
 fn extract_think_tags(raw: &str) -> (Option<String>, String) {

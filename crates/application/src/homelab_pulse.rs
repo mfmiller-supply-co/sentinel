@@ -52,6 +52,10 @@ pub struct HomelabPulseConfig {
     #[serde(default)]
     pub proxmox_label: Option<String>,
     #[serde(default)]
+    pub proxmox_token_id: Option<String>,
+    #[serde(default)]
+    pub proxmox_token_secret: Option<String>,
+    #[serde(default)]
     pub nut_targets: Vec<NutUpsTarget>,
 }
 

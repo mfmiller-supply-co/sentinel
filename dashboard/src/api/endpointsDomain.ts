@@ -812,6 +812,46 @@ export const endpointsDomain = {
                 }),
             },
         ),
+    uploadAiChatFile: async (
+        file: File,
+    ): Promise<{
+        upload_id: string;
+        filename: string;
+        mime_type: string;
+        kind: "image" | "pdf" | "text";
+        byte_size: number;
+        preview_url: string;
+        text_excerpt?: string | null;
+        created_at: string;
+    }> => {
+        const form = new FormData();
+        form.append("file", file, file.name);
+        const headers = new Headers();
+        const csrfToken = getCsrfToken();
+        if (csrfToken) {
+            headers.set("X-CSRF-Token", csrfToken);
+        }
+        const resp = await fetch("/api/v1/ai/chat/uploads", {
+            method: "POST",
+            credentials: "same-origin",
+            headers,
+            body: form,
+        });
+        if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => "");
+            throw new Error(errTxt || `Upload failed (HTTP ${resp.status})`);
+        }
+        return (await resp.json()) as {
+            upload_id: string;
+            filename: string;
+            mime_type: string;
+            kind: "image" | "pdf" | "text";
+            byte_size: number;
+            preview_url: string;
+            text_excerpt?: string | null;
+            created_at: string;
+        };
+    },
     streamAiChatMessage: async (
         sessionId: string,
         message: string,
@@ -820,6 +860,7 @@ export const endpointsDomain = {
         signal?: AbortSignal,
         pinnedModules?: string[],
         taskMode?: boolean,
+        attachmentIds?: string[],
     ): Promise<void> => {
         const headers = new Headers({
             "Content-Type": "application/json",
@@ -839,6 +880,7 @@ export const endpointsDomain = {
                 ...(profileId ? { profile_id: profileId } : {}),
                 ...(pinnedModules && pinnedModules.length > 0 ? { pinned_modules: pinnedModules } : {}),
                 ...(taskMode ? { task_mode: true } : {}),
+                ...(attachmentIds && attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
             }),
         });
         if (!resp.ok || !resp.body) {

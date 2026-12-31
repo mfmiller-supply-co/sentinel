@@ -141,6 +141,10 @@ pub fn is_turn_eligible_for_semantic_cache(user_text: &str, tool_traces: &[Value
         "move ",
         "probe",
         "ping",
+        "diagnose",
+        "proxmox",
+        "snapshot",
+        "shutdown",
     ];
     if LIVE_OR_MUTATING_CUES.iter().any(|cue| clean.contains(cue)) {
         return false;
@@ -1461,6 +1465,45 @@ impl AppService {
                     metadata: json!({
                         "ups_id": u.id,
                         "location": loc,
+                        "route": "/telemetry",
+                    }),
+                });
+            }
+        }
+
+        // Index live Proxmox VE VMs, LXCs & Storage Pools when Proxmox API token is configured
+        if let Ok(pve) = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.query_proxmox_cluster_status(&sys_actor),
+        )
+        .await
+            && pve.get("available").and_then(Value::as_bool) == Some(true)
+            && let Some(workloads) = pve.get("workloads").and_then(Value::as_array)
+        {
+            for w in workloads {
+                let vmid = w.get("vmid").and_then(Value::as_u64).unwrap_or(0);
+                let name = w.get("name").and_then(Value::as_str).unwrap_or("workload");
+                let kind = w.get("kind").and_then(Value::as_str).unwrap_or("qemu");
+                let node = w.get("node").and_then(Value::as_str).unwrap_or("pve");
+                let status = w.get("status").and_then(Value::as_str).unwrap_or("unknown");
+                let cpus = w.get("cpus").and_then(Value::as_u64).unwrap_or(0);
+                let mem_max = w.get("mem_max_gb").and_then(Value::as_f64).unwrap_or(0.0);
+                let content = format!(
+                    "Proxmox {kind} {vmid}: {name}\nNode: {node} · Status: {status}\nAllocated: {cpus} vCPUs · {mem_max:.1} GiB RAM\nControl: start, shutdown, reboot, or snapshot via control_proxmox_workload(vmid={vmid})"
+                );
+                let hash = sha256_hex(&content);
+                out.push(CandidateChunk {
+                    id: format!("infra:pve:{vmid}"),
+                    source_kind: "infra".into(),
+                    source_id: vmid.to_string(),
+                    title: format!("{name} ({kind} {vmid})"),
+                    section: format!("Proxmox VE · {node}"),
+                    content,
+                    content_hash: hash,
+                    metadata: json!({
+                        "vmid": vmid,
+                        "node": node,
+                        "kind": kind,
                         "route": "/telemetry",
                     }),
                 });

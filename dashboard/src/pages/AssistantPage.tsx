@@ -13,6 +13,7 @@ import {
     ChevronDown,
     ChevronRight,
     Download,
+    FileText,
     Lightbulb,
     ListChecks,
     Loader2,
@@ -55,11 +56,15 @@ import {
     extractThinkingSummary,
 } from "../components/AgentThoughtTimeline";
 import { AgentMarkdownMessage } from "../components/AgentMarkdownMessage";
-import { AssistantComposer, type AttachedContextChip } from "../components/AssistantComposer";
+import {
+    AssistantComposer,
+    type AttachedContextChip,
+    type UploadedChatFileChip,
+} from "../components/AssistantComposer";
 import { AssistantMessageActionBar, FollowUpSuggestionPills } from "../components/AssistantMessageActions";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { AssistantUsageRing } from "../components/AssistantUsageRing";
-import { Badge, Button } from "../components/ui";
+import { Badge, Button, HapticTapButton } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
@@ -507,6 +512,8 @@ export function AssistantPage() {
     const [renamingId, setRenamingId] = useState<string | null>(null);
     const [renameDraft, setRenameDraft] = useState("");
     const [attachedContext, setAttachedContext] = useState<AttachedContextChip[]>([]);
+    const [uploadedFiles, setUploadedFiles] = useState<UploadedChatFileChip[]>([]);
+    const [isUploadingFile, setIsUploadingFile] = useState(false);
     const [showJumpBottom, setShowJumpBottom] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsKey, setSettingsKey] = useState(0);
@@ -682,11 +689,31 @@ export function AssistantPage() {
         setPinnedModules((prev) => (prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]));
     }, []);
 
+    const handleUploadFiles = useCallback(async (rawFiles: FileList | File[]) => {
+        const list = Array.from(rawFiles).slice(0, 4);
+        if (list.length === 0) return;
+        setIsUploadingFile(true);
+        try {
+            for (const f of list) {
+                const uploaded = await api.uploadAiChatFile(f);
+                setUploadedFiles((prev) =>
+                    prev.some((x) => x.upload_id === uploaded.upload_id) ? prev : [...prev, uploaded],
+                );
+            }
+            hapticTap("light");
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not upload file");
+        } finally {
+            setIsUploadingFile(false);
+        }
+    }, []);
+
     const handleSend = useCallback(
         async (overrideText?: string) => {
             if (sendingRef.current) return;
             const text = (overrideText ?? inputText).trim();
-            if (!text) return;
+            const pendingUploads = overrideText ? [] : uploadedFiles;
+            if (!text && pendingUploads.length === 0) return;
 
             // Lock synchronously BEFORE any await so rapid taps or Enter+Submit can never send twice
             sendingRef.current = true;
@@ -703,9 +730,19 @@ export function AssistantPage() {
                 return `[Attached Context: ${chip.label}]`;
             });
             const outboundText = ctxLines.length > 0 ? `${ctxLines.join("\n")}\n\n${text}` : text;
+            const attachmentIds = pendingUploads.map((u) => u.upload_id);
+            const displayUserText =
+                pendingUploads.length > 0
+                    ? `${pendingUploads
+                          .map((u) => `[[upload:${u.kind}|${u.upload_id}|${u.filename}]]`)
+                          .join(
+                              "\n",
+                          )}\n${text || `Analyze ${pendingUploads.length} uploaded file${pendingUploads.length === 1 ? "" : "s"}`}`
+                    : text;
 
             setInputText("");
             setAttachedContext([]);
+            setUploadedFiles([]);
             if (textareaRef.current) {
                 textareaRef.current.style.height = "auto";
             }
@@ -714,7 +751,7 @@ export function AssistantPage() {
             abortRef.current = ctrl;
             setLiveStream({
                 sessionId: effectiveSessionId,
-                userText: text,
+                userText: displayUserText,
                 status: "Thinking…",
                 startedAtMs: Date.now(),
                 thinkingMs: null,
@@ -729,7 +766,8 @@ export function AssistantPage() {
             let sid = effectiveSessionId;
             try {
                 if (!sid) {
-                    const created = await api.createAiChatSession(text.slice(0, 50));
+                    const seedTitle = text || pendingUploads[0]?.filename || "New Chat";
+                    const created = await api.createAiChatSession(seedTitle.slice(0, 50));
                     sid = created.id;
                     // Seed empty cache & cancel any background fetch so switching to the new session never races with stream completion
                     await qc.cancelQueries({ queryKey: ["ai-chat-messages", sid] });
@@ -808,6 +846,7 @@ export function AssistantPage() {
                                     dedupeMessages([...prev, res.user_message, res.assistant_message]),
                             );
                             setLiveStream(null);
+                            hapticTap("success");
                             if (
                                 mobilePrefs.voiceReadbackEnabled &&
                                 typeof window !== "undefined" &&
@@ -838,11 +877,13 @@ export function AssistantPage() {
                         } else if (ev.type === "error") {
                             toast.err(ev.message);
                             setLiveStream(null);
+                            hapticTap("error");
                         }
                     },
                     ctrl.signal,
                     pinnedModules,
                     taskMode,
+                    attachmentIds,
                 );
             } catch (err) {
                 if (!ctrl.signal.aborted) {
@@ -863,6 +904,7 @@ export function AssistantPage() {
             qc,
             selectedProfileId,
             taskMode,
+            uploadedFiles,
         ],
     );
 
@@ -1328,7 +1370,8 @@ export function AssistantPage() {
         </div>
     );
 
-    const canSend = inputText.trim().length > 0 && liveStream === null;
+    const canSend =
+        (inputText.trim().length > 0 || uploadedFiles.length > 0) && liveStream === null && !isUploadingFile;
 
     return (
         <div className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-canvas)] lg:gap-3 lg:p-3">
@@ -1347,15 +1390,14 @@ export function AssistantPage() {
                             <span className="hidden sm:inline">Home</span>
                         </Link>
 
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            hapticStyle="light"
                             onClick={() => {
-                                hapticTap("light");
                                 dismissMobileKeyboard();
                                 setConfirmDeleteId(null);
                                 setMobileDrawerOpen(true);
                             }}
-                            aria-label="Chat history"
+                            ariaLabel="Chat history"
                             title="Chat history"
                             className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                         >
@@ -1365,18 +1407,20 @@ export function AssistantPage() {
                                     {sessions.length > 9 ? "9+" : sessions.length}
                                 </span>
                             )}
-                        </button>
+                        </HapticTapButton>
 
                         <div className="relative min-w-0 max-w-full">
-                            <button
-                                type="button"
+                            <HapticTapButton
+                                hapticStyle="light"
                                 onClick={() => setModelMenuOpen((v) => !v)}
+                                ariaExpanded={modelMenuOpen}
+                                ariaLabel="Switch AI model"
                                 className="inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 px-2.5 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-9 sm:px-3 sm:text-[12.5px]"
                             >
                                 <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                                 <span className="truncate">{activeModelLabel}</span>
                                 <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                            </button>
+                            </HapticTapButton>
 
                             {modelMenuOpen && (
                                 <>
@@ -1540,11 +1584,11 @@ export function AssistantPage() {
                             </button>
                         )}
 
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            hapticStyle="light"
                             onClick={() => setMemoryOpen(true)}
                             title="Neural Core, Vector DB & Memory"
-                            aria-label="Neural Core, Vector DB and Memory"
+                            ariaLabel="Neural Core, Vector DB and Memory"
                             className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:h-9 sm:w-auto sm:gap-1.5 sm:border sm:border-[var(--border-subtle)] sm:bg-[var(--bg-surface)] sm:px-3 sm:text-[12px] sm:font-semibold sm:text-[var(--text-primary)] sm:hover:border-[var(--accent)]/60"
                         >
                             <Brain className="h-[17px] w-[17px] text-[var(--accent)] sm:h-3.5 sm:w-3.5" />
@@ -1554,17 +1598,17 @@ export function AssistantPage() {
                                     {memories.length}
                                 </span>
                             )}
-                        </button>
+                        </HapticTapButton>
 
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            hapticStyle="medium"
                             onClick={() => createSessionMut.mutate()}
                             title="New Chat"
-                            aria-label="New Chat"
+                            ariaLabel="New Chat"
                             className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
                         >
                             <SquarePen className="h-[17px] w-[17px]" />
-                        </button>
+                        </HapticTapButton>
 
                         <button
                             type="button"
@@ -1642,9 +1686,10 @@ export function AssistantPage() {
                                         {(taskMode ? TASK_QUICK_PROMPTS : QUICK_PROMPTS).map((item) => {
                                             const Icon = item.icon;
                                             return (
-                                                <button
+                                                <HapticTapButton
                                                     key={item.title}
-                                                    type="button"
+                                                    scrollSafe
+                                                    hapticStyle="light"
                                                     onClick={() => void handleSend(item.prompt)}
                                                     className={`group flex cursor-pointer flex-col items-start gap-1.5 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/85 p-3 text-left transition hover:border-[var(--accent)]/55 hover:bg-[var(--bg-surface)] active:scale-[0.98] ${
                                                         item.desktopOnly ? "hidden sm:flex" : "flex"
@@ -1659,7 +1704,7 @@ export function AssistantPage() {
                                                             {item.subtitle}
                                                         </div>
                                                     </div>
-                                                </button>
+                                                </HapticTapButton>
                                             );
                                         })}
                                     </div>
@@ -1676,6 +1721,20 @@ export function AssistantPage() {
                                                 "",
                                             )
                                             .trim();
+                                        const uploadBadges: Array<{
+                                            kind: string;
+                                            id: string;
+                                            name: string;
+                                        }> = [];
+                                        const withoutUploads = (cleanUserText || m.content)
+                                            .replace(
+                                                /\[\[upload:([a-z]+)\|([^|\]]+)\|([^\]]+)\]\]\s*/g,
+                                                (_m, kind: string, id: string, name: string) => {
+                                                    uploadBadges.push({ kind, id, name });
+                                                    return "";
+                                                },
+                                            )
+                                            .trim();
                                         return (
                                             <div
                                                 key={m.id}
@@ -1686,7 +1745,9 @@ export function AssistantPage() {
                                                     title="Edit & reuse prompt"
                                                     aria-label="Edit and reuse prompt"
                                                     onClick={() => {
-                                                        setInputText(cleanUserText || m.content);
+                                                        setInputText(
+                                                            withoutUploads || cleanUserText || m.content,
+                                                        );
                                                         window.setTimeout(
                                                             () => textareaRef.current?.focus(),
                                                             20,
@@ -1696,8 +1757,47 @@ export function AssistantPage() {
                                                 >
                                                     <Pencil className="h-3.5 w-3.5" />
                                                 </button>
-                                                <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
-                                                    {cleanUserText || m.content}
+                                                <div className="flex max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[75%]">
+                                                    {uploadBadges.length > 0 && (
+                                                        <div className="flex flex-wrap justify-end gap-1.5">
+                                                            {uploadBadges.map((u) =>
+                                                                u.kind === "image" ? (
+                                                                    <a
+                                                                        key={u.id}
+                                                                        href={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
+                                                                        target="_blank"
+                                                                        rel="noopener noreferrer"
+                                                                        className="block overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
+                                                                    >
+                                                                        <img
+                                                                            src={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
+                                                                            alt={u.name}
+                                                                            loading="lazy"
+                                                                            className="max-h-44 max-w-[220px] object-cover"
+                                                                        />
+                                                                    </a>
+                                                                ) : (
+                                                                    <a
+                                                                        key={u.id}
+                                                                        href={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
+                                                                        target="_blank"
+                                                                        rel="noopener noreferrer"
+                                                                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-2xs transition hover:border-[var(--accent)]/60"
+                                                                    >
+                                                                        <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                                                        <span className="max-w-[180px] truncate">
+                                                                            {u.name}
+                                                                        </span>
+                                                                    </a>
+                                                                ),
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                    {withoutUploads && (
+                                                        <div className="rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:px-4 sm:text-[14px]">
+                                                            {withoutUploads}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         );
@@ -1804,13 +1904,58 @@ export function AssistantPage() {
                                             messages[messages.length - 1]?.content
                                                 .replace(/^\[Page context:[^\]]+\]\s*/i, "")
                                                 .trim() === liveStream.userText.trim()
-                                        ) && (
-                                            <div className="flex justify-end">
-                                                <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:max-w-[75%] sm:px-4 sm:text-[14px]">
-                                                    {liveStream.userText}
-                                                </div>
-                                            </div>
-                                        )}
+                                        ) &&
+                                            (() => {
+                                                const liveUploads: Array<{
+                                                    kind: string;
+                                                    id: string;
+                                                    name: string;
+                                                }> = [];
+                                                const liveCaption = liveStream.userText
+                                                    .replace(
+                                                        /\[\[upload:([a-z]+)\|([^|\]]+)\|([^\]]+)\]\]\s*/g,
+                                                        (_m, kind: string, id: string, name: string) => {
+                                                            liveUploads.push({ kind, id, name });
+                                                            return "";
+                                                        },
+                                                    )
+                                                    .trim();
+                                                return (
+                                                    <div className="flex justify-end">
+                                                        <div className="flex max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[75%]">
+                                                            {liveUploads.length > 0 && (
+                                                                <div className="flex flex-wrap justify-end gap-1.5">
+                                                                    {liveUploads.map((u) =>
+                                                                        u.kind === "image" ? (
+                                                                            <img
+                                                                                key={u.id}
+                                                                                src={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
+                                                                                alt={u.name}
+                                                                                className="max-h-44 max-w-[220px] rounded-2xl border border-[var(--border-subtle)] object-cover shadow-xs"
+                                                                            />
+                                                                        ) : (
+                                                                            <span
+                                                                                key={u.id}
+                                                                                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)]"
+                                                                            >
+                                                                                <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                                                                <span className="max-w-[180px] truncate">
+                                                                                    {u.name}
+                                                                                </span>
+                                                                            </span>
+                                                                        ),
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                            {liveCaption && (
+                                                                <div className="rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:px-4 sm:text-[14px]">
+                                                                    {liveCaption}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
 
                                         <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
                                             <div className="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)] sm:flex">
@@ -1883,8 +2028,8 @@ export function AssistantPage() {
                     {/* Floating Jump-to-Latest Pill */}
                     {showJumpBottom && (
                         <div className="pointer-events-none absolute inset-x-0 bottom-[106px] z-20 flex justify-center">
-                            <button
-                                type="button"
+                            <HapticTapButton
+                                hapticStyle="light"
                                 onClick={() => {
                                     scrollContainerRef.current?.scrollTo({
                                         top: scrollContainerRef.current.scrollHeight,
@@ -1896,7 +2041,7 @@ export function AssistantPage() {
                             >
                                 <ArrowDown className="h-3.5 w-3.5" />
                                 <span>Jump to latest</span>
-                            </button>
+                            </HapticTapButton>
                         </div>
                     )}
 
@@ -1942,6 +2087,12 @@ export function AssistantPage() {
                         onStopVoice={stopVoiceRecording}
                         onStopStream={stopStreaming}
                         onSubmit={(override) => void handleSend(override)}
+                        uploadedFiles={uploadedFiles}
+                        isUploadingFile={isUploadingFile}
+                        onUploadFiles={(files) => void handleUploadFiles(files)}
+                        onRemoveUpload={(id) =>
+                            setUploadedFiles((prev) => prev.filter((u) => u.upload_id !== id))
+                        }
                         usageSlot={
                             <AssistantUsageRing
                                 messages={messages}

@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 
-use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, HeaderName};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -29,9 +29,9 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use sentinel_application::{
     AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
-    AudioTranscriptionResult, ExecuteAgentActionRequest, ImportMarkdownModuleRequest,
-    SaveAiMemoryRequest, SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
-    strip_markdown_for_speech,
+    AudioTranscriptionResult, ChatUploadMeta, ExecuteAgentActionRequest,
+    ImportMarkdownModuleRequest, SaveAiMemoryRequest, SaveAiModelProfileRequest,
+    SaveMemoryModuleRequest, UpdateAiConfigRequest, strip_markdown_for_speech,
 };
 use sentinel_core::{CommandRequest, CorrelationId, ResourceId, ResourceKind};
 use sentinel_storage::{
@@ -75,6 +75,11 @@ pub fn ai_router() -> Router<ApiState> {
             "/ai/chat/sessions/{id}/stream",
             post(post_chat_message_stream),
         )
+        .route(
+            "/ai/chat/uploads",
+            post(post_chat_upload).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route("/ai/chat/uploads/{upload_id}", get(get_chat_upload))
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
         .route("/ai/transcribe", post(post_transcribe_audio))
         .route("/ai/knowledge/stats", get(get_ai_knowledge_stats))
@@ -498,6 +503,77 @@ struct SendChatMessageBody {
     pinned_modules: Vec<String>,
     #[serde(default)]
     task_mode: bool,
+    #[serde(default)]
+    attachment_ids: Vec<String>,
+}
+
+async fn post_chat_upload(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    mut multipart: Multipart,
+) -> Result<Json<ChatUploadMeta>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let mut filename = "upload.bin".to_string();
+    let mut mime_type = "application/octet-stream".to_string();
+    let mut bytes: Option<Vec<u8>> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("multipart error: {e}"), corr.clone()))?
+    {
+        if field.name() == Some("file") {
+            if let Some(fn_str) = field.file_name() {
+                filename = fn_str.to_string();
+            }
+            if let Some(ct) = field.content_type() {
+                mime_type = ct.to_string();
+            }
+            let data = field.bytes().await.map_err(|e| {
+                ApiError::bad_request(format!("read upload failed: {e}"), corr.clone())
+            })?;
+            bytes = Some(data.to_vec());
+            break;
+        }
+    }
+
+    let raw = bytes.ok_or_else(|| {
+        ApiError::bad_request("missing 'file' field in multipart upload", corr.clone())
+    })?;
+    let saved = state
+        .app
+        .save_chat_upload(&actor, &filename, &mime_type, raw)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+async fn get_chat_upload(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(upload_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let att = state
+        .app
+        .read_chat_upload(&actor, &upload_id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(ct) = HeaderValue::from_str(&att.meta.mime_type) {
+        resp_headers.insert(CONTENT_TYPE, ct);
+    }
+    resp_headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+    Ok((resp_headers, att.bytes))
 }
 
 async fn post_chat_message(
@@ -517,6 +593,7 @@ async fn post_chat_message(
             body.profile_id.as_deref(),
             &body.pinned_modules,
             body.task_mode,
+            &body.attachment_ids,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
@@ -541,6 +618,7 @@ async fn post_chat_message_stream(
             body.profile_id.as_deref(),
             &body.pinned_modules,
             body.task_mode,
+            &body.attachment_ids,
             tx,
         )
         .await;
@@ -813,6 +891,7 @@ async fn post_shortcut_ask(
             body.profile_id.as_deref(),
             &[],
             body.task_mode,
+            &[],
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;

@@ -46,8 +46,10 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
+import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { renderExtendedToolWidget } from "./AssistantWidgetsExt";
+import { HapticTapButton } from "./ui";
 
 interface CameraEventCardData {
     event_id?: string;
@@ -1761,6 +1763,86 @@ function TelemetrySummaryCard({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function BatchApprovePendingBar({
+    pendingTraces,
+    onApproved,
+}: {
+    pendingTraces: AiToolTrace[];
+    onApproved?: () => void;
+}) {
+    const qc = useQueryClient();
+    const [running, setRunning] = useState(false);
+    const [doneCount, setDoneCount] = useState<number | null>(null);
+
+    if (pendingTraces.length < 2) return null;
+
+    const handleApproveAll = async () => {
+        if (running || doneCount !== null) return;
+        setRunning(true);
+        let okCount = 0;
+        try {
+            for (const tr of pendingTraces) {
+                const r = tr.result ?? {};
+                const toolName = typeof r.tool_name === "string" ? r.tool_name : tr.tool;
+                const args = (r.arguments as Record<string, unknown> | undefined) ?? tr.arguments ?? {};
+                const res = await api.executeAgentAction(toolName, args);
+                if (!res.error) okCount += 1;
+            }
+            setDoneCount(okCount);
+            hapticTap("success");
+            toast.ok(`Executed ${okCount}/${pendingTraces.length} approved actions`);
+            void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["uptime-summary"] });
+            void qc.invalidateQueries({ queryKey: ["ai-knowledge-stats"] });
+            onApproved?.();
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Batch execution failed");
+        } finally {
+            setRunning(false);
+        }
+    };
+
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/35 px-3.5 py-2">
+            <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                <ListChecks className="h-4 w-4 text-[var(--accent)]" />
+                <span>
+                    {doneCount !== null
+                        ? `Completed ${doneCount}/${pendingTraces.length} planned actions`
+                        : `${pendingTraces.length} guarded actions ready to run`}
+                </span>
+            </span>
+            {doneCount === null ? (
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="medium"
+                    disabled={running}
+                    onClick={() => void handleApproveAll()}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                >
+                    {running ? (
+                        <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>Running all…</span>
+                        </>
+                    ) : (
+                        <>
+                            <Check className="h-3.5 w-3.5" />
+                            <span>Approve All ({pendingTraces.length})</span>
+                        </>
+                    )}
+                </HapticTapButton>
+            ) : (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[var(--status-ok)]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>All Done</span>
+                </span>
+            )}
+        </div>
+    );
+}
+
 export function AssistantRichCards({
     traces,
     onOpenMemory,
@@ -1772,6 +1854,9 @@ export function AssistantRichCards({
 }) {
     if (!traces || traces.length === 0) return null;
 
+    const pendingTraces = traces.filter(
+        (tr) => tr.status === "pending_approval" || tr.result?.pending_approval === true,
+    );
     const cards: React.ReactNode[] = [];
 
     traces.forEach((tr, idx) => {
@@ -1892,5 +1977,12 @@ export function AssistantRichCards({
     });
 
     if (cards.length === 0) return null;
-    return <div className="space-y-2.5 pt-1">{cards}</div>;
+    return (
+        <div className="space-y-2.5 pt-1">
+            {pendingTraces.length >= 2 && (
+                <BatchApprovePendingBar pendingTraces={pendingTraces} onApproved={onApproved} />
+            )}
+            {cards}
+        </div>
+    );
 }

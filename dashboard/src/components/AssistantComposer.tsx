@@ -8,6 +8,7 @@ import {
     Brain,
     Camera,
     Database,
+    FileText,
     Gauge,
     Home,
     ListChecks,
@@ -16,6 +17,7 @@ import {
     MicOff,
     Moon,
     Network,
+    Paperclip,
     Pin,
     Plus,
     Server,
@@ -28,13 +30,22 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { runbookApi } from "../api/runbookApi";
-import { Kbd } from "./ui";
+import { HapticTapButton, Kbd } from "./ui";
 
 export interface AttachedContextChip {
     id: string;
     kind: "runbook" | "telemetry" | "module";
     label: string;
     slug?: string;
+}
+
+export interface UploadedChatFileChip {
+    upload_id: string;
+    filename: string;
+    mime_type: string;
+    kind: "image" | "pdf" | "text";
+    byte_size: number;
+    preview_url: string;
 }
 
 interface SlashCommandItem {
@@ -61,6 +72,22 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
         description: "Host CPU/RAM, WAN throughput, Wi-Fi 7 APs, PoE & UPS",
         prompt: "Give me a live Prometheus Telemetry health report across compute hosts, WAN, Wi-Fi 7 APs, PoE draw, and UPS.",
         icon: Gauge,
+        autoSend: true,
+    },
+    {
+        command: "/diagnose",
+        label: "5-Layer Infra Diagnosis",
+        description: "Parallel sweep: Uptime, Telemetry, Loki errors, UniFi & Proxmox",
+        prompt: "Run diagnose_infrastructure for a full 5-layer health score and root-cause check across Uptime, Prometheus Telemetry, Loki error logs, UniFi, and Proxmox.",
+        icon: Activity,
+        autoSend: true,
+    },
+    {
+        command: "/proxmox",
+        label: "Proxmox Cluster & VMs",
+        description: "Inspect Proxmox nodes, VMs, LXCs, storage pools & backup tasks",
+        prompt: "Check Proxmox VE cluster status, running VMs/LXCs, storage pools, and recent backup tasks.",
+        icon: Server,
         autoSend: true,
     },
     {
@@ -162,12 +189,16 @@ export interface AssistantComposerProps {
     isListening: boolean;
     isTranscribing: boolean;
     recordingSecs: number;
-    onVoicePointerDown: (e: React.PointerEvent<HTMLButtonElement>) => void;
-    onVoicePointerUp: (e: React.PointerEvent<HTMLButtonElement>) => void;
+    onVoicePointerDown: (e: React.PointerEvent<HTMLElement>) => void;
+    onVoicePointerUp: (e: React.PointerEvent<HTMLElement>) => void;
     onToggleVoice: () => void;
     onStopVoice: () => void;
     onStopStream: () => void;
     onSubmit: (overrideText?: string) => void;
+    uploadedFiles?: UploadedChatFileChip[];
+    isUploadingFile?: boolean;
+    onUploadFiles?: (files: FileList | File[]) => void;
+    onRemoveUpload?: (uploadId: string) => void;
     usageSlot?: ReactNode;
 }
 
@@ -194,13 +225,19 @@ export function AssistantComposer({
     onStopVoice,
     onStopStream,
     onSubmit,
+    uploadedFiles = [],
+    isUploadingFile = false,
+    onUploadFiles,
+    onRemoveUpload,
     usageSlot,
 }: AssistantComposerProps) {
     const [contextMenuOpen, setContextMenuOpen] = useState(false);
     const [slashMenuForced, setSlashMenuForced] = useState(false);
     const [highlightIdx, setHighlightIdx] = useState(0);
     const [contextFilter, setContextFilter] = useState("");
+    const [dragOver, setDragOver] = useState(false);
     const containerRef = useRef<HTMLDivElement | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     const { data: runbookData } = useQuery({
         queryKey: ["runbook-pages", "composer-picker"],
@@ -441,10 +478,95 @@ export function AssistantComposer({
 
             {/* Main Unified Composer Pill (div instead of form so iOS skips prev/next form-accessory navigation) */}
             <div
+                onDragOver={(e) => {
+                    if (!onUploadFiles) return;
+                    e.preventDefault();
+                    setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                    if (!onUploadFiles) return;
+                    e.preventDefault();
+                    setDragOver(false);
+                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                        onUploadFiles(e.dataTransfer.files);
+                    }
+                }}
                 className={`mx-auto w-full max-w-3xl rounded-[24px] border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
-                    taskMode ? "border-[var(--accent)]/55" : "border-[var(--border-subtle)]"
+                    dragOver
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]/20"
+                        : taskMode
+                          ? "border-[var(--accent)]/55"
+                          : "border-[var(--border-subtle)]"
                 }`}
             >
+                {onUploadFiles && (
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*,.pdf,.md,.txt,.json,.yaml,.yml,.toml,.log,.csv"
+                        className="hidden"
+                        onChange={(e) => {
+                            if (e.target.files && e.target.files.length > 0) {
+                                onUploadFiles(e.target.files);
+                                e.target.value = "";
+                            }
+                        }}
+                    />
+                )}
+
+                {/* Uploaded Photos / PDFs / Files Strip */}
+                {(uploadedFiles.length > 0 || isUploadingFile) && (
+                    <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)]/60 px-3 pt-2.5 pb-2">
+                        {uploadedFiles.map((f) => (
+                            <div
+                                key={f.upload_id}
+                                className="group relative flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 py-1 pr-2 pl-1.5 shadow-2xs"
+                            >
+                                {f.kind === "image" ? (
+                                    <img
+                                        src={f.preview_url}
+                                        alt={f.filename}
+                                        className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                                    />
+                                ) : (
+                                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <FileText className="h-4 w-4" />
+                                    </span>
+                                )}
+                                <div className="min-w-0 max-w-[145px]">
+                                    <div className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                        {f.filename}
+                                    </div>
+                                    <div className="font-mono text-[10px] uppercase tabular-nums text-[var(--text-muted)]">
+                                        {f.kind} ·{" "}
+                                        {f.byte_size >= 1_048_576
+                                            ? `${(f.byte_size / 1_048_576).toFixed(1)}MB`
+                                            : `${Math.max(1, Math.round(f.byte_size / 1024))}KB`}
+                                    </div>
+                                </div>
+                                {onRemoveUpload && (
+                                    <button
+                                        type="button"
+                                        onClick={() => onRemoveUpload(f.upload_id)}
+                                        aria-label={`Remove ${f.filename}`}
+                                        className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                        <X className="h-3 w-3" />
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                        {isUploadingFile && (
+                            <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-2 text-[11.5px] text-[var(--text-muted)]">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                <span>Uploading…</span>
+                            </span>
+                        )}
+                    </div>
+                )}
+
                 {/* Attached Context Chips */}
                 {hasAttachments && (
                     <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)]/60 px-3 pt-2 pb-1.5">
@@ -530,7 +652,21 @@ export function AssistantComposer({
                                 onSubmit();
                             }
                         }}
-                        placeholder={taskMode ? "Describe a multi-step task…" : "Message Sentinel…"}
+                        onPaste={(e) => {
+                            if (!onUploadFiles) return;
+                            const items = Array.from(e.clipboardData?.files ?? []);
+                            if (items.length > 0) {
+                                e.preventDefault();
+                                onUploadFiles(items);
+                            }
+                        }}
+                        placeholder={
+                            uploadedFiles.length > 0
+                                ? "Add a note (e.g. “add this manual to the House Registry”)…"
+                                : taskMode
+                                  ? "Describe a multi-step task…"
+                                  : "Message Sentinel…"
+                        }
                         className="sentinel-bare-input max-h-36 min-h-[26px] w-full resize-none border-0 bg-transparent text-[16px] leading-[1.45] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:max-h-40 sm:text-[14px]"
                     />
                 </div>
@@ -538,14 +674,28 @@ export function AssistantComposer({
                 {/* Bottom Action Toolbar */}
                 <div className="flex items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
                     <div className="flex items-center gap-0.5 sm:gap-1">
-                        <button
-                            type="button"
+                        {onUploadFiles && (
+                            <HapticTapButton
+                                hapticStyle="light"
+                                disabled={isUploadingFile}
+                                onClick={() => fileInputRef.current?.click()}
+                                title="Upload photo, PDF manual, or file (Camera / Photo Library / Files)"
+                                ariaLabel="Upload photo or PDF"
+                                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
+                            >
+                                <Paperclip className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                <span className="hidden sm:inline">Upload</span>
+                            </HapticTapButton>
+                        )}
+
+                        <HapticTapButton
+                            hapticStyle="light"
                             onClick={() => {
                                 setSlashMenuForced(false);
                                 setContextMenuOpen((v) => !v);
                             }}
                             title="Attach Runbook page, Telemetry, or Memory module"
-                            aria-label="Attach context"
+                            ariaLabel="Attach context"
                             className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
                                 contextMenuOpen
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -554,16 +704,16 @@ export function AssistantComposer({
                         >
                             <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                             <span className="hidden sm:inline">Context</span>
-                        </button>
+                        </HapticTapButton>
 
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            hapticStyle="light"
                             onClick={() => {
                                 setContextMenuOpen(false);
                                 setSlashMenuForced((v) => !v);
                             }}
                             title="Browse Agent Slash Commands (/)"
-                            aria-label="Slash commands"
+                            ariaLabel="Slash commands"
                             className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
                                 showSlashMenu
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -572,13 +722,13 @@ export function AssistantComposer({
                         >
                             <Slash className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                             <span className="hidden sm:inline">Commands</span>
-                        </button>
+                        </HapticTapButton>
 
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            hapticStyle="medium"
                             onClick={onToggleTaskMode}
-                            aria-pressed={taskMode}
                             title="Autonomous multi-step Task Mode"
+                            ariaLabel="Toggle Task Mode"
                             className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
                                 taskMode
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -587,7 +737,7 @@ export function AssistantComposer({
                         >
                             <ListChecks className="h-3.5 w-3.5" />
                             <span>Task</span>
-                        </button>
+                        </HapticTapButton>
                     </div>
 
                     <div className="flex items-center gap-1">
@@ -599,14 +749,14 @@ export function AssistantComposer({
                         </span>
 
                         {speechSupported && (
-                            <button
-                                type="button"
+                            <HapticTapButton
+                                hapticStyle="medium"
                                 disabled={isTranscribing}
                                 onPointerDown={onVoicePointerDown}
                                 onPointerUp={onVoicePointerUp}
                                 onClick={onToggleVoice}
                                 title="Voice input"
-                                aria-label={isListening ? "Stop voice input" : "Voice input"}
+                                ariaLabel={isListening ? "Stop voice input" : "Voice input"}
                                 className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
                                     isListening
                                         ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)]"
@@ -620,24 +770,24 @@ export function AssistantComposer({
                                 ) : (
                                     <Mic className="h-4 w-4" />
                                 )}
-                            </button>
+                            </HapticTapButton>
                         )}
 
                         {isStreaming ? (
-                            <button
-                                type="button"
+                            <HapticTapButton
+                                hapticStyle="medium"
                                 onClick={onStopStream}
-                                aria-label="Stop response"
+                                ariaLabel="Stop response"
                                 className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
                             >
                                 <Square className="h-3.5 w-3.5 fill-current" />
-                            </button>
+                            </HapticTapButton>
                         ) : (
-                            <button
-                                type="button"
+                            <HapticTapButton
+                                hapticStyle="medium"
                                 disabled={!canSend}
                                 onClick={() => onSubmit()}
-                                aria-label="Send message"
+                                ariaLabel="Send message"
                                 className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                     canSend
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs hover:brightness-110"
@@ -645,7 +795,7 @@ export function AssistantComposer({
                                 }`}
                             >
                                 <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
-                            </button>
+                            </HapticTapButton>
                         )}
                     </div>
                 </div>
