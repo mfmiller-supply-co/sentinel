@@ -734,6 +734,14 @@ impl AppService {
 
             "cancel_timer" => self.ai_cancel_one_shot_timer(actor, args).await,
 
+            "save_routine" => self.ai_save_routine(actor, args).await,
+
+            "list_routines" => self.ai_list_routines().await,
+
+            "run_routine" => self.ai_run_routine(actor, args).await,
+
+            "delete_routine" => self.ai_delete_routine(args).await,
+
             "create_automation_recipe" => {
                 let rule_name = args
                     .get("name")
@@ -1951,6 +1959,65 @@ pub fn extended_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "timer_id": { "type": "string" },
                     "query": { "type": "string", "description": "Optional label/room match if timer_id is unknown (e.g. 'Master')." }
+                }
+            }
+        }),
+        json!({
+            "name": "save_routine",
+            "description": "Save or update a reusable multi-step household routine (e.g. 'Goodnight', 'Movie Night', 'Morning') combining instant safe home actions and optional delayed one-shot timer steps.",
+            "parameters": {
+                "type": "object",
+                "required": ["name", "steps"],
+                "properties": {
+                    "name": { "type": "string", "description": "Human-friendly routine name, e.g. 'Goodnight'." },
+                    "description": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of safe home steps.",
+                        "items": {
+                            "type": "object",
+                            "required": ["tool"],
+                            "properties": {
+                                "tool": {
+                                    "type": "string",
+                                    "enum": ["control_lights", "control_hatch", "control_appliance", "set_thermostat", "activate_unified_scene", "activate_hue_scene", "reminder"]
+                                },
+                                "arguments": { "type": "object" },
+                                "delay_minutes": { "type": "number", "description": "Optional delay in minutes before running this step (0 = immediate)." },
+                                "delay_seconds": { "type": "integer" },
+                                "label": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "list_routines",
+            "description": "List all saved multi-step household routines.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "run_routine",
+            "description": "Run a saved multi-step household routine by name, slug, or routine_id (executes immediate steps now and schedules delayed steps as one-shot timers).",
+            "parameters": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Routine name, slug, or ID." },
+                    "routine_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "delete_routine",
+            "description": "Delete a saved multi-step household routine by routine_id or slug.",
+            "parameters": {
+                "type": "object",
+                "required": ["routine_id"],
+                "properties": {
+                    "routine_id": { "type": "string" },
+                    "slug": { "type": "string" }
                 }
             }
         }),

@@ -29,9 +29,10 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use sentinel_application::{
     AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
-    AudioTranscriptionResult, ChatUploadMeta, ExecuteAgentActionRequest,
-    ImportMarkdownModuleRequest, SaveAiMemoryRequest, SaveAiModelProfileRequest,
-    SaveMemoryModuleRequest, UpdateAiConfigRequest, strip_markdown_for_speech,
+    AudioTranscriptionResult, ChatUploadMeta, ConversationalBriefingConfig,
+    ExecuteAgentActionRequest, ImportMarkdownModuleRequest, SaveAiMemoryRequest,
+    SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
+    strip_markdown_for_speech,
 };
 use sentinel_core::{CommandRequest, CorrelationId, ResourceId, ResourceKind};
 use sentinel_storage::{
@@ -76,6 +77,16 @@ pub fn ai_router() -> Router<ApiState> {
             post(post_chat_message_stream),
         )
         .route(
+            "/ai/chat/sessions/{id}/truncate-from/{message_id}",
+            post(post_truncate_chat_from_message),
+        )
+        .route("/ai/chat/search", get(get_chat_search_api))
+        .route("/ai/chat/pinned", get(get_chat_pinned_api))
+        .route(
+            "/ai/chat/messages/{id}/pin",
+            post(post_pin_chat_message_api),
+        )
+        .route(
             "/ai/chat/uploads",
             post(post_chat_upload).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
@@ -105,6 +116,17 @@ pub fn ai_router() -> Router<ApiState> {
         .route("/ai/timers/{id}/cancel", post(cancel_ai_timer_api))
         .route("/ai/timers/{id}/extend", post(extend_ai_timer_api))
         .route("/ai/timers/{id}/run-now", post(run_ai_timer_now_api))
+        .route(
+            "/ai/routines",
+            get(list_ai_routines_api).post(save_ai_routine_api),
+        )
+        .route("/ai/routines/{id}", delete(delete_ai_routine_api))
+        .route("/ai/routines/{id}/run", post(run_ai_routine_api))
+        .route(
+            "/ai/briefing/schedule",
+            get(get_briefing_schedule_api).put(put_briefing_schedule_api),
+        )
+        .route("/ai/briefing/run-now", post(run_briefing_now_api))
         .route(
             "/ai/preferences",
             get(get_ai_actor_preferences_api).put(put_ai_actor_preferences_api),
@@ -1530,4 +1552,193 @@ async fn run_ai_timer_now_api(
         .map_err(|e| ApiError::from_domain(e, corr.clone()))?
         .ok_or_else(|| ApiError::not_found("timer not found", corr))?;
     Ok(Json(json!({ "ok": true, "timer": rec })))
+}
+
+// ── Household Routines ───────────────────────────────────────────────────────
+
+async fn list_ai_routines_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let routines = state
+        .app
+        .list_routines_api()
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(
+        json!({ "routines": routines, "count": routines.len() }),
+    ))
+}
+
+async fn save_ai_routine_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let out = state.app.ai_save_routine(&actor, &body).await;
+    Ok(Json(out))
+}
+
+async fn delete_ai_routine_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .ai_delete_routine(&json!({ "routine_id": id }))
+        .await;
+    Ok(Json(out))
+}
+
+async fn run_ai_routine_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .ai_run_routine(&actor, &json!({ "routine_id": id }))
+        .await;
+    Ok(Json(out))
+}
+
+// ── Chat Deep Search, Pinning & Edit-Re-run Truncation ───────────────────────
+
+#[derive(Debug, Deserialize)]
+struct ChatSearchQuery {
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn get_chat_search_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(query): Query<ChatSearchQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let q = query.q.unwrap_or_default();
+    let hits = state
+        .app
+        .store()
+        .search_ai_chat_messages(actor.actor_id, &q, query.limit.unwrap_or(25))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    Ok(Json(json!({ "hits": hits, "count": hits.len() })))
+}
+
+async fn get_chat_pinned_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let hits = state
+        .app
+        .store()
+        .list_pinned_ai_chat_messages(actor.actor_id, 50)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr))?;
+    Ok(Json(json!({ "hits": hits, "count": hits.len() })))
+}
+
+#[derive(Debug, Deserialize)]
+struct PinMessageBody {
+    pinned: bool,
+}
+
+async fn post_pin_chat_message_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(body): Json<PinMessageBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .store()
+        .set_ai_chat_message_pinned(actor.actor_id, &id, body.pinned)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("chat message not found", corr))?;
+    Ok(Json(json!({ "ok": true, "message": updated })))
+}
+
+async fn post_truncate_chat_from_message(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path((session_id, message_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let deleted = state
+        .app
+        .store()
+        .truncate_ai_chat_session_from_message(actor.actor_id, &session_id, &message_id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("chat session or message not found", corr))?;
+    Ok(Json(json!({ "ok": true, "deleted_count": deleted })))
+}
+
+// ── Scheduled Conversational Briefings ───────────────────────────────────────
+
+async fn get_briefing_schedule_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<ConversationalBriefingConfig>, ApiError> {
+    let (_actor, _corr) = authenticate(&state, &headers, &method).await?;
+    Ok(Json(state.app.get_conversational_briefing_schedule().await))
+}
+
+async fn put_briefing_schedule_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(cfg): Json<ConversationalBriefingConfig>,
+) -> Result<Json<ConversationalBriefingConfig>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .update_conversational_briefing_schedule(&actor, cfg)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(saved))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RunBriefingBody {
+    slot: Option<String>,
+    send_push: Option<bool>,
+}
+
+async fn run_briefing_now_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    body: Option<Json<RunBriefingBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let slot = body
+        .as_ref()
+        .and_then(|b| b.0.slot.as_deref())
+        .unwrap_or("morning");
+    let send_push = body.as_ref().and_then(|b| b.0.send_push).unwrap_or(false);
+    let out = state
+        .app
+        .run_conversational_briefing_now(&actor, slot, send_push)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
 }

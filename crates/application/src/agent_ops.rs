@@ -22,9 +22,10 @@ use sentinel_core::{
     DomainError, DomainResult, ExecutionPolicy, FailurePolicy, PermissionScope,
 };
 use sentinel_storage::{
-    AiActorPreferenceRecord, AiPendingActionRecord, AiRunbookPatchRevisionRecord,
-    AiScheduledTimerRecord, AiTriageBriefRecord, AuditRecord, NewAiPendingAction,
-    NewAiRunbookPatchRevision, NewAiScheduledTimer, NewAiTriageBrief,
+    AiActorPreferenceRecord, AiPendingActionRecord, AiRoutineRecord, AiRoutineStep,
+    AiRunbookPatchRevisionRecord, AiScheduledTimerRecord, AiTriageBriefRecord, AuditRecord,
+    NewAiPendingAction, NewAiRoutine, NewAiRunbookPatchRevision, NewAiScheduledTimer,
+    NewAiTriageBrief,
 };
 
 use crate::AppService;
@@ -3062,6 +3063,712 @@ impl AppService {
             }
         });
     }
+
+    // ── 9. Reusable Multi-Step Household Routines ────────────────────────────
+
+    pub async fn ai_save_routine(&self, actor: &ActorContext, args: &Value) -> Value {
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            return json!({ "error": "Routine 'name' is required (e.g. 'Goodnight' or 'Movie Night')." });
+        }
+        let slug = args
+            .get("slug")
+            .and_then(Value::as_str)
+            .map(slugify_routine_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| slugify_routine_name(&name));
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let Some(raw_steps) = args.get("steps").and_then(Value::as_array) else {
+            return json!({ "error": "Routine 'steps' array is required with at least one safe home action." });
+        };
+        if raw_steps.is_empty() || raw_steps.len() > 12 {
+            return json!({ "error": "A routine must contain between 1 and 12 steps." });
+        }
+
+        let mut steps = Vec::with_capacity(raw_steps.len());
+        for (idx, raw) in raw_steps.iter().enumerate() {
+            let tool = raw
+                .get("tool")
+                .or_else(|| raw.get("action_tool"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !ALLOWED_TIMER_TOOLS.contains(&tool.as_str()) {
+                return json!({
+                    "error": format!(
+                        "Step {} uses disallowed tool '{}'. Routines only allow safe home actions: {}.",
+                        idx + 1,
+                        tool,
+                        ALLOWED_TIMER_TOOLS.join(", ")
+                    )
+                });
+            }
+            let arguments = raw
+                .get("arguments")
+                .or_else(|| raw.get("action_args"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let delay_secs = raw
+                .get("delay_seconds")
+                .and_then(Value::as_i64)
+                .or_else(|| {
+                    raw.get("delay_minutes")
+                        .and_then(Value::as_f64)
+                        .map(|m| (m * 60.0).round() as i64)
+                })
+                .unwrap_or(0)
+                .clamp(0, 86_400) as i32;
+            let label = raw
+                .get("label")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            steps.push(AiRoutineStep {
+                tool,
+                arguments,
+                delay_seconds: delay_secs,
+                label,
+            });
+        }
+
+        match self
+            .store()
+            .upsert_ai_routine(NewAiRoutine {
+                actor_id: actor.actor_id.to_string(),
+                slug,
+                name: name.clone(),
+                description,
+                steps,
+            })
+            .await
+        {
+            Ok(rec) => {
+                let immediate_cnt = rec.steps.iter().filter(|s| s.delay_seconds == 0).count();
+                let delayed_cnt = rec.steps.len().saturating_sub(immediate_cnt);
+                json!({
+                    "ok": true,
+                    "routine": rec,
+                    "summary": format!(
+                        "Saved routine '{}' ({} immediate step{}, {} delayed)",
+                        name,
+                        immediate_cnt,
+                        if immediate_cnt == 1 { "" } else { "s" },
+                        delayed_cnt
+                    ),
+                })
+            }
+            Err(e) => json!({ "error": format!("Failed to save routine: {e}") }),
+        }
+    }
+
+    pub async fn ai_list_routines(&self) -> Value {
+        match self.store().list_ai_routines(50).await {
+            Ok(routines) => json!({
+                "ok": true,
+                "count": routines.len(),
+                "routines": routines,
+            }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    pub async fn ai_run_routine(&self, actor: &ActorContext, args: &Value) -> Value {
+        let key = args
+            .get("routine_id")
+            .or_else(|| args.get("slug"))
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if key.is_empty() {
+            return json!({ "error": "Provide routine_id, slug, or name to run." });
+        }
+
+        let found = match self.store().get_ai_routine_by_id_or_slug(key).await {
+            Ok(Some(r)) => Some(r),
+            Ok(None) => {
+                let lower = key.to_ascii_lowercase();
+                let slug_try = slugify_routine_name(key);
+                self.store()
+                    .list_ai_routines(50)
+                    .await
+                    .ok()
+                    .and_then(|list| {
+                        list.into_iter().find(|r| {
+                            r.slug == slug_try
+                                || r.name.to_ascii_lowercase() == lower
+                                || r.name.to_ascii_lowercase().contains(&lower)
+                        })
+                    })
+            }
+            Err(e) => return json!({ "error": e.to_string() }),
+        };
+
+        let Some(routine) = found else {
+            return json!({ "error": format!("No saved routine matching '{key}'.") });
+        };
+
+        let mut executed = Vec::new();
+        let mut scheduled_timers = Vec::new();
+
+        for step in &routine.steps {
+            if !ALLOWED_TIMER_TOOLS.contains(&step.tool.as_str()) {
+                continue;
+            }
+            let step_label = step
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("{} · {}", routine.name, step.tool));
+
+            if step.delay_seconds > 0 {
+                let timer_args = json!({
+                    "duration_seconds": step.delay_seconds,
+                    "label": step_label,
+                    "action_tool": step.tool,
+                    "action_args": step.arguments,
+                });
+                let res = self.ai_schedule_one_shot_timer(actor, &timer_args).await;
+                if let Some(t) = res.get("timer") {
+                    scheduled_timers.push(t.clone());
+                }
+                executed.push(json!({
+                    "tool": step.tool,
+                    "label": step_label,
+                    "delay_seconds": step.delay_seconds,
+                    "status": if res.get("ok").and_then(Value::as_bool) == Some(true) { "scheduled" } else { "error" },
+                    "summary": res.get("summary").or_else(|| res.get("error")).cloned().unwrap_or(Value::Null),
+                }));
+            } else if step.tool == "reminder" {
+                let msg = step
+                    .arguments
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&step_label);
+                let _ = self
+                    .dispatch_household_push(&PushNotificationPayload {
+                        title: format!("Sentinel Routine · {}", routine.name),
+                        body: msg.to_string(),
+                        url: "/assistant".into(),
+                        tag: format!("sentinel-routine-{}", routine.id),
+                        badge_increment: 1,
+                        image: None,
+                        event_type: Some("ai.routine.reminder".into()),
+                        resource_id: None,
+                        actions: Vec::new(),
+                    })
+                    .await;
+                executed.push(json!({
+                    "tool": "reminder",
+                    "label": step_label,
+                    "delay_seconds": 0,
+                    "status": "ok",
+                    "summary": msg,
+                }));
+            } else {
+                let res = Box::pin(self.execute_agent_tool(
+                    actor,
+                    "routine",
+                    &step.tool,
+                    &step.arguments,
+                    true,
+                    true,
+                    Some(&step_label),
+                    &None,
+                ))
+                .await;
+                let has_err = res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                executed.push(json!({
+                    "tool": step.tool,
+                    "label": step_label,
+                    "delay_seconds": 0,
+                    "status": if has_err { "error" } else { "ok" },
+                    "summary": res
+                        .get("summary")
+                        .or_else(|| res.get("error"))
+                        .cloned()
+                        .unwrap_or_else(|| json!(step_label)),
+                }));
+            }
+        }
+
+        let updated = self
+            .store()
+            .record_ai_routine_run(&routine.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(routine);
+
+        self.record_agent_audit(
+            actor,
+            "ai.routine.run",
+            "ai_routine",
+            Some(updated.id.clone()),
+            "ok",
+            json!({
+                "name": updated.name,
+                "steps_executed": executed.len(),
+                "timers_scheduled": scheduled_timers.len(),
+            }),
+        )
+        .await;
+
+        json!({
+            "ok": true,
+            "routine": updated,
+            "executed_steps": executed,
+            "scheduled_timers": scheduled_timers,
+            "summary": format!(
+                "Ran routine '{}' ({} step{}, {} timer{} scheduled)",
+                updated.name,
+                executed.len(),
+                if executed.len() == 1 { "" } else { "s" },
+                scheduled_timers.len(),
+                if scheduled_timers.len() == 1 { "" } else { "s" }
+            ),
+        })
+    }
+
+    pub async fn ai_delete_routine(&self, args: &Value) -> Value {
+        let key = args
+            .get("routine_id")
+            .or_else(|| args.get("slug"))
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if key.is_empty() {
+            return json!({ "error": "Provide routine_id or slug to delete." });
+        }
+        match self.store().delete_ai_routine(key).await {
+            Ok(true) => {
+                json!({ "ok": true, "deleted": key, "summary": format!("Deleted routine '{key}'.") })
+            }
+            Ok(false) => json!({ "error": format!("No routine matching '{key}'.") }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    pub async fn list_routines_api(&self) -> DomainResult<Vec<AiRoutineRecord>> {
+        self.store()
+            .list_ai_routines(50)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    // ── 10. Scheduled Conversational Briefings ───────────────────────────────
+
+    pub async fn get_conversational_briefing_schedule(&self) -> ConversationalBriefingConfig {
+        self.store()
+            .get_preference(CONVERSATIONAL_BRIEFING_PREF_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<ConversationalBriefingConfig>(v).ok())
+            .unwrap_or_default()
+    }
+
+    pub async fn update_conversational_briefing_schedule(
+        &self,
+        actor: &ActorContext,
+        mut cfg: ConversationalBriefingConfig,
+    ) -> DomainResult<ConversationalBriefingConfig> {
+        cfg.morning_time = normalize_hhmm(&cfg.morning_time, "07:00");
+        cfg.evening_time = normalize_hhmm(&cfg.evening_time, "21:00");
+        cfg.actor_id = Some(actor.actor_id.to_string());
+        let val = serde_json::to_value(&cfg)
+            .map_err(|e| DomainError::Internal(format!("serialize briefing config: {e}")))?;
+        self.store()
+            .set_preference(CONVERSATIONAL_BRIEFING_PREF_KEY.to_string(), val)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        Ok(cfg)
+    }
+
+    pub async fn run_conversational_briefing_now(
+        &self,
+        actor: &ActorContext,
+        slot: &str,
+        send_push: bool,
+    ) -> DomainResult<Value> {
+        let local_now = Local::now();
+        let date_label = local_now.format("%b %-d").to_string();
+        let slot_label = if slot.eq_ignore_ascii_case("evening") {
+            "Evening Briefing"
+        } else {
+            "Daily Briefing"
+        };
+        let session_title = format!("{slot_label} · {date_label}");
+
+        // Gather live grounded household + infra telemetry concurrently
+        let since_12h = (Utc::now() - ChronoDuration::hours(12)).timestamp_millis();
+        let (resources_res, captions_res, uptime_res, timers_res, routines_res) = tokio::join!(
+            self.store().list_resources(),
+            self.store()
+                .list_camera_event_captions(None, Some(since_12h), None, 12),
+            self.store().list_uptime_monitors(),
+            self.store().list_ai_scheduled_timers(false, 10),
+            self.store().list_ai_routines(10),
+        );
+
+        let resources = resources_res.unwrap_or_default();
+        let captions = captions_res.unwrap_or_default();
+        let monitors = uptime_res.unwrap_or_default();
+        let timers = timers_res.unwrap_or_default();
+        let routines = routines_res.unwrap_or_default();
+
+        let mut lights_on = Vec::new();
+        let mut thermostats = Vec::new();
+        for r in &resources {
+            match r.kind {
+                sentinel_core::ResourceKind::Light => {
+                    if r.state.get("on").and_then(Value::as_bool) == Some(true) {
+                        lights_on.push(r.name.clone());
+                    }
+                }
+                sentinel_core::ResourceKind::Thermostat => {
+                    let curr = r
+                        .state
+                        .get("current_temperature_f")
+                        .or_else(|| r.state.get("temperature_f"))
+                        .and_then(Value::as_f64);
+                    let target = r.state.get("target_temperature_f").and_then(Value::as_f64);
+                    if let Some(c) = curr {
+                        let line = if let Some(t) = target {
+                            format!("{}: {:.0}°F (set {:.0}°F)", r.name, c, t)
+                        } else {
+                            format!("{}: {:.0}°F", r.name, c)
+                        };
+                        thermostats.push(line);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Check latest uptime status quickly
+        let mut down_monitors = Vec::new();
+        for m in monitors.iter().filter(|m| m.enabled) {
+            if let Ok(checks) = self
+                .store()
+                .list_recent_uptime_checks(m.id.clone(), 1)
+                .await
+                && let Some(last) = checks.first()
+                && last.status != "up"
+            {
+                down_monitors.push(format!("{} ({})", m.name, last.status));
+            }
+        }
+
+        let mut md = format!(
+            "Good {}! Here is your live **{}** for {}.\n\n",
+            if slot.eq_ignore_ascii_case("evening") {
+                "evening"
+            } else {
+                "morning"
+            },
+            slot_label,
+            local_now.format("%A, %B %-d at %-I:%M %p")
+        );
+
+        md.push_str("### Home & Climate\n");
+        if lights_on.is_empty() {
+            md.push_str("- **Lights:** All tracked lights are currently off.\n");
+        } else {
+            let preview: Vec<String> = lights_on.iter().take(6).cloned().collect();
+            let extra = lights_on.len().saturating_sub(preview.len());
+            if extra > 0 {
+                md.push_str(&format!(
+                    "- **Lights on ({}):** {} (+{} more)\n",
+                    lights_on.len(),
+                    preview.join(", "),
+                    extra
+                ));
+            } else {
+                md.push_str(&format!(
+                    "- **Lights on ({}):** {}\n",
+                    lights_on.len(),
+                    preview.join(", ")
+                ));
+            }
+        }
+        if !thermostats.is_empty() {
+            md.push_str(&format!("- **Climate:** {}\n", thermostats.join(" · ")));
+        }
+
+        md.push_str("\n### Infrastructure & Health\n");
+        let enabled_monitors = monitors.iter().filter(|m| m.enabled).count();
+        if down_monitors.is_empty() {
+            md.push_str(&format!(
+                "- **Services:** All {enabled_monitors} monitored services are healthy.\n"
+            ));
+        } else {
+            md.push_str(&format!(
+                "- **Attention needed ({}):** {}\n",
+                down_monitors.len(),
+                down_monitors.join(", ")
+            ));
+        }
+
+        if !captions.is_empty() {
+            md.push_str(&format!(
+                "\n### Camera Activity (Last 12h · {} event{})\n",
+                captions.len(),
+                if captions.len() == 1 { "" } else { "s" }
+            ));
+            for cap in captions.iter().take(4) {
+                let ts_local = chrono::DateTime::from_timestamp_millis(cap.timestamp_ms)
+                    .map(|dt| dt.with_timezone(&Local).format("%-I:%M %p").to_string())
+                    .unwrap_or_default();
+                md.push_str(&format!(
+                    "- **{}** ({}) — {}\n",
+                    cap.detection_type, ts_local, cap.caption
+                ));
+            }
+        }
+
+        if !timers.is_empty() {
+            md.push_str(&format!("\n### Active Timers ({})\n", timers.len()));
+            for t in timers.iter().take(4) {
+                let fire_local = t.fire_at.with_timezone(&Local).format("%-I:%M %p");
+                md.push_str(&format!("- {} (fires at {fire_local})\n", t.label));
+            }
+        }
+
+        if !routines.is_empty() {
+            let names: Vec<String> = routines
+                .iter()
+                .take(4)
+                .map(|r| format!("`{}`", r.name))
+                .collect();
+            md.push_str(&format!(
+                "\nReply anytime to adjust lights, investigate logs, or run a saved routine ({}).",
+                names.join(", ")
+            ));
+        } else {
+            md.push_str("\nReply right here if you'd like me to adjust lights, check cameras, or dig into any metric.");
+        }
+
+        // Reuse existing briefing session with the exact same title today, or create a new one
+        let existing_sessions = self
+            .store()
+            .list_ai_chat_sessions(actor.actor_id, 25)
+            .await
+            .unwrap_or_default();
+        let session = if let Some(s) = existing_sessions
+            .into_iter()
+            .find(|s| s.title == session_title)
+        {
+            s
+        } else {
+            self.store()
+                .create_ai_chat_session(actor.actor_id, session_title.clone())
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?
+        };
+
+        let trace = json!({
+            "tool": "get_daily_briefing",
+            "status": "ok",
+            "summary": format!("{slot_label} · {enabled_monitors} monitors · {} lights on", lights_on.len()),
+            "result": {
+                "ok": true,
+                "slot": slot,
+                "lights_on": lights_on.len(),
+                "down_monitors": down_monitors.len(),
+                "recent_camera_events": captions.len(),
+                "active_timers": timers.len(),
+            }
+        });
+        let msg = self
+            .store()
+            .append_ai_chat_message(session.id.clone(), "assistant".into(), md, vec![trace])
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        if send_push {
+            let body = if down_monitors.is_empty() {
+                format!(
+                    "All {enabled_monitors} monitors green · {} light{} on · {} camera event{}",
+                    lights_on.len(),
+                    if lights_on.len() == 1 { "" } else { "s" },
+                    captions.len(),
+                    if captions.len() == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "{} service{} need attention · Tap to inspect in Sentinel",
+                    down_monitors.len(),
+                    if down_monitors.len() == 1 { "" } else { "s" }
+                )
+            };
+            let _ = self
+                .dispatch_household_push(&PushNotificationPayload {
+                    title: format!("Sentinel · {session_title}"),
+                    body,
+                    url: format!("/assistant?session={}", session.id),
+                    tag: format!("sentinel-briefing-{date_label}"),
+                    badge_increment: 1,
+                    image: None,
+                    event_type: Some("ai.briefing.ready".into()),
+                    resource_id: None,
+                    actions: Vec::new(),
+                })
+                .await;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "session_id": session.id,
+            "session_title": session.title,
+            "message_id": msg.id,
+        }))
+    }
+
+    pub fn spawn_briefing_scheduler(app: Arc<AppService>) {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let cfg = app.get_conversational_briefing_schedule().await;
+                if !cfg.enabled {
+                    continue;
+                }
+                let local_now = Local::now();
+                let hhmm = local_now.format("%H:%M").to_string();
+                let date_key = local_now.format("%Y-%m-%d").to_string();
+                let slot = if hhmm == cfg.morning_time {
+                    Some("morning")
+                } else if cfg.evening_enabled && hhmm == cfg.evening_time {
+                    Some("evening")
+                } else {
+                    None
+                };
+                let Some(slot_name) = slot else {
+                    continue;
+                };
+                let dedup_key = format!("{date_key}:{slot_name}");
+                let last_fired = app
+                    .store()
+                    .get_preference(CONVERSATIONAL_BRIEFING_LAST_SLOT_KEY)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.as_str().map(str::to_string));
+                if last_fired.as_deref() == Some(dedup_key.as_str()) {
+                    continue;
+                }
+                let mut actor = ActorContext::system("sentinel-briefing-scheduler");
+                if let Some(aid) = cfg
+                    .actor_id
+                    .as_deref()
+                    .and_then(|s| s.parse::<sentinel_core::ActorId>().ok())
+                {
+                    actor.actor_id = aid;
+                }
+                let _ = app
+                    .store()
+                    .set_preference(
+                        CONVERSATIONAL_BRIEFING_LAST_SLOT_KEY.to_string(),
+                        json!(dedup_key),
+                    )
+                    .await;
+                if let Err(err) = app
+                    .run_conversational_briefing_now(&actor, slot_name, cfg.send_push)
+                    .await
+                {
+                    tracing::warn!(error = %err, slot = slot_name, "scheduled conversational briefing failed");
+                }
+            }
+        });
+    }
+}
+
+pub const CONVERSATIONAL_BRIEFING_PREF_KEY: &str = "ai.conversational_briefing.v1";
+const CONVERSATIONAL_BRIEFING_LAST_SLOT_KEY: &str = "ai.conversational_briefing.last_slot";
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ConversationalBriefingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_morning_time")]
+    pub morning_time: String,
+    #[serde(default)]
+    pub evening_enabled: bool,
+    #[serde(default = "default_evening_time")]
+    pub evening_time: String,
+    #[serde(default = "default_true_brief")]
+    pub send_push: bool,
+    #[serde(default)]
+    pub actor_id: Option<String>,
+}
+
+fn default_morning_time() -> String {
+    "07:00".into()
+}
+fn default_evening_time() -> String {
+    "21:00".into()
+}
+fn default_true_brief() -> bool {
+    true
+}
+
+impl Default for ConversationalBriefingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            morning_time: default_morning_time(),
+            evening_enabled: false,
+            evening_time: default_evening_time(),
+            send_push: true,
+            actor_id: None,
+        }
+    }
+}
+
+pub(crate) fn slugify_routine_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub(crate) fn normalize_hhmm(raw: &str, fallback: &str) -> String {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.len() == 2
+        && let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+        && h < 24
+        && m < 60
+    {
+        return format!("{h:02}:{m:02}");
+    }
+    fallback.to_string()
 }
 
 #[cfg(test)]
@@ -3334,6 +4041,30 @@ mod tests {
         assert_eq!(evaluate_ups_power_alert(false, Some(100.0)), None);
         assert!(
             validate_tool_arguments("set_thermostat", &json!({ "target_temp_f": 95.0 })).is_err()
+        );
+    }
+
+    #[test]
+    fn routine_slug_and_briefing_hhmm_normalization_are_deterministic() {
+        assert_eq!(
+            slugify_routine_name("Goodnight Routine!"),
+            "goodnight-routine"
+        );
+        assert_eq!(slugify_routine_name("  Movie  Night  "), "movie-night");
+        assert_eq!(normalize_hhmm("7:5", "07:00"), "07:05");
+        assert_eq!(normalize_hhmm("21:30", "21:00"), "21:30");
+        assert_eq!(normalize_hhmm("99:99", "07:00"), "07:00");
+        assert_eq!(
+            tool_execution_tier("save_routine"),
+            Some(ToolExecutionTier::Tier0AutoSafeHome)
+        );
+        assert_eq!(
+            tool_execution_tier("run_routine"),
+            Some(ToolExecutionTier::Tier0AutoSafeHome)
+        );
+        assert_eq!(
+            tool_execution_tier("list_routines"),
+            Some(ToolExecutionTier::Tier0AutoRead)
         );
     }
 }

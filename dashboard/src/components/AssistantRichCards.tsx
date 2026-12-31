@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SentinelQrCode } from "./SentinelQrCode";
 import {
     Activity,
@@ -253,8 +253,45 @@ function LightActionCard({ data }: { data: Record<string, unknown> }) {
         : [];
     const reason = typeof data.resolution_reason === "string" ? data.resolution_reason : null;
     const usedHabit = Boolean(data.used_learned_habit);
-    const initialOn = typeof data.on === "boolean" ? data.on : !action.toLowerCase().includes("off");
-    const [isOn, setIsOn] = useState(initialOn);
+
+    const { data: liveResources } = useQuery({
+        queryKey: ["resources"],
+        queryFn: () => api.listResources(),
+        staleTime: 15_000,
+        enabled: details.length > 0,
+    });
+    const livePrimary =
+        details.length > 0 && liveResources ? liveResources.find((r) => r.id === details[0]?.id) : undefined;
+    const liveState = (livePrimary?.state ?? {}) as Record<string, unknown>;
+
+    const initialOn =
+        typeof liveState.on === "boolean"
+            ? liveState.on
+            : typeof data.on === "boolean"
+              ? data.on
+              : !action.toLowerCase().includes("off");
+    const initialBri =
+        typeof liveState.brightness === "number"
+            ? Math.round(liveState.brightness)
+            : typeof data.brightness === "number"
+              ? Math.round(data.brightness)
+              : initialOn
+                ? 80
+                : 0;
+    const initialKelvin =
+        typeof liveState.color_temp_k === "number"
+            ? Math.round(liveState.color_temp_k)
+            : typeof data.kelvin === "number"
+              ? Math.round(data.kelvin)
+              : null;
+
+    const [optimisticOn, setOptimisticOn] = useState<boolean | null>(null);
+    const [dragBri, setDragBri] = useState<number | null>(null);
+    const [optimisticKelvin, setOptimisticKelvin] = useState<number | null>(null);
+
+    const isOn = optimisticOn ?? initialOn;
+    const brightness = dragBri ?? initialBri;
+    const kelvin = optimisticKelvin ?? initialKelvin;
 
     const toggleMut = useMutation({
         mutationFn: async (nextOn: boolean) => {
@@ -270,12 +307,63 @@ function LightActionCard({ data }: { data: Record<string, unknown> }) {
             return nextOn;
         },
         onSuccess: (nextOn) => {
-            setIsOn(nextOn);
+            hapticTap("light");
+            setOptimisticOn(nextOn);
             void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.ok(`Turned ${nextOn ? "on" : "off"} ${targets.join(", ")}`);
         },
         onError: () => toast.err("Could not toggle lights"),
     });
+
+    const briMut = useMutation({
+        mutationFn: async (pct: number) => {
+            await Promise.all(
+                details.map((d) =>
+                    api.executeCommand({
+                        resource_id: d.id,
+                        command_name: "light.set_brightness",
+                        input: { brightness: pct },
+                    }),
+                ),
+            );
+            return pct;
+        },
+        onSuccess: (pct) => {
+            hapticTap("light");
+            setOptimisticOn(pct > 0);
+            setDragBri(pct);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: () => toast.err("Could not adjust brightness"),
+    });
+
+    const kelvinMut = useMutation({
+        mutationFn: async (k: number) => {
+            await Promise.all(
+                details.map((d) =>
+                    api.executeCommand({
+                        resource_id: d.id,
+                        command_name: "light.set_color_temp",
+                        input: { color_temp_k: k },
+                    }),
+                ),
+            );
+            return k;
+        },
+        onSuccess: (k) => {
+            hapticTap("light");
+            setOptimisticKelvin(k);
+            setOptimisticOn(true);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: () => toast.err("Could not adjust color temperature"),
+    });
+
+    const kelvinPresets: Array<{ label: string; k: number }> = [
+        { label: "Warm", k: 2700 },
+        { label: "Neutral", k: 4000 },
+        { label: "Daylight", k: 5500 },
+    ];
 
     return (
         <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
@@ -302,10 +390,10 @@ function LightActionCard({ data }: { data: Record<string, unknown> }) {
                                 </span>
                             )}
                         </div>
-                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                        <div className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
                             {isOn ? "On" : "Off"}
-                            {typeof data.brightness === "number" ? ` · ${data.brightness}%` : ""}
-                            {typeof data.kelvin === "number" ? ` · ${data.kelvin}K` : ""}
+                            {isOn ? ` · ${brightness}%` : ""}
+                            {kelvin ? ` · ${kelvin}K` : ""}
                         </div>
                     </div>
                 </div>
@@ -330,6 +418,49 @@ function LightActionCard({ data }: { data: Record<string, unknown> }) {
                     </button>
                 )}
             </div>
+
+            {details.length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border-subtle)]/55 pt-2.5">
+                    <div className="flex items-center gap-2.5">
+                        <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <input
+                            type="range"
+                            min={1}
+                            max={100}
+                            value={Math.max(1, Math.min(100, brightness || 1))}
+                            aria-label="Brightness"
+                            onChange={(e) => setDragBri(Number(e.target.value))}
+                            onPointerUp={(e) => briMut.mutate(Number((e.target as HTMLInputElement).value))}
+                            onKeyUp={(e) => briMut.mutate(Number((e.target as HTMLInputElement).value))}
+                            className="h-1.5 w-full cursor-pointer accent-[var(--accent)]"
+                        />
+                        <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                            {brightness}%
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {kelvinPresets.map((preset) => {
+                            const active = kelvin !== null && Math.abs(kelvin - preset.k) < 350;
+                            return (
+                                <button
+                                    key={preset.k}
+                                    type="button"
+                                    disabled={kelvinMut.isPending}
+                                    onClick={() => kelvinMut.mutate(preset.k)}
+                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition active:scale-95 ${
+                                        active
+                                            ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {preset.label} · {preset.k}K
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
             {reason && (
                 <div className="border-t border-[var(--border-subtle)]/50 pt-2 text-[11px] text-[var(--text-muted)]">
                     {reason}
@@ -534,6 +665,14 @@ function GuestWifiQrCard({ data }: { data: Record<string, unknown> }) {
 function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
     const qc = useQueryClient();
     const [overrides, setOverrides] = useState<Record<string, number>>({});
+    const [modeOverrides, setModeOverrides] = useState<Record<string, string>>({});
+
+    const { data: liveResources } = useQuery({
+        queryKey: ["resources"],
+        queryFn: () => api.listResources(),
+        staleTime: 15_000,
+        enabled: thermostats.length > 0,
+    });
 
     const nudgeMut = useMutation({
         mutationFn: async ({ id, temp }: { id: string; temp: number }) => {
@@ -545,6 +684,7 @@ function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
             return { id, temp };
         },
         onSuccess: ({ id, temp }) => {
+            hapticTap("light");
             setOverrides((prev) => ({ ...prev, [id]: temp }));
             void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.ok(`Thermostat set to ${temp}°F`);
@@ -552,79 +692,126 @@ function ClimateCard({ thermostats }: { thermostats: ThermostatData[] }) {
         onError: () => toast.err("Could not adjust thermostat"),
     });
 
+    const modeMut = useMutation({
+        mutationFn: async ({ id, mode }: { id: string; mode: string }) => {
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "climate.set_mode",
+                input: { mode },
+            });
+            return { id, mode };
+        },
+        onSuccess: ({ id, mode }) => {
+            hapticTap("light");
+            setModeOverrides((prev) => ({ ...prev, [id]: mode }));
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`HVAC mode set to ${mode}`);
+        },
+        onError: () => toast.err("Could not change HVAC mode"),
+    });
+
     return (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {thermostats.map((t) => {
-                const mode = (t.hvac_mode ?? "off").toLowerCase();
+                const live = liveResources?.find((r) => r.id === t.id);
+                const ls = (live?.state ?? {}) as Record<string, unknown>;
+                const liveMode = typeof ls.hvac_mode === "string" ? ls.hvac_mode : t.hvac_mode;
+                const mode = (modeOverrides[t.id] ?? liveMode ?? "off").toLowerCase();
+                const liveTemp =
+                    typeof ls.current_temperature_f === "number"
+                        ? ls.current_temperature_f
+                        : t.current_temp_f;
+                const liveTarget =
+                    typeof ls.target_temperature_f === "number" ? ls.target_temperature_f : null;
                 const baseTarget =
-                    mode === "cool"
-                        ? (t.target_cool_f ?? t.target_heat_f ?? t.current_temp_f ?? 70)
-                        : (t.target_heat_f ?? t.target_cool_f ?? t.current_temp_f ?? 70);
+                    liveTarget ??
+                    (mode === "cool"
+                        ? (t.target_cool_f ?? t.target_heat_f ?? liveTemp ?? 70)
+                        : (t.target_heat_f ?? t.target_cool_f ?? liveTemp ?? 70));
                 const target = Math.round(overrides[t.id] ?? baseTarget);
-                const current = typeof t.current_temp_f === "number" ? Math.round(t.current_temp_f) : "—";
+                const current = typeof liveTemp === "number" ? Math.round(liveTemp) : "—";
                 const isHeat = mode.includes("heat");
                 const isCool = mode.includes("cool");
 
                 return (
                     <div
                         key={t.id}
-                        className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm"
+                        className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm"
                     >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                            <div
-                                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                                    isHeat
-                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : isCool
-                                          ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
-                                          : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                                }`}
-                            >
-                                {isHeat ? (
-                                    <Flame className="h-5 w-5" />
-                                ) : isCool ? (
-                                    <Snowflake className="h-5 w-5" />
-                                ) : (
-                                    <Thermometer className="h-5 w-5" />
-                                )}
+                        <div className="flex items-center justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                                <div
+                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                        isHeat
+                                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : isCool
+                                              ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
+                                              : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                    }`}
+                                >
+                                    {isHeat ? (
+                                        <Flame className="h-5 w-5" />
+                                    ) : isCool ? (
+                                        <Snowflake className="h-5 w-5" />
+                                    ) : (
+                                        <Thermometer className="h-5 w-5" />
+                                    )}
+                                </div>
+                                <div className="min-w-0">
+                                    <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        {t.name}
+                                    </div>
+                                    <div className="flex items-baseline gap-1.5">
+                                        <span className="font-mono text-[18px] font-bold text-[var(--text-primary)] tabular-nums">
+                                            {current}°
+                                        </span>
+                                        <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                                            → {target}° · {mode}
+                                            {typeof t.humidity === "number"
+                                                ? ` · ${Math.round(t.humidity)}%`
+                                                : ""}
+                                        </span>
+                                    </div>
+                                </div>
                             </div>
-                            <div className="min-w-0">
-                                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                    {t.name}
-                                </div>
-                                <div className="flex items-baseline gap-1.5">
-                                    <span className="font-mono text-[18px] font-bold text-[var(--text-primary)] tabular-nums">
-                                        {current}°
-                                    </span>
-                                    <span className="text-[11px] text-[var(--text-muted)]">
-                                        → {target}° · {mode}
-                                        {typeof t.humidity === "number"
-                                            ? ` · ${Math.round(t.humidity)}%`
-                                            : ""}
-                                    </span>
-                                </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                    type="button"
+                                    disabled={nudgeMut.isPending}
+                                    onClick={() => nudgeMut.mutate({ id: t.id, temp: target - 1 })}
+                                    aria-label="Decrease target temperature"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <Minus className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={nudgeMut.isPending}
+                                    onClick={() => nudgeMut.mutate({ id: t.id, temp: target + 1 })}
+                                    aria-label="Increase target temperature"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <Plus className="h-3.5 w-3.5" />
+                                </button>
                             </div>
                         </div>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                            <button
-                                type="button"
-                                disabled={nudgeMut.isPending}
-                                onClick={() => nudgeMut.mutate({ id: t.id, temp: target - 1 })}
-                                aria-label="Decrease target temperature"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                                type="button"
-                                disabled={nudgeMut.isPending}
-                                onClick={() => nudgeMut.mutate({ id: t.id, temp: target + 1 })}
-                                aria-label="Increase target temperature"
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)] active:scale-95"
-                            >
-                                <Plus className="h-3.5 w-3.5" />
-                            </button>
+                        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)]/55 pt-2">
+                            {(["heat", "cool", "auto", "off"] as const).map((m) => (
+                                <button
+                                    key={m}
+                                    type="button"
+                                    disabled={modeMut.isPending}
+                                    onClick={() => modeMut.mutate({ id: t.id, mode: m })}
+                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium capitalize transition active:scale-95 ${
+                                        mode === m
+                                            ? "border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    {m}
+                                </button>
+                            ))}
                         </div>
                     </div>
                 );
@@ -1293,8 +1480,28 @@ function HatchActionCard({ data }: { data: Record<string, unknown> }) {
     const name = typeof data.name === "string" ? data.name : "Sound Machine";
     const summary = typeof data.summary === "string" ? data.summary : "Updated sound machine";
     const action = typeof data.action === "string" ? data.action : "";
-    const initialOn = !action.includes("off") && action !== "stop_sound";
-    const [isOn, setIsOn] = useState(initialOn);
+
+    const { data: liveResources } = useQuery({
+        queryKey: ["resources"],
+        queryFn: () => api.listResources(),
+        staleTime: 15_000,
+        enabled: Boolean(id),
+    });
+    const live = id ? liveResources?.find((r) => r.id === id) : undefined;
+    const ls = (live?.state ?? {}) as Record<string, unknown>;
+
+    const initialOn = typeof ls.on === "boolean" ? ls.on : !action.includes("off") && action !== "stop_sound";
+    const initialVol =
+        typeof ls.volume === "number"
+            ? Math.round(ls.volume)
+            : typeof data.volume === "number"
+              ? Math.round(data.volume)
+              : 40;
+
+    const [optimisticOn, setOptimisticOn] = useState<boolean | null>(null);
+    const [dragVol, setDragVol] = useState<number | null>(null);
+    const isOn = optimisticOn ?? initialOn;
+    const volume = dragVol ?? initialVol;
 
     const toggleMut = useMutation({
         mutationFn: async (nextOn: boolean) => {
@@ -1307,58 +1514,133 @@ function HatchActionCard({ data }: { data: Record<string, unknown> }) {
             return nextOn;
         },
         onSuccess: (nextOn) => {
-            setIsOn(nextOn);
+            hapticTap("light");
+            setOptimisticOn(nextOn);
             void qc.invalidateQueries({ queryKey: ["resources"] });
             toast.ok(`Turned ${nextOn ? "on" : "off"} ${name}`);
         },
         onError: () => toast.err("Could not toggle sound machine"),
     });
 
+    const volMut = useMutation({
+        mutationFn: async (vol: number) => {
+            if (!id) return vol;
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "hatch.set_volume",
+                input: { volume: vol },
+            });
+            return vol;
+        },
+        onSuccess: (vol) => {
+            hapticTap("light");
+            setDragVol(vol);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+        },
+        onError: () => toast.err("Could not adjust Hatch volume"),
+    });
+
+    const soundMut = useMutation({
+        mutationFn: async (sound: string) => {
+            if (!id) return sound;
+            await api.executeCommand({
+                resource_id: id,
+                command_name: "hatch.set_sound",
+                input: { sound },
+            });
+            return sound;
+        },
+        onSuccess: (sound) => {
+            hapticTap("light");
+            setOptimisticOn(true);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            toast.ok(`Sound set to ${sound}`);
+        },
+        onError: () => toast.err("Could not switch Hatch sound"),
+    });
+
     return (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
-            <div className="flex min-w-0 items-center gap-2.5">
-                <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                        isOn
-                            ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
-                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                    }`}
-                >
-                    {isOn ? <Volume2 className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
-                </div>
-                <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                        <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                            {name}
-                        </span>
-                        <Link
-                            to="/appliances"
-                            className="shrink-0 text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
-                        >
-                            Controls →
-                        </Link>
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                            isOn
+                                ? "bg-[var(--status-info-bg)] text-[var(--status-info)]"
+                                : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        {isOn ? <Volume2 className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
                     </div>
-                    <div className="truncate text-[11.5px] text-[var(--text-muted)]">{summary}</div>
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                {name}
+                            </span>
+                            <Link
+                                to="/appliances"
+                                className="shrink-0 text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
+                            >
+                                Controls →
+                            </Link>
+                        </div>
+                        <div className="truncate text-[11.5px] text-[var(--text-muted)]">{summary}</div>
+                    </div>
                 </div>
+                {id && (
+                    <button
+                        type="button"
+                        disabled={toggleMut.isPending}
+                        onClick={() => toggleMut.mutate(!isOn)}
+                        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
+                            isOn
+                                ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                                : "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                        }`}
+                    >
+                        {toggleMut.isPending ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                            <Power className="h-3 w-3" />
+                        )}
+                        <span>{isOn ? "Turn off" : "Turn on"}</span>
+                    </button>
+                )}
             </div>
+
             {id && (
-                <button
-                    type="button"
-                    disabled={toggleMut.isPending}
-                    onClick={() => toggleMut.mutate(!isOn)}
-                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold transition active:scale-95 ${
-                        isOn
-                            ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                            : "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
-                    }`}
-                >
-                    {toggleMut.isPending ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                        <Power className="h-3 w-3" />
-                    )}
-                    <span>{isOn ? "Turn off" : "Turn on"}</span>
-                </button>
+                <div className="space-y-2 border-t border-[var(--border-subtle)]/55 pt-2.5">
+                    <div className="flex items-center gap-2.5">
+                        <Volume2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.max(0, Math.min(100, volume))}
+                            aria-label="Sound machine volume"
+                            onChange={(e) => setDragVol(Number(e.target.value))}
+                            onPointerUp={(e) => volMut.mutate(Number((e.target as HTMLInputElement).value))}
+                            onKeyUp={(e) => volMut.mutate(Number((e.target as HTMLInputElement).value))}
+                            className="h-1.5 w-full cursor-pointer accent-[var(--accent)]"
+                        />
+                        <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                            {volume}%
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {["White Noise", "Rain", "Ocean", "Wind"].map((preset) => (
+                            <button
+                                key={preset}
+                                type="button"
+                                disabled={soundMut.isPending}
+                                onClick={() => soundMut.mutate(preset)}
+                                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)] active:scale-95"
+                            >
+                                {preset}
+                            </button>
+                        ))}
+                    </div>
+                </div>
             )}
         </div>
     );

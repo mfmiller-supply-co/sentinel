@@ -175,7 +175,95 @@ export const aiKnowledgeApi = {
 
     runTimerNow: (id: string): Promise<{ ok: boolean; timer: AiScheduledTimer }> =>
         apiFetch(`/api/v1/ai/timers/${encodeURIComponent(id)}/run-now`, { method: "POST" }),
+
+    listRoutines: (): Promise<{ routines: AiRoutine[]; count: number }> => apiFetch("/api/v1/ai/routines"),
+
+    runRoutine: (id: string): Promise<Record<string, unknown>> =>
+        apiFetch(`/api/v1/ai/routines/${encodeURIComponent(id)}/run`, { method: "POST" }),
+
+    deleteRoutine: (id: string): Promise<Record<string, unknown>> =>
+        apiFetch(`/api/v1/ai/routines/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+    searchChatMessages: (q: string, limit = 25): Promise<{ hits: AiChatSearchHit[]; count: number }> =>
+        apiFetch(`/api/v1/ai/chat/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+
+    listPinnedMessages: (): Promise<{ hits: AiChatSearchHit[]; count: number }> =>
+        apiFetch("/api/v1/ai/chat/pinned"),
+
+    setMessagePinned: (
+        messageId: string,
+        pinned: boolean,
+    ): Promise<{ ok: boolean; message: { id: string; pinned: boolean } }> =>
+        apiFetch(`/api/v1/ai/chat/messages/${encodeURIComponent(messageId)}/pin`, {
+            method: "POST",
+            body: JSON.stringify({ pinned }),
+        }),
+
+    truncateSessionFrom: (
+        sessionId: string,
+        messageId: string,
+    ): Promise<{ ok: boolean; deleted_count: number }> =>
+        apiFetch(
+            `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/truncate-from/${encodeURIComponent(messageId)}`,
+            { method: "POST" },
+        ),
+
+    getBriefingSchedule: (): Promise<ConversationalBriefingConfig> =>
+        apiFetch("/api/v1/ai/briefing/schedule"),
+
+    updateBriefingSchedule: (cfg: ConversationalBriefingConfig): Promise<ConversationalBriefingConfig> =>
+        apiFetch("/api/v1/ai/briefing/schedule", {
+            method: "PUT",
+            body: JSON.stringify(cfg),
+        }),
+
+    runBriefingNow: (
+        slot: "morning" | "evening" = "morning",
+        sendPush = false,
+    ): Promise<{ ok: boolean; session_id: string; session_title: string; message_id: string }> =>
+        apiFetch("/api/v1/ai/briefing/run-now", {
+            method: "POST",
+            body: JSON.stringify({ slot, send_push: sendPush }),
+        }),
 };
+
+export interface AiRoutineStep {
+    tool: string;
+    arguments: Record<string, unknown>;
+    delay_seconds: number;
+    label?: string | null;
+}
+
+export interface AiRoutine {
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    steps: AiRoutineStep[];
+    last_run_at?: string | null;
+    run_count: number;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface AiChatSearchHit {
+    session_id: string;
+    session_title: string;
+    message_id: string;
+    role: string;
+    snippet: string;
+    pinned: boolean;
+    created_at: string;
+}
+
+export interface ConversationalBriefingConfig {
+    enabled: boolean;
+    morning_time: string;
+    evening_enabled: boolean;
+    evening_time: string;
+    send_push: boolean;
+    actor_id?: string | null;
+}
 
 export interface AiScheduledTimer {
     id: string;

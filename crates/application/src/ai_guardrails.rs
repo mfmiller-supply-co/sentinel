@@ -104,6 +104,7 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "draft_automation_rule"
         | "semantic_recall"
         | "list_timers"
+        | "list_routines"
         | "get_tv_status" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
@@ -128,6 +129,9 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "save_upload_to_house_registry"
         | "schedule_timer"
         | "cancel_timer"
+        | "save_routine"
+        | "run_routine"
+        | "delete_routine"
         | "set_tv_profile"
         | "control_tv_intermission"
         | "mark_tv_commercial" => Some(ToolRiskClass::SafeReversibleMutation),

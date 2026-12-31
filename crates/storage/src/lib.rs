@@ -15,14 +15,16 @@ pub mod uptime_repo;
 pub mod vector_repo;
 
 pub use agent_ops_repo::{
-    AiActorPreferenceRecord, AiPendingActionRecord, AiRunbookPatchRevisionRecord,
-    AiScheduledTimerRecord, AiTriageBriefRecord, NewAiPendingAction, NewAiRunbookPatchRevision,
-    NewAiScheduledTimer, NewAiTriageBrief, RetentionPruneReport,
+    AiActorPreferenceRecord, AiPendingActionRecord, AiRoutineRecord, AiRoutineStep,
+    AiRunbookPatchRevisionRecord, AiScheduledTimerRecord, AiTriageBriefRecord, NewAiPendingAction,
+    NewAiRoutine, NewAiRunbookPatchRevision, NewAiScheduledTimer, NewAiTriageBrief,
+    RetentionPruneReport,
 };
 pub use ai_repo::{
-    AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
-    AiModelProfileRecord, ArticleHighlight, ArticleNoteRecord, CameraEventCaptionRecord,
-    NewCameraEventCaption, UpsertAiMemory, UpsertAiMemoryModule, UpsertAiModelProfile,
+    AiChatMessageRecord, AiChatSearchHit, AiChatSessionRecord, AiMemoryModuleRecord,
+    AiMemoryRecord, AiModelProfileRecord, ArticleHighlight, ArticleNoteRecord,
+    CameraEventCaptionRecord, NewCameraEventCaption, UpsertAiMemory, UpsertAiMemoryModule,
+    UpsertAiModelProfile,
 };
 pub use crypto::{CryptoError, MasterKey, SecretBox, redact_json};
 pub use fts_repo::FtsSearchHit;

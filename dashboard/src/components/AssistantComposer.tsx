@@ -155,6 +155,14 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
         autoSend: true,
     },
     {
+        command: "/routines",
+        label: "Household Routines",
+        description: "List or run saved multi-step home routines",
+        prompt: "List my saved multi-step household routines so I can run or update one.",
+        icon: ListChecks,
+        autoSend: true,
+    },
+    {
         command: "/bedtime",
         label: "Bedtime Check",
         description: "Audit lights, thermostats, and Hatch sound machine",

@@ -156,6 +156,8 @@ impl AppService {
                 max_tool_rounds: (prof.max_tool_rounds as usize).clamp(1, 12),
                 allow_safe_auto_actions: base_cfg.allow_safe_auto_actions,
                 provider,
+                routed_tier: None,
+                routed_profile_name: Some(prof.name),
             };
         }
 
@@ -182,7 +184,53 @@ impl AppService {
             max_tool_rounds: base_cfg.max_tool_rounds.clamp(1, 12),
             allow_safe_auto_actions: base_cfg.allow_safe_auto_actions,
             provider,
+            routed_tier: None,
+            routed_profile_name: None,
         }
+    }
+
+    /// Smart turn-aware runtime resolver: when `profile_id` is `"auto"`, classifies the
+    /// turn as `"fast"` (quick device controls, timers, status lookups) or `"deep"`
+    /// (SRE diagnostics, Runbook diffs, multi-step task workflows, attachments) and
+    /// routes to the best matching saved model profile (falling back cleanly to default).
+    pub(crate) async fn resolve_runtime_for_turn(
+        &self,
+        profile_id: Option<&str>,
+        user_text: &str,
+        task_mode: bool,
+        has_attachments: bool,
+    ) -> EffectiveModelRuntime {
+        let is_auto = profile_id
+            .map(str::trim)
+            .is_some_and(|id| id.eq_ignore_ascii_case("auto"));
+        if !is_auto {
+            return self.resolve_runtime(profile_id).await;
+        }
+
+        let tier = classify_turn_routing_tier(user_text, task_mode, has_attachments);
+        let profiles = self
+            .store()
+            .list_ai_model_profiles()
+            .await
+            .unwrap_or_default();
+
+        let best = profiles
+            .iter()
+            .max_by_key(|p| {
+                (
+                    score_profile_for_tier(&p.chat_model, &p.provider, tier),
+                    i32::from(p.is_default),
+                )
+            })
+            .filter(|p| score_profile_for_tier(&p.chat_model, &p.provider, tier) > -40);
+
+        let mut rt = if let Some(chosen) = best {
+            self.resolve_runtime(Some(&chosen.id)).await
+        } else {
+            self.resolve_runtime(None).await
+        };
+        rt.routed_tier = Some(tier.to_string());
+        rt
     }
 
     pub async fn update_ai_config(
@@ -473,5 +521,159 @@ impl AppService {
                 available_models: vec!["sentinel-local-v2".into()],
             },
         }
+    }
+}
+
+/// Deterministic classifier deciding whether an Auto-routed turn belongs on a `"fast"`
+/// low-latency model (device controls, timers, quick queries) or a `"deep"` reasoning
+/// model (SRE diagnostics, Runbook diffs, multi-step tasks, attachments).
+pub(crate) fn classify_turn_routing_tier(
+    user_text: &str,
+    task_mode: bool,
+    has_attachments: bool,
+) -> &'static str {
+    if task_mode || has_attachments || user_text.len() > 240 {
+        return "deep";
+    }
+    let lower = user_text.to_ascii_lowercase();
+    const DEEP_CUES: &[&str] = &[
+        "diagnos",
+        "triage",
+        "runbook",
+        "patch",
+        "diff",
+        "loki",
+        "promql",
+        "prometheus",
+        "proxmox",
+        "unifi",
+        "correlat",
+        "timeline",
+        "automation",
+        "compile",
+        "compare",
+        "explain why",
+        "root cause",
+        "audit",
+        "security",
+        "investigat",
+        "refactor",
+        "script",
+        "logs",
+        "errors",
+        "anomaly",
+        "anomalies",
+        "outage",
+        "playbook",
+        "systemd",
+        "telemetry",
+    ];
+    if DEEP_CUES.iter().any(|cue| lower.contains(cue)) {
+        "deep"
+    } else {
+        "fast"
+    }
+}
+
+/// Scores a configured model profile for `"fast"` vs `"deep"` routing preference.
+pub(crate) fn score_profile_for_tier(model: &str, provider: &str, tier: &str) -> i32 {
+    let prov = normalize_provider(provider);
+    if prov == "local" {
+        return -50;
+    }
+    let m = model.to_ascii_lowercase();
+    if tier == "fast" {
+        let mut score = 10;
+        if m.contains("flash-lite") || m.contains("nano") {
+            score += 45;
+        } else if m.contains("flash") || m.contains("mini") || m.contains("haiku") {
+            score += 35;
+        } else if m.contains("instant")
+            || m.contains("fast")
+            || m.contains("7b")
+            || m.contains("8b")
+        {
+            score += 25;
+        }
+        if m.contains("opus") || m.contains("-pro") || m.ends_with("pro") || m.contains("o3") {
+            score -= 20;
+        }
+        score
+    } else {
+        let mut score = 10;
+        if m.contains("-pro")
+            || m.ends_with("pro")
+            || m.contains("opus")
+            || m.contains("sonnet")
+            || m.contains("o3")
+            || m.contains("o1")
+            || m.contains("gpt-5")
+            || m.contains("gpt-4.1")
+            || m.contains("reasoning")
+            || m.contains("70b")
+        {
+            score += 45;
+        } else if m.contains("gpt-4o") && !m.contains("mini") {
+            score += 35;
+        } else if m.contains("flash") && !m.contains("lite") {
+            score += 22;
+        }
+        if m.contains("flash-lite")
+            || m.contains("nano")
+            || m.contains("mini")
+            || m.contains("haiku")
+        {
+            score -= 10;
+        }
+        score
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_router_classifies_quick_home_commands_as_fast_and_sre_as_deep() {
+        assert_eq!(
+            classify_turn_routing_tier("Turn off the office lights in 10 minutes", false, false),
+            "fast"
+        );
+        assert_eq!(
+            classify_turn_routing_tier("What is the thermostat set to?", false, false),
+            "fast"
+        );
+        assert_eq!(
+            classify_turn_routing_tier(
+                "Diagnose Loki error spikes and propose a Runbook patch",
+                false,
+                false
+            ),
+            "deep"
+        );
+        assert_eq!(
+            classify_turn_routing_tier("Turn on porch lights", true, false),
+            "deep"
+        );
+        assert_eq!(
+            classify_turn_routing_tier("What is in this photo?", false, true),
+            "deep"
+        );
+    }
+
+    #[test]
+    fn auto_router_scores_fast_and_deep_models_distinctly() {
+        assert!(
+            score_profile_for_tier("gemini-3.5-flash-lite", "gemini", "fast")
+                > score_profile_for_tier("gemini-2.5-pro", "gemini", "fast")
+        );
+        assert!(
+            score_profile_for_tier("gemini-2.5-pro", "gemini", "deep")
+                > score_profile_for_tier("gemini-3.5-flash-lite", "gemini", "deep")
+        );
+        assert!(
+            score_profile_for_tier("claude-sonnet-4-20250514", "anthropic", "deep")
+                > score_profile_for_tier("claude-3-5-haiku", "anthropic", "deep")
+        );
     }
 }

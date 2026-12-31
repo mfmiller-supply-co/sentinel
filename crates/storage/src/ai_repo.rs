@@ -80,6 +80,19 @@ pub struct AiChatMessageRecord {
     pub content: String,
     pub tool_calls: Vec<Value>,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiChatSearchHit {
+    pub session_id: String,
+    pub session_title: String,
+    pub message_id: String,
+    pub role: String,
+    pub snippet: String,
+    pub pinned: bool,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +198,7 @@ struct AiChatMessageRow {
     content: String,
     tool_calls_json: String,
     created_at: String,
+    pinned: i32,
 }
 
 #[derive(Queryable, Selectable, Insertable)]
@@ -276,6 +290,7 @@ impl From<AiChatMessageRow> for AiChatMessageRecord {
             content: r.content,
             tool_calls: serde_json::from_str(&r.tool_calls_json).unwrap_or_default(),
             created_at: parse_dt(&r.created_at),
+            pinned: r.pinned != 0,
         }
     }
 }
@@ -728,6 +743,7 @@ impl Store {
             content: content.clone(),
             tool_calls_json,
             created_at: now_str.clone(),
+            pinned: 0,
         };
         let sid_touch = session_id.clone();
         self.db
@@ -748,7 +764,208 @@ impl Store {
             content,
             tool_calls,
             created_at: now,
+            pinned: false,
         })
+    }
+
+    pub async fn set_ai_chat_message_pinned(
+        &self,
+        actor_id: ActorId,
+        message_id: &str,
+        pinned: bool,
+    ) -> StorageResult<Option<AiChatMessageRecord>> {
+        let mid = message_id.to_string();
+        let actor_str = actor_id.to_string();
+        let pin_val = i32::from(pinned);
+        self.db
+            .run(move |conn| {
+                let Some(row): Option<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::id.eq(&mid))
+                    .select(AiChatMessageRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let owned: Option<String> = ai_chat_sessions::table
+                    .filter(ai_chat_sessions::id.eq(&row.session_id))
+                    .filter(ai_chat_sessions::actor_id.eq(&actor_str))
+                    .select(ai_chat_sessions::id)
+                    .first(conn)
+                    .optional()?;
+                if owned.is_none() {
+                    return Ok(None);
+                }
+                diesel::update(ai_chat_messages::table.filter(ai_chat_messages::id.eq(&mid)))
+                    .set(ai_chat_messages::pinned.eq(pin_val))
+                    .execute(conn)?;
+                let mut rec = AiChatMessageRecord::from(row);
+                rec.pinned = pinned;
+                Ok(Some(rec))
+            })
+            .await
+    }
+
+    pub async fn list_pinned_ai_chat_messages(
+        &self,
+        actor_id: ActorId,
+        limit: i64,
+    ) -> StorageResult<Vec<AiChatSearchHit>> {
+        let actor_str = actor_id.to_string();
+        let cap = limit.clamp(1, 80);
+        self.db
+            .run(move |conn| {
+                let sessions: Vec<AiChatSessionRow> = ai_chat_sessions::table
+                    .filter(ai_chat_sessions::actor_id.eq(&actor_str))
+                    .select(AiChatSessionRow::as_select())
+                    .load(conn)?;
+                let title_map: std::collections::HashMap<String, String> =
+                    sessions.into_iter().map(|s| (s.id, s.title)).collect();
+                if title_map.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let sids: Vec<String> = title_map.keys().cloned().collect();
+                let rows: Vec<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::session_id.eq_any(&sids))
+                    .filter(ai_chat_messages::pinned.ne(0))
+                    .order(ai_chat_messages::created_at.desc())
+                    .limit(cap)
+                    .select(AiChatMessageRow::as_select())
+                    .load(conn)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let snippet: String = r.content.chars().take(180).collect();
+                        let session_title = title_map
+                            .get(&r.session_id)
+                            .cloned()
+                            .unwrap_or_else(|| "Chat".into());
+                        AiChatSearchHit {
+                            session_id: r.session_id,
+                            session_title,
+                            message_id: r.id,
+                            role: r.role,
+                            snippet,
+                            pinned: r.pinned != 0,
+                            created_at: parse_dt(&r.created_at),
+                        }
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    pub async fn search_ai_chat_messages(
+        &self,
+        actor_id: ActorId,
+        query: &str,
+        limit: i64,
+    ) -> StorageResult<Vec<AiChatSearchHit>> {
+        let actor_str = actor_id.to_string();
+        let q = query.trim().to_ascii_lowercase();
+        let cap = limit.clamp(1, 40);
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let like_pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+        self.db
+            .run(move |conn| {
+                let sessions: Vec<AiChatSessionRow> = ai_chat_sessions::table
+                    .filter(ai_chat_sessions::actor_id.eq(&actor_str))
+                    .select(AiChatSessionRow::as_select())
+                    .load(conn)?;
+                let title_map: std::collections::HashMap<String, String> =
+                    sessions.into_iter().map(|s| (s.id, s.title)).collect();
+                if title_map.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let sids: Vec<String> = title_map.keys().cloned().collect();
+                let rows: Vec<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::session_id.eq_any(&sids))
+                    .filter(ai_chat_messages::content.like(&like_pattern))
+                    .order(ai_chat_messages::created_at.desc())
+                    .limit(cap)
+                    .select(AiChatMessageRow::as_select())
+                    .load(conn)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let lower = r.content.to_ascii_lowercase();
+                        let snippet = if let Some(pos) = lower.find(&q) {
+                            let start = r
+                                .content
+                                .char_indices()
+                                .rev()
+                                .find(|(i, _)| *i <= pos.saturating_sub(45))
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            let mut s: String = r.content[start..].chars().take(160).collect();
+                            if start > 0 {
+                                s = format!("…{s}");
+                            }
+                            s
+                        } else {
+                            r.content.chars().take(160).collect()
+                        };
+                        let session_title = title_map
+                            .get(&r.session_id)
+                            .cloned()
+                            .unwrap_or_else(|| "Chat".into());
+                        AiChatSearchHit {
+                            session_id: r.session_id,
+                            session_title,
+                            message_id: r.id,
+                            role: r.role,
+                            snippet,
+                            pinned: r.pinned != 0,
+                            created_at: parse_dt(&r.created_at),
+                        }
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    /// Deletes the target message and all messages created at or after it inside an
+    /// actor-owned session so Edit & Re-run can branch cleanly in-place.
+    pub async fn truncate_ai_chat_session_from_message(
+        &self,
+        actor_id: ActorId,
+        session_id: &str,
+        message_id: &str,
+    ) -> StorageResult<Option<usize>> {
+        let actor_str = actor_id.to_string();
+        let sid = session_id.to_string();
+        let mid = message_id.to_string();
+        self.db
+            .run(move |conn| {
+                let owned: Option<String> = ai_chat_sessions::table
+                    .filter(ai_chat_sessions::id.eq(&sid))
+                    .filter(ai_chat_sessions::actor_id.eq(&actor_str))
+                    .select(ai_chat_sessions::id)
+                    .first(conn)
+                    .optional()?;
+                if owned.is_none() {
+                    return Ok(None);
+                }
+                let Some(target): Option<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::id.eq(&mid))
+                    .filter(ai_chat_messages::session_id.eq(&sid))
+                    .select(AiChatMessageRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let deleted = diesel::delete(
+                    ai_chat_messages::table
+                        .filter(ai_chat_messages::session_id.eq(&sid))
+                        .filter(ai_chat_messages::created_at.ge(&target.created_at)),
+                )
+                .execute(conn)?;
+                Ok(Some(deleted))
+            })
+            .await
     }
 
     pub async fn list_ai_chat_messages(

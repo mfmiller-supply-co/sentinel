@@ -170,4 +170,6 @@ pub(crate) struct EffectiveModelRuntime {
     pub(crate) temperature: f64,
     pub(crate) max_tool_rounds: usize,
     pub(crate) allow_safe_auto_actions: bool,
+    pub(crate) routed_tier: Option<String>,
+    pub(crate) routed_profile_name: Option<String>,
 }

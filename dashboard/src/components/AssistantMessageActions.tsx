@@ -1,15 +1,19 @@
 import { useState } from "react";
-import { BookOpen, Check, Copy, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { BookOpen, Check, Copy, Pin, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
 
 export function AssistantMessageActionBar({
     content,
+    pinned,
+    onTogglePin,
     onRegenerate,
     onSaveToRunbook,
 }: {
     content: string;
+    pinned?: boolean;
+    onTogglePin?: () => void;
     onRegenerate?: () => void;
     onSaveToRunbook?: () => void;
 }) {
@@ -77,6 +81,22 @@ export function AssistantMessageActionBar({
                 >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Retry</span>
+                </HapticTapButton>
+            )}
+
+            {onTogglePin && (
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="light"
+                    onClick={onTogglePin}
+                    title={pinned ? "Unpin message" : "Pin message"}
+                    ariaLabel={pinned ? "Unpin message" : "Pin message"}
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] active:scale-95 ${
+                        pinned ? "text-[var(--accent)]" : "hover:text-[var(--text-primary)]"
+                    }`}
+                >
+                    <Pin className={`h-3.5 w-3.5 ${pinned ? "fill-current" : ""}`} />
+                    <span className="hidden sm:inline">{pinned ? "Pinned" : "Pin"}</span>
                 </HapticTapButton>
             )}
 

@@ -29,9 +29,10 @@ pub mod vision_recognition;
 pub mod watchdog;
 
 pub use agent_ops::{
-    ActorPersonaResponse, DenyPendingActionRequest, LokiVolumeAnomaliesResult,
-    LokiVolumeStreamAnomaly, RunbookPatchEdit, TimelineEventItem, TimelineSynthesisResult,
-    UnifiedDiffSummary, UpdateActorPersonaRequest, UpdateTriageBriefStatusRequest,
+    ActorPersonaResponse, ConversationalBriefingConfig, DenyPendingActionRequest,
+    LokiVolumeAnomaliesResult, LokiVolumeStreamAnomaly, RunbookPatchEdit, TimelineEventItem,
+    TimelineSynthesisResult, UnifiedDiffSummary, UpdateActorPersonaRequest,
+    UpdateTriageBriefStatusRequest,
 };
 pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,

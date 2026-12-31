@@ -898,6 +898,7 @@ diesel::table! {
         content -> Text,
         tool_calls_json -> Text,
         created_at -> Text,
+        pinned -> Integer,
     }
 }
 
@@ -1258,6 +1259,21 @@ diesel::table! {
 }
 
 diesel::table! {
+    ai_routines (id) {
+        id -> Text,
+        actor_id -> Text,
+        slug -> Text,
+        name -> Text,
+        description -> Text,
+        steps_json -> Text,
+        last_run_at -> Nullable<Text>,
+        run_count -> Integer,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
     tv_feedback_samples (id) {
         id -> Text,
         event_id -> Nullable<Text>,
@@ -1344,6 +1360,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_actor_preferences,
     ai_runbook_patch_revisions,
     ai_scheduled_timers,
+    ai_routines,
     tv_nodes,
     tv_show_profiles,
     tv_ad_fingerprints,

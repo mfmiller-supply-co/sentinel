@@ -257,6 +257,7 @@ export interface AiChatMessage {
     content: string;
     tool_calls: AiToolTrace[];
     created_at: string;
+    pinned?: boolean;
 }
 
 export interface AgentChatTurnResponse {

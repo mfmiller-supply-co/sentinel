@@ -229,7 +229,12 @@ impl AppService {
                 5,
             ),
             self.store().get_ai_chat_summary(session.id.clone()),
-            self.resolve_runtime(profile_id),
+            self.resolve_runtime_for_turn(
+                profile_id,
+                clean_query_for_rag,
+                task_mode,
+                !vision_attachments.is_empty(),
+            ),
         );
 
         let memories = memories_res.unwrap_or_default();
@@ -262,8 +267,11 @@ impl AppService {
             None
         };
 
-        let (reply_text, mut tool_traces) = if let Some((cached_reply, cached_traces, sim_pct)) =
-            semantic_hit
+        let (reply_text, mut tool_traces, streamed_live) = if let Some((
+            cached_reply,
+            cached_traces,
+            sim_pct,
+        )) = semantic_hit
         {
             emit_thinking_note(
                 &stream_tx,
@@ -271,7 +279,7 @@ impl AppService {
                 turn_started,
                 format!("Recalled verified answer ({sim_pct}% semantic match)"),
             );
-            (cached_reply, cached_traces)
+            (cached_reply, cached_traces, false)
         } else if rt.provider == "local" {
             emit_thinking_note(
                 &stream_tx,
@@ -279,15 +287,17 @@ impl AppService {
                 turn_started,
                 "Planning deterministic local tool steps for your request…".into(),
             );
-            self.run_local_zero_key_agent(
-                actor,
-                &rt,
-                trimmed,
-                task_mode,
-                &resolved_modules,
-                &stream_tx,
-            )
-            .await
+            let (txt, tr) = self
+                .run_local_zero_key_agent(
+                    actor,
+                    &rt,
+                    trimmed,
+                    task_mode,
+                    &resolved_modules,
+                    &stream_tx,
+                )
+                .await;
+            (txt, tr, false)
         } else {
             match self
                 .run_llm_agent_loop(
@@ -334,14 +344,14 @@ impl AppService {
                         )
                         .await;
                     traces.insert(
-                        0,
-                        json!({
-                            "tool": "provider_fallback",
-                            "status": "warn",
-                            "summary": format!("Provider ({}) error: {err}. Used Sentinel Local Agent.", rt.provider),
-                        }),
-                    );
-                    (fallback_text, traces)
+                            0,
+                            json!({
+                                "tool": "provider_fallback",
+                                "status": "warn",
+                                "summary": format!("Provider ({}) error: {err}. Used Sentinel Local Agent.", rt.provider),
+                            }),
+                        );
+                    (fallback_text, traces, false)
                 }
             }
         };
@@ -398,6 +408,14 @@ impl AppService {
 
         // Deterministic post-turn anti-hallucination grounding audit
         let audit = crate::ai_guardrails::audit_reply_against_traces(&reply_text, &tool_traces);
+        let audit_appended_suffix = if streamed_live
+            && audit.final_reply.len() > reply_text.len()
+            && audit.final_reply.starts_with(&reply_text)
+        {
+            Some(audit.final_reply[reply_text.len()..].to_string())
+        } else {
+            None
+        };
         let reply_text = audit.final_reply;
         tool_traces.push(json!({
             "tool": "guardrail_audit",
@@ -453,7 +471,7 @@ impl AppService {
             );
         }
 
-        if !thought_log.is_empty() || thinking_ms >= 250 {
+        if !thought_log.is_empty() || thinking_ms >= 250 || rt.routed_tier.is_some() {
             tool_traces.insert(
                 0,
                 json!({
@@ -464,15 +482,25 @@ impl AppService {
                     "result": {
                         "thinking_ms": thinking_ms,
                         "model": rt.chat_model,
+                        "provider": rt.provider,
+                        "routed_tier": rt.routed_tier,
+                        "routed_profile_name": rt.routed_profile_name,
+                        "streamed_live": streamed_live,
                         "thoughts": thought_log,
                     }
                 }),
             );
         }
 
-        // Stream reply smoothly with calm, conversational pacing and natural sentence pauses
+        // Only replay text smoothly if the provider did not already stream tokens live via SSE.
         if stream_tx.is_some() && !reply_text.is_empty() {
-            stream_reply_naturally(&stream_tx, &reply_text).await;
+            if streamed_live {
+                if let Some(suffix) = audit_appended_suffix {
+                    emit_stream(&stream_tx, AgentStreamEvent::Delta { text: suffix });
+                }
+            } else {
+                stream_reply_naturally(&stream_tx, &reply_text).await;
+            }
         }
 
         // Store static-knowledge turns in vectorized semantic cache (strictly skips mutations & live hardware queries)
@@ -627,7 +655,7 @@ impl AppService {
         turn_started: Instant,
         thought_log: &mut Vec<String>,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
-    ) -> Result<(String, Vec<Value>), String> {
+    ) -> Result<(String, Vec<Value>, bool), String> {
         let client = ai_http_client();
         let sections = self
             .build_layered_system_prompt_sections(
@@ -736,6 +764,7 @@ impl AppService {
                         },
                     );
                     // Enforce temperature 0.0 on all tool-calling rounds for 100% deterministic tool selection & arguments
+                    let use_openai_sse = rt.provider == "openai" && stream_tx.is_some();
                     let (endpoint, body) = if rt.provider == "ollama" {
                         (
                             format!("{}/api/chat", rt.base_url),
@@ -745,6 +774,19 @@ impl AppService {
                                 "options": { "temperature": 0.0, "seed": 0 },
                                 "messages": messages,
                                 "tools": openai_tools,
+                            }),
+                        )
+                    } else if use_openai_sse {
+                        (
+                            format!("{}/chat/completions", rt.base_url),
+                            json!({
+                                "model": rt.chat_model,
+                                "temperature": 0.0,
+                                "seed": 0,
+                                "stream": true,
+                                "messages": messages,
+                                "tools": openai_tools,
+                                "tool_choice": "auto",
                             }),
                         )
                     } else {
@@ -776,21 +818,28 @@ impl AppService {
                             err_body.chars().take(240).collect::<String>()
                         ));
                     }
-                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-                    let msg = if rt.provider == "ollama" {
-                        val.get("message").cloned().unwrap_or(Value::Null)
+                    let (msg, round_streamed_live) = if use_openai_sse {
+                        consume_openai_sse_response(resp, stream_tx, thought_log, turn_started)
+                            .await?
                     } else {
-                        val.pointer("/choices/0/message")
-                            .cloned()
-                            .unwrap_or(Value::Null)
+                        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                        let m = if rt.provider == "ollama" {
+                            val.get("message").cloned().unwrap_or(Value::Null)
+                        } else {
+                            val.pointer("/choices/0/message")
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        };
+                        (m, false)
                     };
 
-                    if let Some(reasoning) = msg
-                        .get("reasoning_content")
-                        .or_else(|| msg.get("reasoning"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    if !round_streamed_live
+                        && let Some(reasoning) = msg
+                            .get("reasoning_content")
+                            .or_else(|| msg.get("reasoning"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                     {
                         stream_thinking_text(stream_tx, thought_log, turn_started, reasoning).await;
                     }
@@ -808,13 +857,13 @@ impl AppService {
                             .unwrap_or("")
                             .trim();
                         let (extracted_think, clean_content) = extract_think_tags(raw_content);
-                        if let Some(t) = extracted_think {
+                        if !round_streamed_live && let Some(t) = extracted_think {
                             stream_thinking_text(stream_tx, thought_log, turn_started, &t).await;
                         }
                         if clean_content.is_empty() {
                             return Err("empty assistant response".into());
                         }
-                        return Ok((clean_content, traces));
+                        return Ok((clean_content, traces, round_streamed_live));
                     }
 
                     if let Some(pre_note) = msg
@@ -902,6 +951,7 @@ impl AppService {
                     "role": "user",
                     "content": "You have reached the tool step budget for this turn. Without calling any more tools, provide a clear, concise summary of everything you verified and accomplished so far, and note any remaining step if applicable.",
                 }));
+                let use_openai_synth_sse = rt.provider == "openai" && stream_tx.is_some();
                 let (synth_endpoint, synth_body) = if rt.provider == "ollama" {
                     (
                         format!("{}/api/chat", rt.base_url),
@@ -909,6 +959,16 @@ impl AppService {
                             "model": rt.chat_model,
                             "stream": false,
                             "options": { "temperature": rt.temperature },
+                            "messages": messages,
+                        }),
+                    )
+                } else if use_openai_synth_sse {
+                    (
+                        format!("{}/chat/completions", rt.base_url),
+                        json!({
+                            "model": rt.chat_model,
+                            "temperature": rt.temperature,
+                            "stream": true,
                             "messages": messages,
                         }),
                     )
@@ -930,14 +990,22 @@ impl AppService {
                 }
                 if let Ok(resp) = synth_req.send().await
                     && resp.status().is_success()
-                    && let Ok(val) = resp.json::<Value>().await
                 {
-                    let msg = if rt.provider == "ollama" {
-                        val.get("message").cloned().unwrap_or(Value::Null)
+                    let (msg, synth_streamed) = if use_openai_synth_sse {
+                        consume_openai_sse_response(resp, stream_tx, thought_log, turn_started)
+                            .await
+                            .unwrap_or((Value::Null, false))
+                    } else if let Ok(val) = resp.json::<Value>().await {
+                        let m = if rt.provider == "ollama" {
+                            val.get("message").cloned().unwrap_or(Value::Null)
+                        } else {
+                            val.pointer("/choices/0/message")
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        };
+                        (m, false)
                     } else {
-                        val.pointer("/choices/0/message")
-                            .cloned()
-                            .unwrap_or(Value::Null)
+                        (Value::Null, false)
                     };
                     let raw = msg
                         .get("content")
@@ -946,7 +1014,7 @@ impl AppService {
                         .trim();
                     let (_t, clean) = extract_think_tags(raw);
                     if !clean.is_empty() {
-                        return Ok((clean, traces));
+                        return Ok((clean, traces, synth_streamed));
                     }
                 }
                 Err("agent exceeded maximum tool rounds".into())
@@ -1018,14 +1086,27 @@ impl AppService {
                         },
                     );
                     // Enforce temperature 0.0 on all tool-calling rounds for 100% deterministic tool selection & arguments
-                    let body = json!({
-                        "model": rt.chat_model,
-                        "max_tokens": 1400,
-                        "temperature": 0.0,
-                        "system": system_prompt,
-                        "tools": claude_tools,
-                        "messages": messages,
-                    });
+                    let use_anthropic_sse = stream_tx.is_some();
+                    let body = if use_anthropic_sse {
+                        json!({
+                            "model": rt.chat_model,
+                            "max_tokens": 1400,
+                            "temperature": 0.0,
+                            "stream": true,
+                            "system": system_prompt,
+                            "tools": claude_tools,
+                            "messages": messages,
+                        })
+                    } else {
+                        json!({
+                            "model": rt.chat_model,
+                            "max_tokens": 1400,
+                            "temperature": 0.0,
+                            "system": system_prompt,
+                            "tools": claude_tools,
+                            "messages": messages,
+                        })
+                    };
                     let resp = client
                         .post(format!("{}/v1/messages", rt.base_url))
                         .header("x-api-key", key)
@@ -1042,23 +1123,31 @@ impl AppService {
                             err_body.chars().take(240).collect::<String>()
                         ));
                     }
-                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-                    let blocks = val
-                        .get("content")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
+                    let (blocks, round_streamed_live) = if use_anthropic_sse {
+                        consume_anthropic_sse_response(resp, stream_tx, thought_log, turn_started)
+                            .await?
+                    } else {
+                        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                        let b = val
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        (b, false)
+                    };
 
-                    for b in &blocks {
-                        if b.get("type").and_then(Value::as_str) == Some("thinking")
-                            && let Some(t) = b
-                                .get("thinking")
-                                .or_else(|| b.get("text"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                        {
-                            stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                    if !round_streamed_live {
+                        for b in &blocks {
+                            if b.get("type").and_then(Value::as_str) == Some("thinking")
+                                && let Some(t) = b
+                                    .get("thinking")
+                                    .or_else(|| b.get("text"))
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            {
+                                stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                            }
                         }
                     }
 
@@ -1084,7 +1173,7 @@ impl AppService {
                         if text.is_empty() {
                             return Err("empty Anthropic response".into());
                         }
-                        return Ok((text, traces));
+                        return Ok((text, traces, round_streamed_live));
                     }
 
                     let pre_text: String = blocks
@@ -1171,13 +1260,25 @@ impl AppService {
                     "role": "user",
                     "content": "You have reached the tool step budget for this turn. Without calling any more tools, summarize everything you verified and accomplished clearly.",
                 }));
-                let synth_body = json!({
-                    "model": rt.chat_model,
-                    "max_tokens": 1400,
-                    "temperature": rt.temperature,
-                    "system": system_prompt,
-                    "messages": messages,
-                });
+                let use_anthropic_synth_sse = stream_tx.is_some();
+                let synth_body = if use_anthropic_synth_sse {
+                    json!({
+                        "model": rt.chat_model,
+                        "max_tokens": 1400,
+                        "temperature": rt.temperature,
+                        "stream": true,
+                        "system": system_prompt,
+                        "messages": messages,
+                    })
+                } else {
+                    json!({
+                        "model": rt.chat_model,
+                        "max_tokens": 1400,
+                        "temperature": rt.temperature,
+                        "system": system_prompt,
+                        "messages": messages,
+                    })
+                };
                 if let Ok(resp) = client
                     .post(format!("{}/v1/messages", rt.base_url))
                     .header("x-api-key", key)
@@ -1186,13 +1287,24 @@ impl AppService {
                     .send()
                     .await
                     && resp.status().is_success()
-                    && let Ok(val) = resp.json::<Value>().await
                 {
-                    let text: String = val
-                        .get("content")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
+                    let (blocks, synth_streamed) = if use_anthropic_synth_sse {
+                        consume_anthropic_sse_response(resp, stream_tx, thought_log, turn_started)
+                            .await
+                            .unwrap_or((Vec::new(), false))
+                    } else if let Ok(val) = resp.json::<Value>().await {
+                        (
+                            val.get("content")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default(),
+                            false,
+                        )
+                    } else {
+                        (Vec::new(), false)
+                    };
+                    let text: String = blocks
+                        .iter()
                         .filter_map(|b| {
                             if b.get("type").and_then(Value::as_str) == Some("text") {
                                 b.get("text").and_then(Value::as_str)
@@ -1205,7 +1317,7 @@ impl AppService {
                         .trim()
                         .to_string();
                     if !text.is_empty() {
-                        return Ok((text, traces));
+                        return Ok((text, traces, synth_streamed));
                     }
                 }
                 Err("agent exceeded maximum tool rounds".into())
@@ -1278,10 +1390,18 @@ impl AppService {
                             },
                         },
                     );
-                    let gemini_url = format!(
-                        "{}/models/{}:generateContent?key={key}",
-                        rt.base_url, rt.chat_model
-                    );
+                    let use_gemini_sse = stream_tx.is_some();
+                    let gemini_url = if use_gemini_sse {
+                        format!(
+                            "{}/models/{}:streamGenerateContent?alt=sse&key={key}",
+                            rt.base_url, rt.chat_model
+                        )
+                    } else {
+                        format!(
+                            "{}/models/{}:generateContent?key={key}",
+                            rt.base_url, rt.chat_model
+                        )
+                    };
                     let adaptive_budget = adaptive_thinking_budget(user_text, task_mode, round);
                     // Enforce temperature 0.0 on all tool-calling rounds so every tool call & argument is deterministic
                     let build_body = |with_thinking: bool| {
@@ -1357,46 +1477,31 @@ impl AppService {
                             err_body.chars().take(240).collect::<String>()
                         ));
                     }
-                    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-                    if let Some(um) = val.get("usageMetadata") {
-                        let prompt_tok = um
-                            .get("promptTokenCount")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let cand_tok = um
-                            .get("candidatesTokenCount")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let thought_tok = um
-                            .get("thoughtsTokenCount")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let cached_tok = um
-                            .get("cachedContentTokenCount")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        crate::ai_vector::record_llm_usage(
-                            prompt_tok,
-                            cand_tok,
-                            thought_tok,
-                            cached_tok,
-                        );
-                    }
-                    let parts = val
-                        .pointer("/candidates/0/content/parts")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
+                    let (parts, streamed_text_opt, round_streamed_live) = if use_gemini_sse {
+                        consume_gemini_sse_response(resp, stream_tx, thought_log, turn_started)
+                            .await?
+                    } else {
+                        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+                        record_gemini_usage(&val);
+                        let p = val
+                            .pointer("/candidates/0/content/parts")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        (p, None, false)
+                    };
 
-                    for p in &parts {
-                        if p.get("thought").and_then(Value::as_bool) == Some(true)
-                            && let Some(t) = p
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                        {
-                            stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                    if !use_gemini_sse {
+                        for p in &parts {
+                            if p.get("thought").and_then(Value::as_bool) == Some(true)
+                                && let Some(t) = p
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            {
+                                stream_thinking_text(stream_tx, thought_log, turn_started, t).await;
+                            }
                         }
                     }
 
@@ -1406,18 +1511,25 @@ impl AppService {
                         .collect();
 
                     if fn_calls.is_empty() {
-                        let text: String = parts
-                            .iter()
-                            .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
-                            .filter_map(|p| p.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            .trim()
-                            .to_string();
+                        let text = streamed_text_opt
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                parts
+                                    .iter()
+                                    .filter(|p| {
+                                        p.get("thought").and_then(Value::as_bool) != Some(true)
+                                    })
+                                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                                    .trim()
+                                    .to_string()
+                            });
                         if text.is_empty() {
                             return Err("empty Gemini response".into());
                         }
-                        return Ok((text, traces));
+                        return Ok((text, traces, round_streamed_live));
                     }
 
                     // Emit concise plan note if Gemini didn't include a native thought block this round
@@ -1495,10 +1607,18 @@ impl AppService {
                         "text": "You have reached the tool step budget for this turn. Without calling any more tools, summarize everything you verified and accomplished clearly."
                     }]
                 }));
-                let gemini_url = format!(
-                    "{}/models/{}:generateContent?key={key}",
-                    rt.base_url, rt.chat_model
-                );
+                let use_gemini_synth_sse = stream_tx.is_some();
+                let gemini_url = if use_gemini_synth_sse {
+                    format!(
+                        "{}/models/{}:streamGenerateContent?alt=sse&key={key}",
+                        rt.base_url, rt.chat_model
+                    )
+                } else {
+                    format!(
+                        "{}/models/{}:generateContent?key={key}",
+                        rt.base_url, rt.chat_model
+                    )
+                };
                 let synth_body = json!({
                     "system_instruction": { "parts": [{ "text": system_prompt }] },
                     "generationConfig": { "temperature": rt.temperature },
@@ -1506,21 +1626,50 @@ impl AppService {
                 });
                 if let Ok(resp) = client.post(&gemini_url).json(&synth_body).send().await
                     && resp.status().is_success()
-                    && let Ok(val) = resp.json::<Value>().await
                 {
-                    let text: String = val
-                        .pointer("/candidates/0/content/parts")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
-                        .filter_map(|p| p.get("text").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                        .trim()
-                        .to_string();
+                    let (text, synth_streamed) = if use_gemini_synth_sse {
+                        if let Ok((parts, streamed_opt, streamed)) =
+                            consume_gemini_sse_response(resp, stream_tx, thought_log, turn_started)
+                                .await
+                        {
+                            let t = streamed_opt
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| {
+                                    parts
+                                        .iter()
+                                        .filter(|p| {
+                                            p.get("thought").and_then(Value::as_bool) != Some(true)
+                                        })
+                                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                        .trim()
+                                        .to_string()
+                                });
+                            (t, streamed)
+                        } else {
+                            (String::new(), false)
+                        }
+                    } else if let Ok(val) = resp.json::<Value>().await {
+                        record_gemini_usage(&val);
+                        let t: String = val
+                            .pointer("/candidates/0/content/parts")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
+                            .filter_map(|p| p.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .trim()
+                            .to_string();
+                        (t, false)
+                    } else {
+                        (String::new(), false)
+                    };
                     if !text.is_empty() {
-                        return Ok((text, traces));
+                        return Ok((text, traces, synth_streamed));
                     }
                 }
                 Err("agent exceeded maximum tool rounds".into())
@@ -1853,7 +2002,7 @@ impl AppService {
             - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
             - CAMERAS, PRESENCE & VISUAL MEMORY: Combine `search_camera_events`, `list_vision_subjects`, and `list_household_members` to correlate recognized people/pets, zones, and timestamps.\n\
             - LIGHTING & HABITS: Respect learned member assignments and interior-only habits (`control_lights(query='my lights', ...)` avoids untouched exterior/porch lights unless explicitly requested).\n\
-            - ONE-SHOT TIMERS & DELAYED ACTIONS: For ANY one-time countdown or short delayed action (e.g. 'turn off Master lights in 10 minutes', 'dim living room in 20m', 'turn off Hatch in 45 minutes', 'remind me in 5 minutes'), ALWAYS call `schedule_timer` directly! It executes immediately with zero approval modal, fires ONCE, and renders a clean live-countdown card with +5m / Run Now / Cancel. NEVER use `create_automation_recipe` (with `every:600s` etc.) for one-time timers—reserve `create_automation_recipe` / `draft_automation_rule` strictly for recurring schedules or event-triggered rules.\n\
+            - ONE-SHOT TIMERS & MULTI-STEP ROUTINES: For ANY one-time countdown or short delayed action (e.g. 'turn off Master lights in 10 minutes', 'dim living room in 20m', 'turn off Hatch in 45 minutes', 'remind me in 5 minutes'), ALWAYS call `schedule_timer` directly! It executes immediately with zero approval modal, fires ONCE, and renders a clean live-countdown card with +5m / Run Now / Cancel. For named multi-step household routines combining instant actions + delayed timers (e.g. 'Goodnight', 'Movie Night'), use `save_routine`, `list_routines`, and `run_routine`. NEVER use `create_automation_recipe` (with `every:600s` etc.) for one-time timers—reserve `create_automation_recipe` / `draft_automation_rule` strictly for recurring schedules or event-triggered rules.\n\
             - PROPOSALS & CLEAN CHAT FORMATTING: When proposing a Runbook patch (`propose_runbook_patch` / `runbook_upsert`) or any Tier-1 guarded action, NEVER paste raw `<<<<`/`====`/`>>>>` markers or duplicate the full Markdown/diff block in your chat reply—Sentinel's docked approval tray already renders a clean interactive diff preview above the composer. Write a concise 1–2 sentence plain-English summary of what will change. If you ever show Markdown that contains a nested code block, wrap the outer block in four backticks (````markdown).\n\
             - UPLOADED PHOTOS, PDFS & HOUSE REGISTRY: When the homeowner attaches a photo (appliance nameplate, breaker panel, receipt, diagram) or PDF manual (`<uploaded_files>`), inspect the image or extracted PDF text carefully to read manufacturer, model, serial number, ratings, or dates. If they ask to save, file, or add it to the House Registry or Runbook, call `search_house_registry` first to see if a matching asset already exists, then call `save_upload_to_house_registry` (linking to the existing asset or setting `create_asset: true` with all extracted fields) or `save_upload_to_runbook`.\n\
             - DEEP SEMANTIC RECALL: `<retrieved_knowledge>` is auto-injected each turn; call `semantic_recall` mid-loop whenever you need deeper cross-session history, additional Runbook sections, or PDF manual excerpts.\n\
@@ -3165,6 +3314,464 @@ async fn stream_reply_naturally(
     }
 }
 
+fn record_gemini_usage(val: &Value) {
+    if let Some(um) = val.get("usageMetadata") {
+        let prompt_tok = um
+            .get("promptTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cand_tok = um
+            .get("candidatesTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let thought_tok = um
+            .get("thoughtsTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cached_tok = um
+            .get("cachedContentTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        crate::ai_vector::record_llm_usage(prompt_tok, cand_tok, thought_tok, cached_tok);
+    }
+}
+
+/// Pops complete `\n`-delimited lines from a byte buffer, stripping trailing `\r`.
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let mut line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+        if line_bytes.last() == Some(&b'\n') {
+            line_bytes.pop();
+        }
+        if line_bytes.last() == Some(&b'\r') {
+            line_bytes.pop();
+        }
+        lines.push(String::from_utf8_lossy(&line_bytes).into_owned());
+    }
+    lines
+}
+
+fn flush_thought_buffer(
+    buf: &mut String,
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+    force: bool,
+) {
+    let ready = force || buf.contains('\n') || buf.len() >= 180;
+    if !ready {
+        return;
+    }
+    let trimmed = buf.trim().to_string();
+    if !trimmed.is_empty() {
+        emit_thinking_note(stream_tx, thought_log, turn_started, trimmed);
+    }
+    buf.clear();
+}
+
+#[derive(Default)]
+struct GeminiSseAcc {
+    parts: Vec<Value>,
+    text_accum: String,
+    thought_buf: String,
+    saw_fn_call: bool,
+    emitted_delta: bool,
+    last_usage: Option<Value>,
+}
+
+impl GeminiSseAcc {
+    fn feed_data_json(
+        &mut self,
+        val: Value,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+        thought_log: &mut Vec<String>,
+        turn_started: Instant,
+    ) {
+        if let Some(um) = val.get("usageMetadata") {
+            self.last_usage = Some(um.clone());
+        }
+        let Some(chunk_parts) = val
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for part in chunk_parts {
+            let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+            if is_thought {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    self.thought_buf.push_str(t);
+                    flush_thought_buffer(
+                        &mut self.thought_buf,
+                        stream_tx,
+                        thought_log,
+                        turn_started,
+                        false,
+                    );
+                }
+                self.parts.push(part.clone());
+            } else if part.get("functionCall").is_some() {
+                self.saw_fn_call = true;
+                self.parts.push(part.clone());
+            } else if let Some(t) = part.get("text").and_then(Value::as_str) {
+                if !t.is_empty() {
+                    self.text_accum.push_str(t);
+                    if !self.saw_fn_call {
+                        emit_stream(
+                            stream_tx,
+                            AgentStreamEvent::Delta {
+                                text: t.to_string(),
+                            },
+                        );
+                        self.emitted_delta = true;
+                    }
+                }
+                self.parts.push(part.clone());
+            } else {
+                self.parts.push(part.clone());
+            }
+        }
+    }
+}
+
+async fn consume_gemini_sse_response(
+    mut resp: reqwest::Response,
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+) -> Result<(Vec<Value>, Option<String>, bool), String> {
+    let mut acc = GeminiSseAcc::default();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        buf.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buf) {
+            if let Some(payload) = line.strip_prefix("data:") {
+                let data = payload.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    acc.feed_data_json(val, stream_tx, thought_log, turn_started);
+                }
+            }
+        }
+    }
+    if !buf.is_empty() {
+        let tail = String::from_utf8_lossy(&buf);
+        if let Some(payload) = tail.trim().strip_prefix("data:")
+            && let Ok(val) = serde_json::from_str::<Value>(payload.trim())
+        {
+            acc.feed_data_json(val, stream_tx, thought_log, turn_started);
+        }
+    }
+    flush_thought_buffer(
+        &mut acc.thought_buf,
+        stream_tx,
+        thought_log,
+        turn_started,
+        true,
+    );
+    if let Some(um) = acc.last_usage {
+        record_gemini_usage(&json!({ "usageMetadata": um }));
+    }
+    let streamed = acc.emitted_delta && !acc.saw_fn_call;
+    let text_opt = if acc.text_accum.trim().is_empty() {
+        None
+    } else {
+        Some(acc.text_accum)
+    };
+    Ok((acc.parts, text_opt, streamed))
+}
+
+#[derive(Default)]
+struct OpenAiSseAcc {
+    content: String,
+    reasoning: String,
+    thought_buf: String,
+    tool_calls: std::collections::BTreeMap<usize, (String, String, String)>,
+    emitted_delta: bool,
+    suppress_delta: bool,
+}
+
+impl OpenAiSseAcc {
+    fn feed_data_json(
+        &mut self,
+        val: Value,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+        thought_log: &mut Vec<String>,
+        turn_started: Instant,
+    ) {
+        let Some(delta) = val.pointer("/choices/0/delta") else {
+            return;
+        };
+        if let Some(r) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.reasoning.push_str(r);
+            self.thought_buf.push_str(r);
+            flush_thought_buffer(
+                &mut self.thought_buf,
+                stream_tx,
+                thought_log,
+                turn_started,
+                false,
+            );
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            self.suppress_delta = true;
+            for tc in tcs {
+                let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = self.tool_calls.entry(idx).or_default();
+                if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                    entry.0.push_str(id);
+                }
+                if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
+                    entry.1.push_str(name);
+                }
+                if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                    entry.2.push_str(args);
+                }
+            }
+        }
+        if let Some(c) = delta
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.content.push_str(c);
+            if self.content.contains("<think>") {
+                self.suppress_delta = true;
+            }
+            if !self.suppress_delta {
+                emit_stream(
+                    stream_tx,
+                    AgentStreamEvent::Delta {
+                        text: c.to_string(),
+                    },
+                );
+                self.emitted_delta = true;
+            }
+        }
+    }
+
+    fn finish_message(self) -> (Value, bool) {
+        let mut msg = json!({
+            "role": "assistant",
+            "content": self.content,
+        });
+        if !self.reasoning.is_empty() {
+            msg["reasoning_content"] = json!(self.reasoning);
+        }
+        if !self.tool_calls.is_empty() {
+            let calls: Vec<Value> = self
+                .tool_calls
+                .into_iter()
+                .map(|(idx, (id, name, arguments))| {
+                    json!({
+                        "id": if id.is_empty() { format!("call_{idx}") } else { id },
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": arguments,
+                        }
+                    })
+                })
+                .collect();
+            msg["tool_calls"] = Value::Array(calls);
+        }
+        let streamed = self.emitted_delta && !self.suppress_delta;
+        (msg, streamed)
+    }
+}
+
+async fn consume_openai_sse_response(
+    mut resp: reqwest::Response,
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+) -> Result<(Value, bool), String> {
+    let mut acc = OpenAiSseAcc::default();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        buf.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buf) {
+            if let Some(payload) = line.strip_prefix("data:") {
+                let data = payload.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    acc.feed_data_json(val, stream_tx, thought_log, turn_started);
+                }
+            }
+        }
+    }
+    flush_thought_buffer(
+        &mut acc.thought_buf,
+        stream_tx,
+        thought_log,
+        turn_started,
+        true,
+    );
+    Ok(acc.finish_message())
+}
+
+#[derive(Default)]
+struct AnthropicSseAcc {
+    blocks: Vec<Value>,
+    active_type: Option<String>,
+    active_text: String,
+    active_thinking: String,
+    active_tool_id: String,
+    active_tool_name: String,
+    active_tool_json: String,
+    thought_buf: String,
+    saw_tool_use: bool,
+    emitted_delta: bool,
+}
+
+impl AnthropicSseAcc {
+    fn feed_data_json(
+        &mut self,
+        val: Value,
+        stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+        thought_log: &mut Vec<String>,
+        turn_started: Instant,
+    ) {
+        let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match ev_type {
+            "content_block_start" => {
+                if let Some(cb) = val.get("content_block") {
+                    let btype = cb.get("type").and_then(Value::as_str).unwrap_or("");
+                    self.active_type = Some(btype.to_string());
+                    self.active_text.clear();
+                    self.active_thinking.clear();
+                    self.active_tool_json.clear();
+                    if btype == "tool_use" {
+                        self.saw_tool_use = true;
+                        self.active_tool_id = cb
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string();
+                        self.active_tool_name = cb
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                    }
+                }
+            }
+            "content_block_delta" => {
+                if let Some(delta) = val.get("delta") {
+                    match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text_delta" => {
+                            if let Some(t) = delta.get("text").and_then(Value::as_str) {
+                                self.active_text.push_str(t);
+                                if !self.saw_tool_use && !t.is_empty() {
+                                    emit_stream(
+                                        stream_tx,
+                                        AgentStreamEvent::Delta {
+                                            text: t.to_string(),
+                                        },
+                                    );
+                                    self.emitted_delta = true;
+                                }
+                            }
+                        }
+                        "thinking_delta" => {
+                            if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
+                                self.active_thinking.push_str(t);
+                                self.thought_buf.push_str(t);
+                                flush_thought_buffer(
+                                    &mut self.thought_buf,
+                                    stream_tx,
+                                    thought_log,
+                                    turn_started,
+                                    false,
+                                );
+                            }
+                        }
+                        "input_json_delta" => {
+                            if let Some(p) = delta.get("partial_json").and_then(Value::as_str) {
+                                self.active_tool_json.push_str(p);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "content_block_stop" => {
+                if let Some(btype) = self.active_type.take() {
+                    match btype.as_str() {
+                        "text" => {
+                            self.blocks.push(json!({
+                                "type": "text",
+                                "text": self.active_text,
+                            }));
+                        }
+                        "thinking" => {
+                            self.blocks.push(json!({
+                                "type": "thinking",
+                                "thinking": self.active_thinking,
+                            }));
+                        }
+                        "tool_use" => {
+                            let input = serde_json::from_str::<Value>(&self.active_tool_json)
+                                .unwrap_or_else(|_| json!({}));
+                            self.blocks.push(json!({
+                                "type": "tool_use",
+                                "id": self.active_tool_id,
+                                "name": self.active_tool_name,
+                                "input": input,
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn consume_anthropic_sse_response(
+    mut resp: reqwest::Response,
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    thought_log: &mut Vec<String>,
+    turn_started: Instant,
+) -> Result<(Vec<Value>, bool), String> {
+    let mut acc = AnthropicSseAcc::default();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        buf.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buf) {
+            if let Some(payload) = line.strip_prefix("data:") {
+                let data = payload.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    acc.feed_data_json(val, stream_tx, thought_log, turn_started);
+                }
+            }
+        }
+    }
+    flush_thought_buffer(
+        &mut acc.thought_buf,
+        stream_tx,
+        thought_log,
+        turn_started,
+        true,
+    );
+    let streamed = acc.emitted_delta && !acc.saw_tool_use;
+    Ok((acc.blocks, streamed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3251,5 +3858,92 @@ mod tests {
         assert_eq!(traces[2]["result"]["verdict"], "verified_action");
         assert_eq!(traces[2]["result"]["pending_approvals"], 0);
         assert_eq!(traces[2]["result"]["mutating_succeeded"], 1);
+    }
+
+    #[test]
+    fn gemini_openai_anthropic_sse_accumulators_stream_deltas_and_tools_cleanly() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx_opt = Some(tx);
+        let mut thoughts = Vec::new();
+        let now = Instant::now();
+
+        // Gemini SSE
+        let mut g = GeminiSseAcc::default();
+        g.feed_data_json(
+            json!({ "candidates": [{ "content": { "parts": [{ "thought": true, "text": "Checking lights.\n" }] } }] }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        g.feed_data_json(
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "Office lights " }] } }] }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        g.feed_data_json(
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "are off." }] } }] }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        assert!(g.emitted_delta);
+        assert!(!g.saw_fn_call);
+        assert_eq!(g.text_accum, "Office lights are off.");
+        assert_eq!(thoughts.len(), 1);
+
+        // OpenAI SSE tool call accumulation
+        let mut o = OpenAiSseAcc::default();
+        o.feed_data_json(
+            json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "call_1", "function": { "name": "schedule_timer", "arguments": "{\"delay" } }] } }] }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        o.feed_data_json(
+            json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "_minutes\":5}" } }] } }] }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        let (msg, streamed) = o.finish_message();
+        assert!(!streamed);
+        assert_eq!(msg["tool_calls"][0]["function"]["name"], "schedule_timer");
+        assert_eq!(
+            msg["tool_calls"][0]["function"]["arguments"],
+            "{\"delay_minutes\":5}"
+        );
+
+        // Anthropic SSE text stream
+        let mut a = AnthropicSseAcc::default();
+        a.feed_data_json(
+            json!({ "type": "content_block_start", "content_block": { "type": "text" } }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        a.feed_data_json(
+            json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "All clear." } }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        a.feed_data_json(
+            json!({ "type": "content_block_stop" }),
+            &tx_opt,
+            &mut thoughts,
+            now,
+        );
+        assert!(a.emitted_delta);
+        assert_eq!(a.blocks.len(), 1);
+        assert_eq!(a.blocks[0]["text"], "All clear.");
+
+        let mut delta_count = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, AgentStreamEvent::Delta { .. }) {
+                delta_count += 1;
+            }
+        }
+        assert_eq!(delta_count, 3);
     }
 }

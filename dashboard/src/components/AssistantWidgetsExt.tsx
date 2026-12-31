@@ -35,6 +35,7 @@ import {
     Thermometer,
     Timer,
     Trash2,
+    Tv,
     Users,
     Wifi,
     Workflow,
@@ -42,7 +43,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
-import { aiKnowledgeApi, type AiScheduledTimer } from "../api/aiKnowledgeApi";
+import { aiKnowledgeApi, type AiRoutine, type AiScheduledTimer } from "../api/aiKnowledgeApi";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
@@ -251,7 +252,7 @@ function InteractiveLightStatusWidget({ data }: { data: Record<string, unknown> 
         try {
             await api.executeCommand({
                 resource_id: id,
-                command_name: "light.set_state",
+                command_name: "switch.set_state",
                 input: { on: nextOn },
             });
             setOverrides((prev) => ({ ...prev, [id]: nextOn }));
@@ -1815,6 +1816,319 @@ function ScheduledTimersWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+/**
+ * Persistent compact live-countdown pill docked quietly inside the chat pane
+ * whenever ≥1 one-shot timer is scheduled, letting the user extend, run early,
+ * or cancel from any conversation.
+ */
+export function ActiveTimersPillBar() {
+    const [expanded, setExpanded] = useState(false);
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const { data } = useQuery({
+        queryKey: ["ai-timers-active"],
+        queryFn: () => aiKnowledgeApi.listTimers(false),
+        refetchInterval: 10_000,
+    });
+    const activeTimers = (data?.timers ?? []).filter((t) => t.status === "scheduled");
+
+    useEffect(() => {
+        if (activeTimers.length === 0) return;
+        const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+        return () => window.clearInterval(id);
+    }, [activeTimers.length]);
+
+    if (activeTimers.length === 0) return null;
+
+    const soonest = activeTimers[0]!;
+    const remainSecs = Math.max(0, Math.ceil((new Date(soonest.fire_at).getTime() - nowMs) / 1000));
+    const mm = Math.floor(remainSecs / 60);
+    const ss = remainSecs % 60;
+    const clock = `${mm}:${String(ss).padStart(2, "0")}`;
+
+    return (
+        <div className="mx-auto w-full max-w-3xl px-3 pt-1.5 sm:px-6">
+            <div className="rounded-2xl border border-[var(--accent)]/30 bg-[var(--bg-surface)]/90 px-3 py-1.5 shadow-xs">
+                <div className="flex items-center justify-between gap-2">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            setExpanded((v) => !v);
+                        }}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                    >
+                        <Timer className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            {soonest.label}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--accent)]">
+                            {clock}
+                        </span>
+                        {activeTimers.length > 1 && (
+                            <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                                +{activeTimers.length - 1} more
+                            </span>
+                        )}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            setExpanded((v) => !v);
+                        }}
+                        aria-label={expanded ? "Collapse timers" : "Manage active timers"}
+                        className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                        {expanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                    </button>
+                </div>
+
+                <div
+                    className="sentinel-collapse"
+                    data-open={expanded ? "true" : "false"}
+                    aria-hidden={!expanded}
+                >
+                    <div className="sentinel-collapse-inner">
+                        <div className="mt-2 space-y-2 border-t border-[var(--border-subtle)]/60 pt-2">
+                            {activeTimers.map((t) => (
+                                <SingleTimerRow key={t.id} initialTimer={t} />
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function RoutineCardWidget({ data }: { data: Record<string, unknown> }) {
+    const qc = useQueryClient();
+    const single = data.routine && typeof data.routine === "object" ? (data.routine as AiRoutine) : null;
+    const list = Array.isArray(data.routines) ? (data.routines as AiRoutine[]) : [];
+    const routines = single ? [single] : list;
+    const [runningId, setRunningId] = useState<string | null>(null);
+
+    const handleRun = async (r: AiRoutine) => {
+        setRunningId(r.id);
+        try {
+            hapticTap("medium");
+            const res = await aiKnowledgeApi.runRoutine(r.id);
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["ai-timers-active"] });
+            toast.ok(typeof res.summary === "string" ? res.summary : `Ran routine "${r.name}"`);
+        } catch {
+            toast.err(`Could not run routine "${r.name}"`);
+        } finally {
+            setRunningId(null);
+        }
+    };
+
+    if (routines.length === 0) {
+        return (
+            <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                <Workflow className="h-4 w-4 text-[var(--accent)]" />
+                <span>No saved household routines yet.</span>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2">
+            {routines.map((r) => (
+                <div
+                    key={r.id}
+                    className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm"
+                >
+                    <div className="flex items-center justify-between gap-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                <Workflow className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                                <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                    {r.name}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                    {r.description ||
+                                        `${r.steps.length} step${r.steps.length === 1 ? "" : "s"}`}
+                                    {r.run_count > 0 ? ` · Ran ${r.run_count}×` : ""}
+                                </div>
+                            </div>
+                        </div>
+                        <HapticTapButton
+                            scrollSafe
+                            hapticStyle="medium"
+                            disabled={runningId === r.id}
+                            onClick={() => void handleRun(r)}
+                            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                        >
+                            {runningId === r.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                                <Play className="h-3 w-3 fill-current" />
+                            )}
+                            <span>Run</span>
+                        </HapticTapButton>
+                    </div>
+                    {r.steps.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)]/55 pt-2">
+                            {r.steps.map((st, si) => {
+                                const delayLabel =
+                                    st.delay_seconds >= 60
+                                        ? `+${Math.round(st.delay_seconds / 60)}m`
+                                        : st.delay_seconds > 0
+                                          ? `+${st.delay_seconds}s`
+                                          : "Now";
+                                return (
+                                    <span
+                                        key={`${r.id}-st-${si}`}
+                                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                                    >
+                                        <span className="font-mono text-[10px] font-semibold text-[var(--accent)]">
+                                            {delayLabel}
+                                        </span>
+                                        <span className="truncate">
+                                            {st.label || st.tool.replace(/_/g, " ")}
+                                        </span>
+                                    </span>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function SentinelTvWidget({ data }: { data: Record<string, unknown> }) {
+    const rooms = Array.isArray(data.rooms) ? (data.rooms as Array<Record<string, unknown>>) : [];
+    const singleRoom: Array<Record<string, unknown>> =
+        typeof data.room_slug === "string"
+            ? [
+                  {
+                      room_slug: data.room_slug,
+                      display_name: data.room_slug.replace(/-/g, " "),
+                      status: data.ok ? "online" : "unknown",
+                      active_state: typeof data.action === "string" ? data.action : "live",
+                  },
+              ]
+            : [];
+    const items = rooms.length > 0 ? rooms : singleRoom;
+    const [busySlug, setBusySlug] = useState<string | null>(null);
+
+    const runTvAction = async (roomSlug: string, action: string, label: string) => {
+        setBusySlug(`${roomSlug}:${action}`);
+        try {
+            hapticTap("light");
+            await api.executeAgentAction("control_tv_intermission", {
+                room: roomSlug,
+                action,
+            });
+            toast.ok(label);
+        } catch {
+            toast.err(`Could not run ${label}`);
+        } finally {
+            setBusySlug(null);
+        }
+    };
+
+    if (items.length === 0) return null;
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Tv className="h-4 w-4 text-[var(--accent)]" />
+                    <span>Sentinel TV</span>
+                </span>
+                <Link
+                    to="/tv"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                >
+                    <span>TV Console</span>
+                    <ExternalLink className="h-3 w-3" />
+                </Link>
+            </div>
+            <div className="space-y-2">
+                {items.map((rm, idx) => {
+                    const slug = String(rm.room_slug ?? `room-${idx}`);
+                    const name = String(rm.display_name ?? slug);
+                    const state = String(rm.active_state ?? "idle");
+                    const status = String(rm.status ?? "offline");
+                    const prog =
+                        rm.detected_program && typeof rm.detected_program === "object"
+                            ? (rm.detected_program as Record<string, unknown>)
+                            : null;
+                    const progTitle =
+                        prog && typeof prog.title === "string" && prog.title ? prog.title : null;
+                    const inIntermission = state.toLowerCase().includes("intermission");
+
+                    return (
+                        <div
+                            key={slug}
+                            className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/60 px-3 py-2.5"
+                        >
+                            <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                        className={`h-2 w-2 rounded-full ${
+                                            status === "online"
+                                                ? "bg-[var(--status-ok)]"
+                                                : "bg-[var(--text-muted)]"
+                                        }`}
+                                    />
+                                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        {name}
+                                    </span>
+                                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-medium capitalize text-[var(--text-secondary)]">
+                                        {state.replace(/_/g, " ")}
+                                    </span>
+                                </div>
+                                {progTitle && (
+                                    <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                                        {progTitle}
+                                    </div>
+                                )}
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    disabled={busySlug !== null}
+                                    onClick={() =>
+                                        void runTvAction(
+                                            slug,
+                                            inIntermission ? "return_to_tv" : "force_intermission",
+                                            inIntermission
+                                                ? `Returned ${name} to TV`
+                                                : `Switched ${name} to Intermission`,
+                                        )
+                                    }
+                                    className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)]/50 active:scale-95 disabled:opacity-50"
+                                >
+                                    {inIntermission ? "Return to TV" : "Intermission"}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={busySlug !== null}
+                                    onClick={() => void runTvAction(slug, "snooze", `Snoozed ${name} for 2h`)}
+                                    className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
+                                >
+                                    Snooze 2h
+                                </button>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
 export function renderExtendedToolWidget(
     tr: AiToolTrace,
     idx: number,
@@ -2068,6 +2382,15 @@ export function renderExtendedToolWidget(
         case "list_timers":
         case "cancel_timer":
             return <ScheduledTimersWidget key={`timer-${idx}`} data={r} />;
+        case "save_routine":
+        case "list_routines":
+        case "run_routine":
+        case "delete_routine":
+            return <RoutineCardWidget key={`routine-${idx}`} data={r} />;
+        case "get_tv_status":
+        case "control_tv_intermission":
+        case "set_tv_profile":
+            return <SentinelTvWidget key={`tv-${idx}`} data={r} />;
         case "clip_url_to_reader":
         case "send_household_push":
         case "create_guest_wifi_pass":

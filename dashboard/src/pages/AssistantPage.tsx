@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     ArrowLeft,
+    AudioLines,
     BookOpen,
     Bot,
     Brain,
@@ -20,6 +21,7 @@ import {
     MessageSquareText,
     Moon,
     Pencil,
+    Pin,
     Play,
     Rss,
     Search,
@@ -28,6 +30,7 @@ import {
     ShieldCheck,
     Sparkles,
     SquarePen,
+    Sun,
     Trash2,
     Volume2,
     VolumeX,
@@ -70,6 +73,7 @@ import {
 import { AssistantTriageDrawer } from "../components/AssistantTriageDrawer";
 import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { AssistantRichCards } from "../components/AssistantRichCards";
+import { ActiveTimersPillBar } from "../components/AssistantWidgetsExt";
 import { AssistantUsageRing } from "../components/AssistantUsageRing";
 import { Badge, Button, HapticTapButton } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
@@ -587,12 +591,22 @@ async function maybeOptimizeImageForChat(file: File): Promise<File> {
 export function AssistantPage() {
     const qc = useQueryClient();
     const mobilePrefs = useMobilePrefs();
-    const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+    const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
+        if (typeof window === "undefined") return null;
+        return new URLSearchParams(window.location.search).get("session");
+    });
     const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
     const [modelMenuOpen, setModelMenuOpen] = useState(false);
     const [inputText, setInputText] = useState("");
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
     const [sessionSearch, setSessionSearch] = useState("");
+    const [sessionTab, setSessionTab] = useState<"all" | "pinned">("all");
+    const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
+    const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+    const [editingMessageText, setEditingMessageText] = useState("");
+    const [handsFreeVoice, setHandsFreeVoice] = useState(false);
+    const [isSpeakingReply, setIsSpeakingReply] = useState(false);
+    const [briefingRunning, setBriefingRunning] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [renamingId, setRenamingId] = useState<string | null>(null);
     const [renameDraft, setRenameDraft] = useState("");
@@ -632,6 +646,8 @@ export function AssistantPage() {
     const recTimerRef = useRef<number | null>(null);
     const holdStartRef = useRef<number>(0);
     const holdAutoSendRef = useRef<boolean>(false);
+    const handsFreeRef = useRef<boolean>(false);
+    const startVoiceRef = useRef<((autoSend: boolean) => Promise<void>) | null>(null);
     const chatSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -648,6 +664,60 @@ export function AssistantPage() {
         retry: false,
     });
     const isHouseholdPersona = actorPersona?.persona === "household";
+
+    const trimmedSearch = sessionSearch.trim();
+    const { data: chatSearchData } = useQuery({
+        queryKey: ["ai-chat-search", trimmedSearch],
+        queryFn: () => aiKnowledgeApi.searchChatMessages(trimmedSearch, 18),
+        enabled: trimmedSearch.length >= 2,
+        staleTime: 15_000,
+    });
+    const { data: pinnedMessagesData } = useQuery({
+        queryKey: ["ai-chat-pinned"],
+        queryFn: () => aiKnowledgeApi.listPinnedMessages(),
+        staleTime: 20_000,
+    });
+    const { data: briefingSchedule } = useQuery({
+        queryKey: ["ai-briefing-schedule"],
+        queryFn: () => aiKnowledgeApi.getBriefingSchedule(),
+        staleTime: 60_000,
+        retry: false,
+    });
+
+    const togglePinMut = useMutation({
+        mutationFn: ({ messageId, pinned }: { messageId: string; pinned: boolean }) =>
+            aiKnowledgeApi.setMessagePinned(messageId, pinned),
+        onSuccess: (_res, vars) => {
+            hapticTap("light");
+            qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", effectiveSessionId], (prev = []) =>
+                prev.map((m) => (m.id === vars.messageId ? { ...m, pinned: vars.pinned } : m)),
+            );
+            void qc.invalidateQueries({ queryKey: ["ai-chat-pinned"] });
+            toast.ok(vars.pinned ? "Pinned message" : "Unpinned message");
+        },
+        onError: () => toast.err("Could not update pin"),
+    });
+
+    const toggleBriefingMut = useMutation({
+        mutationFn: (enabled: boolean) =>
+            aiKnowledgeApi.updateBriefingSchedule({
+                enabled,
+                morning_time: briefingSchedule?.morning_time ?? "07:00",
+                evening_enabled: briefingSchedule?.evening_enabled ?? false,
+                evening_time: briefingSchedule?.evening_time ?? "21:00",
+                send_push: briefingSchedule?.send_push ?? true,
+            }),
+        onSuccess: (cfg) => {
+            hapticTap("light");
+            qc.setQueryData(["ai-briefing-schedule"], cfg);
+            toast.ok(
+                cfg.enabled
+                    ? `Daily Briefing scheduled for ${cfg.morning_time}`
+                    : "Daily Briefing schedule paused",
+            );
+        },
+        onError: () => toast.err("Could not update Daily Briefing schedule"),
+    });
 
     const { data: aiConfig } = useQuery({
         queryKey: ["ai-config"],
@@ -845,8 +915,9 @@ export function AssistantPage() {
             );
             setLiveStream(null);
             hapticTap("success");
+            const shouldSpeak = mobilePrefs.voiceReadbackEnabled || handsFreeRef.current;
             if (
-                mobilePrefs.voiceReadbackEnabled &&
+                shouldSpeak &&
                 typeof window !== "undefined" &&
                 "speechSynthesis" in window &&
                 res.assistant_message.content.trim().length > 0
@@ -858,17 +929,36 @@ export function AssistantPage() {
                         .replace(/[#*_`]/g, "")
                         .replace(/\s+/g, " ")
                         .trim()
-                        .slice(0, 320);
+                        .slice(0, 420);
                     if (plain) {
                         const utter = new SpeechSynthesisUtterance(plain);
                         utter.rate = 1.05;
+                        setIsSpeakingReply(true);
+                        utter.onend = () => {
+                            setIsSpeakingReply(false);
+                            if (handsFreeRef.current && startVoiceRef.current) {
+                                window.setTimeout(() => {
+                                    if (handsFreeRef.current && startVoiceRef.current) {
+                                        void startVoiceRef.current(true);
+                                    }
+                                }, 350);
+                            }
+                        };
+                        utter.onerror = () => setIsSpeakingReply(false);
                         window.speechSynthesis.speak(utter);
                     }
                 } catch {
-                    // ignore speech synthesis restrictions
+                    setIsSpeakingReply(false);
                 }
+            } else if (handsFreeRef.current && startVoiceRef.current) {
+                window.setTimeout(() => {
+                    if (handsFreeRef.current && startVoiceRef.current) {
+                        void startVoiceRef.current(true);
+                    }
+                }, 450);
             }
             void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+            void qc.invalidateQueries({ queryKey: ["ai-timers-active"] });
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["household-members"] });
             void qc.invalidateQueries({ queryKey: ["ai-memories"] });
@@ -1292,6 +1382,87 @@ export function AssistantPage() {
         void startVoiceRecording(true);
     };
 
+    useEffect(() => {
+        handsFreeRef.current = handsFreeVoice;
+    }, [handsFreeVoice]);
+
+    useEffect(() => {
+        startVoiceRef.current = startVoiceRecording;
+    }, [startVoiceRecording]);
+
+    const stopHandsFreeVoice = useCallback(() => {
+        handsFreeRef.current = false;
+        setHandsFreeVoice(false);
+        setIsSpeakingReply(false);
+        stopVoiceRecording();
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+            window.speechSynthesis.cancel();
+        }
+    }, [stopVoiceRecording]);
+
+    const toggleHandsFreeVoice = useCallback(() => {
+        if (handsFreeRef.current) {
+            hapticTap("light");
+            stopHandsFreeVoice();
+            return;
+        }
+        hapticTap("medium");
+        handsFreeRef.current = true;
+        setHandsFreeVoice(true);
+        void startVoiceRecording(true);
+    }, [startVoiceRecording, stopHandsFreeVoice]);
+
+    const handleRunBriefingNow = useCallback(async () => {
+        if (briefingRunning) return;
+        setBriefingRunning(true);
+        try {
+            hapticTap("medium");
+            const res = await aiKnowledgeApi.runBriefingNow("morning", false);
+            await qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+            setActiveSessionId(res.session_id);
+            await qc.invalidateQueries({ queryKey: ["ai-chat-messages", res.session_id] });
+            toast.ok(`Opened ${res.session_title}`);
+        } catch {
+            toast.err("Could not generate Daily Briefing");
+        } finally {
+            setBriefingRunning(false);
+        }
+    }, [briefingRunning, qc]);
+
+    const handleSaveEditAndRerun = useCallback(
+        async (messageId: string, updatedText: string) => {
+            const clean = updatedText.trim();
+            if (!clean || !effectiveSessionId) return;
+            try {
+                hapticTap("medium");
+                await aiKnowledgeApi.truncateSessionFrom(effectiveSessionId, messageId);
+                qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", effectiveSessionId], (prev = []) => {
+                    const cutIdx = prev.findIndex((m) => m.id === messageId);
+                    return cutIdx >= 0 ? prev.slice(0, cutIdx) : prev;
+                });
+                setEditingMessageId(null);
+                setEditingMessageText("");
+                void handleSend(clean);
+            } catch {
+                toast.err("Could not re-run from edited message");
+            }
+        },
+        [effectiveSessionId, handleSend, qc],
+    );
+
+    // Smoothly scroll to and highlight a searched/pinned message after switching sessions
+    useEffect(() => {
+        if (!highlightMessageId || messages.length === 0) return;
+        const found = messages.some((m) => m.id === highlightMessageId);
+        if (!found) return;
+        const el = document.querySelector(`[data-message-id="${highlightMessageId}"]`);
+        if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        const timer = window.setTimeout(() => setHighlightMessageId(null), 2400);
+        return () => window.clearTimeout(timer);
+    }, [highlightMessageId, messages]);
+
     // Clean up audio streams and pending finish timer on unmount
     useEffect(() => {
         return () => {
@@ -1318,11 +1489,14 @@ export function AssistantPage() {
         return () => window.clearTimeout(timer);
     }, [startVoiceRecording]);
 
-    const activeProfile = selectedProfileId
-        ? profiles.find((p) => p.id === selectedProfileId)
-        : profiles.find((p) => p.is_default);
-    const activeModelLabel =
-        activeProfile?.name ?? formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model);
+    const isAutoModel = selectedProfileId === "auto";
+    const activeProfile =
+        selectedProfileId && !isAutoModel
+            ? profiles.find((p) => p.id === selectedProfileId)
+            : profiles.find((p) => p.is_default);
+    const activeModelLabel = isAutoModel
+        ? "Auto · Smart"
+        : (activeProfile?.name ?? formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model));
 
     const closeMobileDrawer = useCallback(() => {
         setMobileDrawerOpen(false);
@@ -1368,14 +1542,51 @@ export function AssistantPage() {
                 </Button>
             )}
 
-            {sessions.length >= 4 && (
+            <div className="flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 p-0.5 text-[11.5px]">
+                <button
+                    type="button"
+                    onClick={() => {
+                        hapticTap("light");
+                        setSessionTab("all");
+                    }}
+                    className={`flex-1 cursor-pointer rounded-lg py-1 font-semibold transition ${
+                        sessionTab === "all"
+                            ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                >
+                    Chats
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        hapticTap("light");
+                        setSessionTab("pinned");
+                    }}
+                    className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg py-1 font-semibold transition ${
+                        sessionTab === "pinned"
+                            ? "bg-[var(--bg-surface)] text-[var(--accent)] shadow-2xs"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                >
+                    <Pin className="h-3 w-3" />
+                    <span>Pinned</span>
+                    {(pinnedMessagesData?.count ?? 0) > 0 && (
+                        <span className="font-mono text-[10px] tabular-nums opacity-80">
+                            {pinnedMessagesData?.count}
+                        </span>
+                    )}
+                </button>
+            </div>
+
+            {sessionTab === "all" && (
                 <div className="relative shrink-0">
                     <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                     <input
                         type="search"
                         value={sessionSearch}
                         onChange={(e) => setSessionSearch(e.target.value)}
-                        placeholder="Search chats…"
+                        placeholder="Search chats & messages…"
                         className="h-9 w-full rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 pr-8 pl-8.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/60 focus:outline-none"
                     />
                     {sessionSearch && (
@@ -1395,7 +1606,48 @@ export function AssistantPage() {
                 ref={variant === "sheet" ? drawerSwipe.bodyRef : undefined}
                 className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5"
             >
-                {sessions.length === 0 ? (
+                {sessionTab === "pinned" ? (
+                    (pinnedMessagesData?.hits?.length ?? 0) === 0 ? (
+                        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
+                            <Pin className="h-5 w-5 text-[var(--text-muted)]" />
+                            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                No pinned messages yet
+                            </div>
+                            <p className="max-w-[220px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+                                Tap Pin on any Sentinel answer to keep playbooks, codes, or summaries one tap
+                                away.
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="space-y-1.5">
+                            {(pinnedMessagesData?.hits ?? []).map((hit) => (
+                                <button
+                                    key={hit.message_id}
+                                    type="button"
+                                    onClick={() => {
+                                        hapticTap("light");
+                                        setActiveSessionId(hit.session_id);
+                                        setHighlightMessageId(hit.message_id);
+                                        if (variant === "sheet") {
+                                            drawerSwipe.dismissAnimated();
+                                        }
+                                    }}
+                                    className="w-full cursor-pointer rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 p-2.5 text-left transition hover:border-[var(--accent)]/45 hover:bg-[var(--bg-hover)]/75"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="truncate text-[11.5px] font-semibold text-[var(--accent)]">
+                                            {hit.session_title}
+                                        </span>
+                                        <Pin className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                    </div>
+                                    <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-[var(--text-secondary)]">
+                                        {hit.snippet}
+                                    </p>
+                                </button>
+                            ))}
+                        </div>
+                    )
+                ) : sessions.length === 0 ? (
                     <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
                         <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
                             <Sparkles className="h-5 w-5" />
@@ -1407,166 +1659,205 @@ export function AssistantPage() {
                             Control lights, inspect cameras, or teach Sentinel your household routines.
                         </p>
                     </div>
-                ) : filteredSessionGroups.length === 0 ? (
+                ) : filteredSessionGroups.length === 0 && (chatSearchData?.hits?.length ?? 0) === 0 ? (
                     <div className="px-3 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
-                        No chats matching “{sessionSearch.trim()}”
+                        No chats or messages matching “{sessionSearch.trim()}”
                     </div>
                 ) : (
-                    filteredSessionGroups.map((group) => (
-                        <div key={group.label} className="space-y-1">
-                            <div className="px-2.5 pt-1 text-[10.5px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
-                                {group.label}
-                            </div>
-                            {group.items.map((s) => {
-                                const active = s.id === effectiveSessionId;
-                                const confirming = confirmDeleteId === s.id;
-                                const relTime = formatSessionRelativeTime(s.updated_at || s.created_at);
-                                return (
-                                    <div
-                                        key={s.id}
-                                        className={`group flex min-h-[46px] items-center gap-2.5 rounded-2xl border px-2.5 py-2 transition ${
-                                            active
-                                                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 shadow-xs"
-                                                : "border-transparent hover:border-[var(--border-subtle)]/70 hover:bg-[var(--bg-hover)]/75"
-                                        }`}
+                    <>
+                        {trimmedSearch.length >= 2 && (chatSearchData?.hits?.length ?? 0) > 0 && (
+                            <div className="space-y-1.5 pb-1">
+                                <div className="px-2.5 pt-1 text-[10.5px] font-bold tracking-wider text-[var(--accent)] uppercase">
+                                    Matching Messages ({chatSearchData?.hits.length})
+                                </div>
+                                {(chatSearchData?.hits ?? []).slice(0, 8).map((hit) => (
+                                    <button
+                                        key={`hit-${hit.message_id}`}
+                                        type="button"
+                                        onClick={() => {
+                                            hapticTap("light");
+                                            setActiveSessionId(hit.session_id);
+                                            setHighlightMessageId(hit.message_id);
+                                            if (variant === "sheet") {
+                                                drawerSwipe.dismissAnimated();
+                                            }
+                                        }}
+                                        className="w-full cursor-pointer rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/55 p-2.5 text-left transition hover:border-[var(--accent)]/45 hover:bg-[var(--bg-hover)]/75"
                                     >
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                hapticTap("light");
-                                                setConfirmDeleteId(null);
-                                                setActiveSessionId(s.id);
-                                                if (variant === "sheet") {
-                                                    drawerSwipe.dismissAnimated();
-                                                }
-                                            }}
-                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
-                                        >
-                                            <span
-                                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
-                                                    active
-                                                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-                                                        : "bg-[var(--bg-subtle)] text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
-                                                }`}
-                                            >
-                                                <MessageSquare className="h-3.5 w-3.5" />
+                                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                                            <span className="truncate font-semibold text-[var(--text-primary)]">
+                                                {hit.session_title}
                                             </span>
-                                            <div className="min-w-0 flex-1">
-                                                {renamingId === s.id ? (
-                                                    <form
-                                                        onSubmit={(e) => {
-                                                            e.preventDefault();
-                                                            const clean = renameDraft.trim();
-                                                            if (clean) {
-                                                                renameSessionMut.mutate({
-                                                                    id: s.id,
-                                                                    title: clean,
-                                                                });
-                                                            } else {
-                                                                setRenamingId(null);
-                                                            }
-                                                        }}
-                                                        onClick={(e) => e.stopPropagation()}
-                                                    >
-                                                        <input
-                                                            type="text"
-                                                            autoFocus
-                                                            value={renameDraft}
-                                                            onChange={(e) => setRenameDraft(e.target.value)}
-                                                            onBlur={() => setRenamingId(null)}
-                                                            onKeyDown={(e) => {
-                                                                if (e.key === "Escape") setRenamingId(null);
+                                            <span className="shrink-0 capitalize text-[var(--text-muted)]">
+                                                {hit.role}
+                                            </span>
+                                        </div>
+                                        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-[var(--text-secondary)]">
+                                            {hit.snippet}
+                                        </p>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        {filteredSessionGroups.map((group) => (
+                            <div key={group.label} className="space-y-1">
+                                <div className="px-2.5 pt-1 text-[10.5px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+                                    {group.label}
+                                </div>
+                                {group.items.map((s) => {
+                                    const active = s.id === effectiveSessionId;
+                                    const confirming = confirmDeleteId === s.id;
+                                    const relTime = formatSessionRelativeTime(s.updated_at || s.created_at);
+                                    return (
+                                        <div
+                                            key={s.id}
+                                            className={`group flex min-h-[46px] items-center gap-2.5 rounded-2xl border px-2.5 py-2 transition ${
+                                                active
+                                                    ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 shadow-xs"
+                                                    : "border-transparent hover:border-[var(--border-subtle)]/70 hover:bg-[var(--bg-hover)]/75"
+                                            }`}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    hapticTap("light");
+                                                    setConfirmDeleteId(null);
+                                                    setActiveSessionId(s.id);
+                                                    if (variant === "sheet") {
+                                                        drawerSwipe.dismissAnimated();
+                                                    }
+                                                }}
+                                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                                            >
+                                                <span
+                                                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                                                        active
+                                                            ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
+                                                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+                                                    }`}
+                                                >
+                                                    <MessageSquare className="h-3.5 w-3.5" />
+                                                </span>
+                                                <div className="min-w-0 flex-1">
+                                                    {renamingId === s.id ? (
+                                                        <form
+                                                            onSubmit={(e) => {
+                                                                e.preventDefault();
+                                                                const clean = renameDraft.trim();
+                                                                if (clean) {
+                                                                    renameSessionMut.mutate({
+                                                                        id: s.id,
+                                                                        title: clean,
+                                                                    });
+                                                                } else {
+                                                                    setRenamingId(null);
+                                                                }
                                                             }}
-                                                            className="h-7 w-full rounded-lg border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 text-[12.5px] font-medium text-[var(--text-primary)] focus:outline-none"
-                                                        />
-                                                    </form>
-                                                ) : (
-                                                    <>
-                                                        <div
-                                                            onDoubleClick={(e) => {
-                                                                e.stopPropagation();
-                                                                setRenamingId(s.id);
-                                                                setRenameDraft(s.title);
-                                                            }}
-                                                            className={`truncate text-[13.5px] leading-snug ${
-                                                                active
-                                                                    ? "font-semibold text-[var(--text-primary)]"
-                                                                    : "font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
-                                                            }`}
+                                                            onClick={(e) => e.stopPropagation()}
                                                         >
-                                                            {s.title}
-                                                        </div>
-                                                        {relTime && (
-                                                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                                                <span>{relTime}</span>
-                                                                {active && (
-                                                                    <span className="font-semibold text-[var(--accent)]">
-                                                                        · Active
-                                                                    </span>
-                                                                )}
+                                                            <input
+                                                                type="text"
+                                                                autoFocus
+                                                                value={renameDraft}
+                                                                onChange={(e) =>
+                                                                    setRenameDraft(e.target.value)
+                                                                }
+                                                                onBlur={() => setRenamingId(null)}
+                                                                onKeyDown={(e) => {
+                                                                    if (e.key === "Escape")
+                                                                        setRenamingId(null);
+                                                                }}
+                                                                className="h-7 w-full rounded-lg border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 text-[12.5px] font-medium text-[var(--text-primary)] focus:outline-none"
+                                                            />
+                                                        </form>
+                                                    ) : (
+                                                        <>
+                                                            <div
+                                                                onDoubleClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    setRenamingId(s.id);
+                                                                    setRenameDraft(s.title);
+                                                                }}
+                                                                className={`truncate text-[13.5px] leading-snug ${
+                                                                    active
+                                                                        ? "font-semibold text-[var(--text-primary)]"
+                                                                        : "font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
+                                                                }`}
+                                                            >
+                                                                {s.title}
                                                             </div>
-                                                        )}
-                                                    </>
-                                                )}
-                                            </div>
-                                        </button>
+                                                            {relTime && (
+                                                                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                                                    <span>{relTime}</span>
+                                                                    {active && (
+                                                                        <span className="font-semibold text-[var(--accent)]">
+                                                                            · Active
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </button>
 
-                                        {confirming ? (
-                                            <div className="flex shrink-0 items-center gap-1">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        hapticTap("medium");
-                                                        setConfirmDeleteId(null);
-                                                        deleteSessionMut.mutate(s.id);
-                                                    }}
-                                                    className="cursor-pointer rounded-full bg-[var(--status-err)] px-2.5 py-1 text-[11px] font-bold text-white transition active:scale-95"
-                                                >
-                                                    Delete
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setConfirmDeleteId(null)}
-                                                    aria-label="Cancel delete"
-                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                                                >
-                                                    <X className="h-3.5 w-3.5" />
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <div className="flex shrink-0 items-center gap-0.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setRenamingId(s.id);
-                                                        setRenameDraft(s.title);
-                                                    }}
-                                                    aria-label={`Rename chat ${s.title}`}
-                                                    title="Rename chat"
-                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:opacity-0 sm:group-hover:opacity-100"
-                                                >
-                                                    <Pencil className="h-3.5 w-3.5" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        hapticTap("light");
-                                                        setConfirmDeleteId(s.id);
-                                                    }}
-                                                    aria-label={`Delete chat ${s.title}`}
-                                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] sm:opacity-0 sm:group-hover:opacity-100"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    ))
+                                            {confirming ? (
+                                                <div className="flex shrink-0 items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            hapticTap("medium");
+                                                            setConfirmDeleteId(null);
+                                                            deleteSessionMut.mutate(s.id);
+                                                        }}
+                                                        className="cursor-pointer rounded-full bg-[var(--status-err)] px-2.5 py-1 text-[11px] font-bold text-white transition active:scale-95"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setConfirmDeleteId(null)}
+                                                        aria-label="Cancel delete"
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                                    >
+                                                        <X className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <div className="flex shrink-0 items-center gap-0.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setRenamingId(s.id);
+                                                            setRenameDraft(s.title);
+                                                        }}
+                                                        aria-label={`Rename chat ${s.title}`}
+                                                        title="Rename chat"
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:opacity-0 sm:group-hover:opacity-100"
+                                                    >
+                                                        <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            hapticTap("light");
+                                                            setConfirmDeleteId(s.id);
+                                                        }}
+                                                        aria-label={`Delete chat ${s.title}`}
+                                                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)]/75 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] sm:opacity-0 sm:group-hover:opacity-100"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ))}
+                    </>
                 )}
             </div>
         </div>
@@ -1655,6 +1946,7 @@ export function AssistantPage() {
 
                 {/* Active Conversation Canvas */}
                 <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)] lg:shadow-[var(--shadow-sm)]">
+                    <ActiveTimersPillBar />
                     <div className="relative flex min-h-0 flex-1 flex-col">
                         <div
                             ref={scrollContainerRef}
@@ -1791,28 +2083,37 @@ export function AssistantPage() {
                                                     },
                                                 )
                                                 .trim();
+                                            const isEditingThis = editingMessageId === m.id;
+                                            const isHighlighted = highlightMessageId === m.id;
                                             return (
                                                 <div
                                                     key={m.id}
-                                                    className="group flex items-end justify-end gap-1.5"
+                                                    data-message-id={m.id}
+                                                    className={`group flex items-end justify-end gap-1.5 rounded-2xl transition ${
+                                                        isHighlighted
+                                                            ? "ring-2 ring-[var(--accent)]/60 ring-offset-2 ring-offset-[var(--bg-canvas)]"
+                                                            : ""
+                                                    }`}
                                                 >
-                                                    <button
-                                                        type="button"
-                                                        title="Edit & reuse prompt"
-                                                        aria-label="Edit and reuse prompt"
-                                                        onClick={() => {
-                                                            setInputText(
-                                                                withoutUploads || cleanUserText || m.content,
-                                                            );
-                                                            window.setTimeout(
-                                                                () => textareaRef.current?.focus(),
-                                                                20,
-                                                            );
-                                                        }}
-                                                        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
-                                                    >
-                                                        <Pencil className="h-3.5 w-3.5" />
-                                                    </button>
+                                                    {!isEditingThis && !liveStream && (
+                                                        <button
+                                                            type="button"
+                                                            title="Edit & re-run from here"
+                                                            aria-label="Edit and re-run from here"
+                                                            onClick={() => {
+                                                                hapticTap("light");
+                                                                setEditingMessageId(m.id);
+                                                                setEditingMessageText(
+                                                                    withoutUploads ||
+                                                                        cleanUserText ||
+                                                                        m.content,
+                                                                );
+                                                            }}
+                                                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                                                        >
+                                                            <Pencil className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
                                                     <div className="flex max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[75%]">
                                                         {uploadBadges.length > 0 && (
                                                             <div className="flex flex-wrap justify-end gap-1.5">
@@ -1849,10 +2150,61 @@ export function AssistantPage() {
                                                                 )}
                                                             </div>
                                                         )}
-                                                        {withoutUploads && (
-                                                            <div className="rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:px-4 sm:text-[14px]">
-                                                                {withoutUploads}
+                                                        {isEditingThis ? (
+                                                            <div className="w-full min-w-[240px] space-y-2 rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] p-2.5 shadow-sm sm:min-w-[340px]">
+                                                                <textarea
+                                                                    rows={3}
+                                                                    value={editingMessageText}
+                                                                    onChange={(e) =>
+                                                                        setEditingMessageText(e.target.value)
+                                                                    }
+                                                                    onKeyDown={(e) => {
+                                                                        if (
+                                                                            e.key === "Enter" &&
+                                                                            (e.metaKey || e.ctrlKey)
+                                                                        ) {
+                                                                            e.preventDefault();
+                                                                            void handleSaveEditAndRerun(
+                                                                                m.id,
+                                                                                editingMessageText,
+                                                                            );
+                                                                        } else if (e.key === "Escape") {
+                                                                            setEditingMessageId(null);
+                                                                        }
+                                                                    }}
+                                                                    className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                                                />
+                                                                <div className="flex items-center justify-end gap-1.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setEditingMessageId(null)
+                                                                        }
+                                                                        className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                                                    >
+                                                                        Cancel
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={!editingMessageText.trim()}
+                                                                        onClick={() =>
+                                                                            void handleSaveEditAndRerun(
+                                                                                m.id,
+                                                                                editingMessageText,
+                                                                            )
+                                                                        }
+                                                                        className="cursor-pointer rounded-full bg-[var(--accent)] px-3 py-1 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-50"
+                                                                    >
+                                                                        Save &amp; Re-run
+                                                                    </button>
+                                                                </div>
                                                             </div>
+                                                        ) : (
+                                                            withoutUploads && (
+                                                                <div className="rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:px-4 sm:text-[14px]">
+                                                                    {withoutUploads}
+                                                                </div>
+                                                            )
                                                         )}
                                                     </div>
                                                 </div>
@@ -1869,11 +2221,17 @@ export function AssistantPage() {
                                             isRealToolError(t),
                                         );
                                         const isFresh = freshMessageIds.has(m.id);
+                                        const isHighlighted = highlightMessageId === m.id;
                                         return (
                                             <div
                                                 key={m.id}
-                                                className={`flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3 ${
+                                                data-message-id={m.id}
+                                                className={`flex flex-col gap-1.5 rounded-2xl transition sm:flex-row sm:items-start sm:gap-3 ${
                                                     isFresh ? "sentinel-msg-enter" : ""
+                                                } ${
+                                                    isHighlighted
+                                                        ? "ring-2 ring-[var(--accent)]/60 ring-offset-2 ring-offset-[var(--bg-canvas)]"
+                                                        : ""
                                                 }`}
                                             >
                                                 {/* Desktop left avatar */}
@@ -1894,6 +2252,8 @@ export function AssistantPage() {
                                                         thoughts={thinkingSummary.thoughts}
                                                         thinkingMs={thinkingSummary.thinkingMs}
                                                         completedTraces={m.tool_calls ?? []}
+                                                        model={thinkingSummary.model}
+                                                        routedTier={thinkingSummary.routedTier}
                                                     />
                                                     <div className="text-[15px] leading-[1.6] sm:text-[14px]">
                                                         {renderFormattedText(m.content)}
@@ -1944,6 +2304,13 @@ export function AssistantPage() {
                                                     </div>
                                                     <AssistantMessageActionBar
                                                         content={m.content}
+                                                        pinned={Boolean(m.pinned)}
+                                                        onTogglePin={() =>
+                                                            togglePinMut.mutate({
+                                                                messageId: m.id,
+                                                                pinned: !m.pinned,
+                                                            })
+                                                        }
                                                         onRegenerate={
                                                             prevUserMsg && !liveStream
                                                                 ? () => void handleSend(prevUserMsg.content)
@@ -2132,6 +2499,36 @@ export function AssistantPage() {
                         </div>
                     </div>
 
+                    {/* Hands-Free Voice Conversation Loop Banner */}
+                    {handsFreeVoice && (
+                        <div className="mx-auto w-full max-w-3xl px-3 pb-1.5 sm:px-6">
+                            <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 px-3.5 py-2 text-[12px]">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <AudioLines className="h-4 w-4 shrink-0 animate-pulse text-[var(--accent)]" />
+                                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                                        Hands-Free Voice ·{" "}
+                                        {isListening
+                                            ? "Listening…"
+                                            : isTranscribing
+                                              ? "Transcribing…"
+                                              : liveStream
+                                                ? "Thinking…"
+                                                : isSpeakingReply
+                                                  ? "Speaking…"
+                                                  : "Ready"}
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={stopHandsFreeVoice}
+                                    className="shrink-0 cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)] active:scale-95"
+                                >
+                                    Stop
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Docked Action Approval Tray rising directly off the chat bar */}
                     {!liveStream && pendingApprovals.length > 0 && (
                         <AssistantApprovalTray
@@ -2241,6 +2638,29 @@ export function AssistantPage() {
                                                 <button
                                                     type="button"
                                                     onClick={() => {
+                                                        setSelectedProfileId("auto");
+                                                        setModelMenuOpen(false);
+                                                        toast.info("Smart Auto Routing enabled");
+                                                    }}
+                                                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                        selectedProfileId === "auto"
+                                                            ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                    }`}
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="truncate">Auto (Smart Routing)</div>
+                                                        <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                                            Fast for home ops · Deep for SRE & diffs
+                                                        </div>
+                                                    </div>
+                                                    {selectedProfileId === "auto" && (
+                                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                                    )}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
                                                         setSelectedProfileId(null);
                                                         setModelMenuOpen(false);
                                                     }}
@@ -2289,6 +2709,24 @@ export function AssistantPage() {
                                                     </button>
                                                 ))}
                                                 <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)]/70 pt-1">
+                                                    {speechSupported && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setModelMenuOpen(false);
+                                                                toggleHandsFreeVoice();
+                                                            }}
+                                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                        >
+                                                            <span className="inline-flex items-center gap-2">
+                                                                <AudioLines className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                                <span>Hands-Free Voice</span>
+                                                            </span>
+                                                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                                {handsFreeVoice ? "LIVE" : "OFF"}
+                                                            </span>
+                                                        </button>
+                                                    )}
                                                     <button
                                                         type="button"
                                                         onClick={() => {
@@ -2307,6 +2745,44 @@ export function AssistantPage() {
                                                         </span>
                                                         <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
                                                             {mobilePrefs.voiceReadbackEnabled ? "ON" : "OFF"}
+                                                        </span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={toggleBriefingMut.isPending}
+                                                        onClick={() => {
+                                                            toggleBriefingMut.mutate(
+                                                                !briefingSchedule?.enabled,
+                                                            );
+                                                            setModelMenuOpen(false);
+                                                        }}
+                                                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                                    >
+                                                        <span className="inline-flex items-center gap-2">
+                                                            <Sun className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                            <span>
+                                                                Daily Briefing (
+                                                                {briefingSchedule?.morning_time ?? "07:00"})
+                                                            </span>
+                                                        </span>
+                                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                            {briefingSchedule?.enabled ? "ON" : "OFF"}
+                                                        </span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={briefingRunning}
+                                                        onClick={() => {
+                                                            setModelMenuOpen(false);
+                                                            void handleRunBriefingNow();
+                                                        }}
+                                                        className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                                    >
+                                                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                                        <span>
+                                                            {briefingRunning
+                                                                ? "Generating Briefing…"
+                                                                : "Generate Briefing Now"}
                                                         </span>
                                                     </button>
                                                     {messages.length > 0 && (

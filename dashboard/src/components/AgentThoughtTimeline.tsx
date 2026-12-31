@@ -37,6 +37,13 @@ const FRIENDLY_ACTION_LABELS: Record<string, string> = {
     schedule_timer: "Set one-time timer",
     list_timers: "Checked active timers",
     cancel_timer: "Cancelled timer",
+    save_routine: "Saved household routine",
+    list_routines: "Checked saved routines",
+    run_routine: "Ran household routine",
+    delete_routine: "Removed routine",
+    get_tv_status: "Checked Sentinel TV",
+    control_tv_intermission: "Updated Sentinel TV",
+    set_tv_profile: "Changed Sentinel TV profile",
     search_rss_articles: "Checked reading feed",
     remember_fact: "Saved to memory",
     forget_memory: "Updated memory",
@@ -89,13 +96,15 @@ export function extractThinkingSummary(traces?: AiToolTrace[] | null): {
     thoughts: string[];
     thinkingMs: number | null;
     model: string | null;
+    routedTier: string | null;
+    routedProfileName: string | null;
 } {
     if (!traces || traces.length === 0) {
-        return { thoughts: [], thinkingMs: null, model: null };
+        return { thoughts: [], thinkingMs: null, model: null, routedTier: null, routedProfileName: null };
     }
     const rec = traces.find((t) => t.tool === "thinking_summary");
     if (!rec) {
-        return { thoughts: [], thinkingMs: null, model: null };
+        return { thoughts: [], thinkingMs: null, model: null, routedTier: null, routedProfileName: null };
     }
     const res = rec.result ?? {};
     const rawThoughts = Array.isArray(res.thoughts)
@@ -108,7 +117,13 @@ export function extractThinkingSummary(traces?: AiToolTrace[] | null): {
               ? rec.duration_ms
               : null;
     const model = typeof res.model === "string" && res.model.trim() ? res.model.trim() : null;
-    return { thoughts: rawThoughts, thinkingMs: ms, model };
+    const routedTier =
+        typeof res.routed_tier === "string" && res.routed_tier.trim() ? res.routed_tier.trim() : null;
+    const routedProfileName =
+        typeof res.routed_profile_name === "string" && res.routed_profile_name.trim()
+            ? res.routed_profile_name.trim()
+            : null;
+    return { thoughts: rawThoughts, thinkingMs: ms, model, routedTier, routedProfileName };
 }
 
 function formatCleanDuration(ms: number): string {
@@ -138,6 +153,8 @@ interface AgentThoughtTimelineProps {
     thoughts: string[];
     activeTool?: { tool: string; label: string } | null;
     completedTraces?: AiToolTrace[];
+    model?: string | null;
+    routedTier?: string | null;
 }
 
 export function AgentThoughtTimeline({
@@ -149,6 +166,8 @@ export function AgentThoughtTimeline({
     thoughts,
     activeTool = null,
     completedTraces = [],
+    model = null,
+    routedTier = null,
 }: AgentThoughtTimelineProps) {
     // Always collapsed by default — tap/click the bubble or subtle label to inspect thought
     const [expanded, setExpanded] = useState(false);
@@ -304,6 +323,20 @@ export function AgentThoughtTimeline({
                 >
                     <div className="sentinel-collapse-inner">
                         <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
+                            {(model || routedTier) && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                                    {routedTier && (
+                                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-semibold text-[var(--accent)]">
+                                            Auto · {routedTier === "deep" ? "Deep" : "Fast"}
+                                        </span>
+                                    )}
+                                    {model && (
+                                        <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono">
+                                            {model}
+                                        </span>
+                                    )}
+                                </div>
+                            )}
                             {cleanThoughts.length > 0 && (
                                 <div className="space-y-1.5">
                                     {cleanThoughts.map((line, i) => (

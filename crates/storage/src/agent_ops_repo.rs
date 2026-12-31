@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::pool::StorageResult;
 use crate::repositories::Store;
 use crate::schema::{
-    ai_actor_preferences, ai_pending_actions, ai_runbook_patch_revisions, ai_scheduled_timers,
-    ai_triage_briefs,
+    ai_actor_preferences, ai_pending_actions, ai_routines, ai_runbook_patch_revisions,
+    ai_scheduled_timers, ai_triage_briefs,
 };
 
 fn parse_dt(raw: &str) -> DateTime<Utc> {
@@ -1073,6 +1073,202 @@ impl Store {
                 Ok(Some(rec))
             })
             .await
+    }
+
+    // ── Reusable Multi-Step Household Routines ───────────────────────────────
+
+    pub async fn upsert_ai_routine(&self, input: NewAiRoutine) -> StorageResult<AiRoutineRecord> {
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let slug = input.slug.trim().to_ascii_lowercase();
+        let steps_json = serde_json::to_string(&input.steps).unwrap_or_else(|_| "[]".to_string());
+        let id = format!("rtn-{}", Uuid::now_v7());
+        let row = AiRoutineRow {
+            id: id.clone(),
+            actor_id: input.actor_id.clone(),
+            slug: slug.clone(),
+            name: input.name.clone(),
+            description: input.description.clone(),
+            steps_json: steps_json.clone(),
+            last_run_at: None,
+            run_count: 0,
+            created_at: now_s.clone(),
+            updated_at: now_s.clone(),
+        };
+        self.db
+            .run(move |conn| {
+                let existing: Option<AiRoutineRow> = ai_routines::table
+                    .filter(ai_routines::slug.eq(&row.slug))
+                    .select(AiRoutineRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                if let Some(prev) = existing {
+                    diesel::update(ai_routines::table.filter(ai_routines::id.eq(&prev.id)))
+                        .set((
+                            ai_routines::name.eq(&row.name),
+                            ai_routines::description.eq(&row.description),
+                            ai_routines::steps_json.eq(&row.steps_json),
+                            ai_routines::updated_at.eq(&row.updated_at),
+                        ))
+                        .execute(conn)?;
+                    let updated: AiRoutineRow = ai_routines::table
+                        .filter(ai_routines::id.eq(&prev.id))
+                        .select(AiRoutineRow::as_select())
+                        .first(conn)?;
+                    Ok(AiRoutineRecord::from(updated))
+                } else {
+                    diesel::insert_into(ai_routines::table)
+                        .values(&row)
+                        .execute(conn)?;
+                    Ok(AiRoutineRecord::from(row))
+                }
+            })
+            .await
+    }
+
+    pub async fn list_ai_routines(&self, limit: i64) -> StorageResult<Vec<AiRoutineRecord>> {
+        let cap = limit.clamp(1, 100);
+        self.db
+            .run(move |conn| {
+                let rows: Vec<AiRoutineRow> = ai_routines::table
+                    .order(ai_routines::updated_at.desc())
+                    .limit(cap)
+                    .select(AiRoutineRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiRoutineRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn get_ai_routine_by_id_or_slug(
+        &self,
+        id_or_slug: &str,
+    ) -> StorageResult<Option<AiRoutineRecord>> {
+        let key = id_or_slug.trim().to_string();
+        let lower = key.to_ascii_lowercase();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiRoutineRow> = ai_routines::table
+                    .filter(ai_routines::id.eq(&key).or(ai_routines::slug.eq(&lower)))
+                    .select(AiRoutineRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiRoutineRecord::from))
+            })
+            .await
+    }
+
+    pub async fn record_ai_routine_run(&self, id: &str) -> StorageResult<Option<AiRoutineRecord>> {
+        let id = id.to_string();
+        let now_s = Utc::now().to_rfc3339();
+        self.db
+            .run(move |conn| {
+                let Some(row): Option<AiRoutineRow> = ai_routines::table
+                    .filter(ai_routines::id.eq(&id))
+                    .select(AiRoutineRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let next_count = row.run_count.saturating_add(1);
+                diesel::update(ai_routines::table.filter(ai_routines::id.eq(&id)))
+                    .set((
+                        ai_routines::last_run_at.eq(Some(&now_s)),
+                        ai_routines::run_count.eq(next_count),
+                        ai_routines::updated_at.eq(&now_s),
+                    ))
+                    .execute(conn)?;
+                let mut rec = AiRoutineRecord::from(row);
+                rec.last_run_at = Some(parse_dt(&now_s));
+                rec.run_count = next_count;
+                rec.updated_at = parse_dt(&now_s);
+                Ok(Some(rec))
+            })
+            .await
+    }
+
+    pub async fn delete_ai_routine(&self, id_or_slug: &str) -> StorageResult<bool> {
+        let key = id_or_slug.trim().to_string();
+        let lower = key.to_ascii_lowercase();
+        self.db
+            .run(move |conn| {
+                let deleted = diesel::delete(
+                    ai_routines::table
+                        .filter(ai_routines::id.eq(&key).or(ai_routines::slug.eq(&lower))),
+                )
+                .execute(conn)?;
+                Ok(deleted > 0)
+            })
+            .await
+    }
+}
+
+// ── Household Routines Types ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRoutineStep {
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub delay_seconds: i32,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRoutineRecord {
+    pub id: String,
+    pub actor_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<AiRoutineStep>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub run_count: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAiRoutine {
+    pub actor_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<AiRoutineStep>,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_routines)]
+struct AiRoutineRow {
+    id: String,
+    actor_id: String,
+    slug: String,
+    name: String,
+    description: String,
+    steps_json: String,
+    last_run_at: Option<String>,
+    run_count: i32,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<AiRoutineRow> for AiRoutineRecord {
+    fn from(r: AiRoutineRow) -> Self {
+        Self {
+            id: r.id,
+            actor_id: r.actor_id,
+            slug: r.slug,
+            name: r.name,
+            description: r.description,
+            steps: serde_json::from_str(&r.steps_json).unwrap_or_default(),
+            last_run_at: r.last_run_at.as_deref().map(parse_dt),
+            run_count: r.run_count,
+            created_at: parse_dt(&r.created_at),
+            updated_at: parse_dt(&r.updated_at),
+        }
     }
 }
 
