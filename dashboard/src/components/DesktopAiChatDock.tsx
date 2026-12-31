@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowUp,
+    ChevronDown,
     Compass,
     ExternalLink,
     History,
@@ -84,8 +85,12 @@ export function DesktopAiChatWindow({
 
     const [input, setInput] = useState("");
     const [historyOpen, setHistoryOpen] = useState(false);
+    const [showJumpBottom, setShowJumpBottom] = useState(false);
     const [streamsByTab, setStreamsByTab] = useState<Record<string, TabStreamState>>({});
     const abortRefs = useRef<Record<string, AbortController>>({});
+    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+    const feedContentRef = useRef<HTMLDivElement | null>(null);
+    const stickToBottomRef = useRef(true);
     const scrollEndRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -105,12 +110,44 @@ export function DesktopAiChatWindow({
 
     const activeStream = activeTab ? streamsByTab[activeTab.id] : undefined;
 
-    const scrollTrigger = `${messages.length}:${activeStream?.traces.length ?? 0}:${activeStream?.thoughts.length ?? 0}:${activeStream?.deltaText.length ?? 0}`;
+    const scrollTrigger = `${messages.length}:${activeStream?.traces.length ?? 0}:${activeStream?.thoughts.length ?? 0}`;
 
     useEffect(() => {
-        if (!open || isOnAssistantPage || !scrollTrigger) return;
+        if (!open || isOnAssistantPage || !scrollTrigger || !stickToBottomRef.current) return;
         scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }, [open, isOnAssistantPage, scrollTrigger]);
+
+    // Smoothly track bottom as streaming words grow height when user hasn't scrolled up
+    useEffect(() => {
+        if (!open || isOnAssistantPage || !activeStream) return;
+        const container = scrollContainerRef.current;
+        const content = feedContentRef.current;
+        if (!container || !content || typeof ResizeObserver === "undefined") return;
+
+        let rafId = 0;
+        const glideToBottom = () => {
+            if (!stickToBottomRef.current) return;
+            const target = container.scrollHeight - container.clientHeight;
+            const gap = target - container.scrollTop;
+            if (gap <= 1) {
+                container.scrollTop = target;
+                return;
+            }
+            container.scrollTop += Math.max(1.5, gap * 0.32);
+            rafId = window.requestAnimationFrame(glideToBottom);
+        };
+
+        const ro = new ResizeObserver(() => {
+            if (!stickToBottomRef.current) return;
+            window.cancelAnimationFrame(rafId);
+            rafId = window.requestAnimationFrame(glideToBottom);
+        });
+        ro.observe(content);
+        return () => {
+            ro.disconnect();
+            window.cancelAnimationFrame(rafId);
+        };
+    }, [open, isOnAssistantPage, activeStream]);
 
     useEffect(() => {
         if (!open || isOnAssistantPage || !activeTabId) return;
@@ -149,6 +186,8 @@ export function DesktopAiChatWindow({
 
             const tabId = activeTab.id;
             setInput("");
+            stickToBottomRef.current = true;
+            setShowJumpBottom(false);
             if (inputRef.current) {
                 inputRef.current.style.height = "auto";
             }
@@ -444,132 +483,184 @@ export function DesktopAiChatWindow({
             )}
 
             {/* Message Feed */}
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 py-3.5">
-                {messagesLoading && messages.length === 0 ? (
-                    <div className="space-y-2.5">
-                        <div className="h-12 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
-                        <div className="h-16 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/40" />
-                    </div>
-                ) : messages.length === 0 && !activeStream ? (
-                    <div className="flex h-full flex-col justify-between py-2">
-                        <div className="space-y-1.5 pt-4 text-center">
-                            <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                <Sparkles className="h-5 w-5" />
-                            </span>
-                            <h3 className="text-[14.5px] font-bold text-[var(--text-primary)]">
-                                Sentinel AI
-                            </h3>
-                            <p className="mx-auto max-w-[300px] text-[12px] leading-relaxed text-[var(--text-muted)]">
-                                Control devices, inspect live Telemetry, or reference and update your
-                                Infrastructure Runbook.
-                            </p>
-                        </div>
-
-                        <div className="space-y-1.5 pt-4">
-                            {pageCtx.prompts.map((prompt) => (
-                                <button
-                                    key={prompt}
-                                    type="button"
-                                    onClick={() => void handleSend(prompt)}
-                                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                    <span className="truncate">{prompt}</span>
-                                    <ArrowUp className="h-3.5 w-3.5 shrink-0 rotate-45 text-[var(--accent)]" />
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                ) : (
-                    <>
-                        {messages.map((msg: AiChatMessage) => {
-                            const isUser = msg.role === "user";
-                            const displayContent = isUser ? stripContextPrefix(msg.content) : msg.content;
-                            if (isUser) {
-                                return (
-                                    <div key={msg.id} className="flex justify-end">
-                                        <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
-                                            {displayContent}
-                                        </div>
-                                    </div>
-                                );
-                            }
-                            const thinkingSummary = extractThinkingSummary(msg.tool_calls);
-                            return (
-                                <div key={msg.id} className="space-y-2">
-                                    <AgentThoughtTimeline
-                                        thoughts={thinkingSummary.thoughts}
-                                        thinkingMs={thinkingSummary.thinkingMs}
-                                        completedTraces={msg.tool_calls ?? []}
-                                    />
-                                    {displayContent && (
-                                        <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
-                                            <AgentMarkdownMessage text={displayContent} compact />
-                                        </div>
-                                    )}
-                                    {msg.tool_calls && msg.tool_calls.length > 0 && (
-                                        <AssistantRichCards
-                                            traces={msg.tool_calls}
-                                            messageId={msg.id}
-                                            onOpenMemory={() => {
-                                                closeChat();
-                                                void navigate({ to: "/assistant" });
-                                            }}
-                                            onApproved={() =>
-                                                void qc.invalidateQueries({
-                                                    queryKey: ["ai-chat-messages", activeSessionId],
-                                                })
-                                            }
-                                        />
-                                    )}
-                                </div>
-                            );
-                        })}
-
-                        {activeStream && (
+            <div className="relative flex min-h-0 flex-1 flex-col">
+                <div
+                    ref={scrollContainerRef}
+                    onWheel={(e) => {
+                        if (e.deltaY < 0) {
+                            stickToBottomRef.current = false;
+                        }
+                    }}
+                    onScroll={(e) => {
+                        const el = e.currentTarget;
+                        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                        stickToBottomRef.current = distFromBottom < 80;
+                        setShowJumpBottom((prev) => (prev ? distFromBottom > 40 : distFromBottom > 110));
+                    }}
+                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5"
+                >
+                    <div ref={feedContentRef} className="space-y-3.5">
+                        {messagesLoading && messages.length === 0 ? (
                             <div className="space-y-2.5">
-                                {!hideLiveUserBubble && (
-                                    <div className="flex justify-end">
-                                        <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
-                                            {activeStream.userText}
+                                <div className="h-12 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
+                                <div className="h-16 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/40" />
+                            </div>
+                        ) : messages.length === 0 && !activeStream ? (
+                            <div className="flex h-full flex-col justify-between py-2">
+                                <div className="space-y-1.5 pt-4 text-center">
+                                    <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <Sparkles className="h-5 w-5" />
+                                    </span>
+                                    <h3 className="text-[14.5px] font-bold text-[var(--text-primary)]">
+                                        Sentinel AI
+                                    </h3>
+                                    <p className="mx-auto max-w-[300px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+                                        Control devices, inspect live Telemetry, or reference and update your
+                                        Infrastructure Runbook.
+                                    </p>
+                                </div>
+
+                                <div className="space-y-1.5 pt-4">
+                                    {pageCtx.prompts.map((prompt) => (
+                                        <button
+                                            key={prompt}
+                                            type="button"
+                                            onClick={() => void handleSend(prompt)}
+                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        >
+                                            <span className="truncate">{prompt}</span>
+                                            <ArrowUp className="h-3.5 w-3.5 shrink-0 rotate-45 text-[var(--accent)]" />
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        ) : (
+                            <>
+                                {messages.map((msg: AiChatMessage) => {
+                                    const isUser = msg.role === "user";
+                                    const displayContent = isUser
+                                        ? stripContextPrefix(msg.content)
+                                        : msg.content;
+                                    if (isUser) {
+                                        return (
+                                            <div key={msg.id} className="flex justify-end">
+                                                <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
+                                                    {displayContent}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+                                    const thinkingSummary = extractThinkingSummary(msg.tool_calls);
+                                    return (
+                                        <div key={msg.id} className="space-y-2">
+                                            <AgentThoughtTimeline
+                                                thoughts={thinkingSummary.thoughts}
+                                                thinkingMs={thinkingSummary.thinkingMs}
+                                                completedTraces={msg.tool_calls ?? []}
+                                            />
+                                            {displayContent && (
+                                                <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
+                                                    <AgentMarkdownMessage text={displayContent} compact />
+                                                </div>
+                                            )}
+                                            {msg.tool_calls && msg.tool_calls.length > 0 && (
+                                                <AssistantRichCards
+                                                    traces={msg.tool_calls}
+                                                    messageId={msg.id}
+                                                    onOpenMemory={() => {
+                                                        closeChat();
+                                                        void navigate({ to: "/assistant" });
+                                                    }}
+                                                    onApproved={() =>
+                                                        void qc.invalidateQueries({
+                                                            queryKey: ["ai-chat-messages", activeSessionId],
+                                                        })
+                                                    }
+                                                />
+                                            )}
+                                        </div>
+                                    );
+                                })}
+
+                                {activeStream && (
+                                    <div className="space-y-2.5">
+                                        {!hideLiveUserBubble && (
+                                            <div className="flex justify-end">
+                                                <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
+                                                    {activeStream.userText}
+                                                </div>
+                                            </div>
+                                        )}
+                                        <div className="space-y-2">
+                                            <AgentThoughtTimeline
+                                                isLive
+                                                hasReplyStarted={activeStream.deltaText.length > 0}
+                                                startedAtMs={activeStream.startedAtMs}
+                                                thinkingMs={activeStream.thinkingMs}
+                                                status={activeStream.status}
+                                                thoughts={activeStream.thoughts}
+                                                activeTool={activeStream.activeTool}
+                                                completedTraces={activeStream.traces}
+                                            />
+                                            {activeStream.deltaText && (
+                                                <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
+                                                    <SmoothStreamingReply
+                                                        text={activeStream.deltaText}
+                                                        render={(shown, isStreaming) => (
+                                                            <AgentMarkdownMessage
+                                                                text={shown}
+                                                                compact
+                                                                streaming={isStreaming}
+                                                            />
+                                                        )}
+                                                    />
+                                                </div>
+                                            )}
+                                            {activeStream.traces.length > 0 && (
+                                                <AssistantRichCards
+                                                    traces={activeStream.traces}
+                                                    onOpenMemory={() => {
+                                                        closeChat();
+                                                        void navigate({ to: "/assistant" });
+                                                    }}
+                                                />
+                                            )}
                                         </div>
                                     </div>
                                 )}
-                                <div className="space-y-2">
-                                    <AgentThoughtTimeline
-                                        isLive
-                                        hasReplyStarted={activeStream.deltaText.length > 0}
-                                        startedAtMs={activeStream.startedAtMs}
-                                        thinkingMs={activeStream.thinkingMs}
-                                        status={activeStream.status}
-                                        thoughts={activeStream.thoughts}
-                                        activeTool={activeStream.activeTool}
-                                        completedTraces={activeStream.traces}
-                                    />
-                                    {activeStream.deltaText && (
-                                        <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
-                                            <SmoothStreamingReply
-                                                text={activeStream.deltaText}
-                                                render={(shown) => (
-                                                    <AgentMarkdownMessage text={shown} compact />
-                                                )}
-                                            />
-                                        </div>
-                                    )}
-                                    {activeStream.traces.length > 0 && (
-                                        <AssistantRichCards
-                                            traces={activeStream.traces}
-                                            onOpenMemory={() => {
-                                                closeChat();
-                                                void navigate({ to: "/assistant" });
-                                            }}
-                                        />
-                                    )}
-                                </div>
-                            </div>
+                            </>
                         )}
-                    </>
-                )}
-                <div ref={scrollEndRef} />
+                    </div>
+                    <div ref={scrollEndRef} />
+                </div>
+
+                {/* Bottom-Right Circular Chevron-Down Jump Bubble */}
+                <div className="pointer-events-none absolute right-3.5 bottom-3 z-20">
+                    <button
+                        type="button"
+                        aria-label="Scroll to bottom"
+                        aria-hidden={!showJumpBottom}
+                        tabIndex={showJumpBottom ? 0 : -1}
+                        data-visible={showJumpBottom ? "true" : "false"}
+                        onClick={() => {
+                            stickToBottomRef.current = true;
+                            setShowJumpBottom(false);
+                            scrollContainerRef.current?.scrollTo({
+                                top: scrollContainerRef.current.scrollHeight,
+                                behavior: "smooth",
+                            });
+                        }}
+                        className="sentinel-jump-bubble relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-strong)]/70 bg-[var(--bg-surface-solid)]/95 text-[var(--text-primary)] shadow-[var(--shadow-md)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+                    >
+                        <ChevronDown className="h-4 w-4" strokeWidth={2.2} />
+                        {activeStream && (
+                            <span
+                                aria-hidden="true"
+                                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-surface-solid)]"
+                            />
+                        )}
+                    </button>
+                </div>
             </div>
 
             {/* Clean Single-Surface Composer */}

@@ -3137,8 +3137,8 @@ fn extract_think_tags(raw: &str) -> (Option<String>, String) {
 }
 
 /// Streams the assistant reply with calm, deliberate conversational pacing — natural word-by-word
-/// flow with subtle breathing pauses on commas, sentence endings, and paragraph breaks so it feels
-/// like a thoughtful agent writing to you rather than dumping a wall of text in one flash.
+/// Streams the finalized reply in steady, low-latency phrase chunks so the client's
+/// 60fps word-fade renderer stays smoothly fed without choppy punctuation stalls.
 async fn stream_reply_naturally(
     stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     reply_text: &str,
@@ -3148,37 +3148,18 @@ async fn stream_reply_naturally(
         return;
     }
 
-    // Short natural transition breath before starting the first word
-    tokio::time::sleep(Duration::from_millis(90)).await;
-
-    let (chunk_size, base_ms): (usize, u64) = if words.len() > 200 {
-        (3, 18)
-    } else if words.len() > 95 {
-        (2, 24)
+    let (chunk_size, pace_ms): (usize, u64) = if words.len() > 260 {
+        (6, 12)
+    } else if words.len() > 110 {
+        (4, 14)
     } else {
-        (1, 24)
+        (3, 16)
     };
 
     for chunk in words.chunks(chunk_size) {
         let joined: String = chunk.concat();
-        let trimmed = joined.trim_end();
-        let pause_ms = if joined.contains("\n\n") {
-            base_ms + 145
-        } else if joined.contains('\n') {
-            base_ms + 75
-        } else if trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!') {
-            base_ms + 110
-        } else if trimmed.ends_with(',')
-            || trimmed.ends_with(':')
-            || trimmed.ends_with(';')
-            || trimmed.ends_with('—')
-        {
-            base_ms + 50
-        } else {
-            base_ms
-        };
         emit_stream(stream_tx, AgentStreamEvent::Delta { text: joined });
-        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+        tokio::time::sleep(Duration::from_millis(pace_ms)).await;
     }
 }
 

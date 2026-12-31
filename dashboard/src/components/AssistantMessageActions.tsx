@@ -234,7 +234,7 @@ export function FollowUpSuggestionPills({
     if (items.length === 0) return null;
 
     return (
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <div className="sentinel-msg-enter flex flex-wrap items-center gap-1.5 pt-1">
             {items.map((item) => (
                 <HapticTapButton
                     key={item.label}

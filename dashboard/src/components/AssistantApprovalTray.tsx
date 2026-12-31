@@ -384,7 +384,7 @@ export function AssistantApprovalTray({
     if (minimized) {
         const firstDesc = describeApprovalItem(items[0]!.trace);
         return (
-            <div className="mx-3 mb-1.5 flex justify-center sm:mx-4">
+            <div className="sentinel-popover-in mx-3 mb-1.5 flex justify-center sm:mx-4">
                 <HapticTapButton
                     hapticStyle="light"
                     onClick={() => onSetMinimized(false)}
@@ -406,7 +406,7 @@ export function AssistantApprovalTray({
     const singleDesc = singleItem ? describeApprovalItem(singleItem.trace) : null;
 
     return (
-        <div className="mx-3 mb-2 sm:mx-4">
+        <div className="sentinel-popover-in mx-3 mb-2 sm:mx-4">
             <div className="mx-auto max-w-3xl overflow-hidden rounded-2xl border border-[var(--accent)]/45 bg-[var(--bg-surface)] shadow-[var(--shadow-md)]">
                 {/* Quiet top bar */}
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-subtle)]/45 px-3.5 py-2">
@@ -491,21 +491,28 @@ export function AssistantApprovalTray({
                                             }
                                             className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                                         >
-                                            {isPreviewOpen ? (
-                                                <ChevronDown className="h-3 w-3" />
-                                            ) : (
-                                                <ChevronRight className="h-3 w-3" />
-                                            )}
+                                            <ChevronRight
+                                                className={`h-3 w-3 transition-transform duration-200 ${
+                                                    isPreviewOpen ? "rotate-90" : ""
+                                                }`}
+                                            />
                                             <span>{isPreviewOpen ? "Hide preview" : desc.previewLabel}</span>
                                         </button>
-                                        {isPreviewOpen &&
-                                            (desc.previewKind === "diff" ? (
-                                                <UnifiedDiffPreview diff={desc.previewText} />
-                                            ) : (
-                                                <pre className="mt-1.5 max-h-44 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-                                                    {desc.previewText}
-                                                </pre>
-                                            ))}
+                                        <div
+                                            className="sentinel-collapse"
+                                            data-open={isPreviewOpen ? "true" : "false"}
+                                            aria-hidden={!isPreviewOpen}
+                                        >
+                                            <div className="sentinel-collapse-inner">
+                                                {desc.previewKind === "diff" ? (
+                                                    <UnifiedDiffPreview diff={desc.previewText} />
+                                                ) : (
+                                                    <pre className="mt-1.5 max-h-44 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                                                        {desc.previewText}
+                                                    </pre>
+                                                )}
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
                             </div>

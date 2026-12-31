@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
@@ -261,7 +261,7 @@ function highlightCodeTokens(segment: string, lang: string): ReactNode {
     return parts.length > 0 ? parts : segment;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function CodeBlock({ lang, code, streaming = false }: { lang: string; code: string; streaming?: boolean }) {
     const [copied, setCopied] = useState(false);
     const displayLang = normalizeLang(lang);
     const lines = code.replace(/\n$/, "").split("\n");
@@ -310,7 +310,10 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
             <pre className="overflow-x-auto px-3.5 py-3 font-mono text-[12px] leading-[1.6] text-[var(--text-primary)]">
                 <code>
                     {lines.map((line, i) => (
-                        <div key={i} className="min-h-[1.25em] whitespace-pre">
+                        <div
+                            key={i}
+                            className={`min-h-[1.25em] whitespace-pre ${streaming ? "sentinel-stream-word" : ""}`}
+                        >
                             {highlightCodeLine(line, displayLang)}
                         </div>
                     ))}
@@ -349,7 +352,29 @@ function renderLinkNode(label: string, href: string, key: string): ReactNode {
     return <span key={key}>{label}</span>;
 }
 
-function renderInline(raw: string, inTable = false): ReactNode[] {
+function pushPlainText(out: ReactNode[], text: string, animateWords: boolean, keyPrefix: string) {
+    if (!text) return;
+    if (!animateWords) {
+        out.push(text);
+        return;
+    }
+    const parts = text.split(/(\s+)/);
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (!part) continue;
+        if (/^\s+$/.test(part)) {
+            out.push(part);
+        } else {
+            out.push(
+                <span key={`${keyPrefix}-w-${i}`} className="sentinel-stream-word">
+                    {part}
+                </span>,
+            );
+        }
+    }
+}
+
+function renderInline(raw: string, inTable = false, animateWords = false): ReactNode[] {
     const out: ReactNode[] = [];
     // Order matters: inline code -> <kbd> -> markdown links -> bare https:// URLs -> bold -> strike -> italic
     const rx =
@@ -357,9 +382,12 @@ function renderInline(raw: string, inTable = false): ReactNode[] {
     let last = 0;
     let m: RegExpExecArray | null = rx.exec(raw);
     let idx = 0;
+    const animCls = animateWords ? " sentinel-stream-word" : "";
 
     while (m !== null) {
-        if (m.index > last) out.push(raw.slice(last, m.index));
+        if (m.index > last) {
+            pushPlainText(out, raw.slice(last, m.index), animateWords, `p-${idx++}`);
+        }
 
         if (m[1] !== undefined) {
             const codeText = m[1];
@@ -371,7 +399,7 @@ function renderInline(raw: string, inTable = false): ReactNode[] {
             out.push(
                 <code
                     key={`c-${idx++}`}
-                    className={`rounded-md border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/90 px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--accent)] ${codeWrapClass}`}
+                    className={`rounded-md border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/90 px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--accent)] ${codeWrapClass}${animCls}`}
                 >
                     {codeText}
                 </code>,
@@ -380,32 +408,50 @@ function renderInline(raw: string, inTable = false): ReactNode[] {
             out.push(
                 <kbd
                     key={`k-${idx++}`}
-                    className="inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.8em] font-semibold text-[var(--text-primary)] shadow-[0_1px_0_var(--border-strong)]"
+                    className={`inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.8em] font-semibold text-[var(--text-primary)] shadow-[0_1px_0_var(--border-strong)]${animCls}`}
                 >
                     {m[2]}
                 </kbd>,
             );
         } else if (m[3] !== undefined && m[4] !== undefined) {
-            out.push(renderLinkNode(m[3], m[4], `l-${idx++}`));
+            const node = renderLinkNode(m[3], m[4], `l-${idx++}`);
+            out.push(
+                animateWords ? (
+                    <span key={`lw-${idx}`} className="sentinel-stream-word">
+                        {node}
+                    </span>
+                ) : (
+                    node
+                ),
+            );
         } else if (m[5] !== undefined) {
             const url = m[5];
             const cleanLabel = url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-            out.push(renderLinkNode(cleanLabel, url, `u-${idx++}`));
+            const node = renderLinkNode(cleanLabel, url, `u-${idx++}`);
+            out.push(
+                animateWords ? (
+                    <span key={`uw-${idx}`} className="sentinel-stream-word">
+                        {node}
+                    </span>
+                ) : (
+                    node
+                ),
+            );
         } else if (m[6] !== undefined) {
             out.push(
-                <strong key={`b-${idx++}`} className="font-semibold text-[var(--text-primary)]">
-                    {renderInline(m[6], inTable)}
+                <strong key={`b-${idx++}`} className={`font-semibold text-[var(--text-primary)]${animCls}`}>
+                    {renderInline(m[6], inTable, animateWords)}
                 </strong>,
             );
         } else if (m[7] !== undefined) {
             out.push(
-                <del key={`s-${idx++}`} className="text-[var(--text-muted)] line-through">
+                <del key={`s-${idx++}`} className={`text-[var(--text-muted)] line-through${animCls}`}>
                     {m[7]}
                 </del>,
             );
         } else if (m[8] !== undefined) {
             out.push(
-                <em key={`i-${idx++}`} className="italic text-[var(--text-secondary)]">
+                <em key={`i-${idx++}`} className={`italic text-[var(--text-secondary)]${animCls}`}>
                     {m[8]}
                 </em>,
             );
@@ -415,7 +461,9 @@ function renderInline(raw: string, inTable = false): ReactNode[] {
         m = rx.exec(raw);
     }
 
-    if (last < raw.length) out.push(raw.slice(last));
+    if (last < raw.length) {
+        pushPlainText(out, raw.slice(last), animateWords, `e-${idx}`);
+    }
     return out;
 }
 
@@ -588,7 +636,15 @@ function parseMarkdownBlocks(raw: string): Block[] {
     return blocks;
 }
 
-function MarkdownTable({ headers, rows }: { headers: string[]; rows: string[][] }) {
+function MarkdownTable({
+    headers,
+    rows,
+    streaming = false,
+}: {
+    headers: string[];
+    rows: string[][];
+    streaming?: boolean;
+}) {
     const [copied, setCopied] = useState(false);
 
     // Classify each column: compact/identifier/numeric columns stay single-line so tables scroll
@@ -677,7 +733,12 @@ function MarkdownTable({ headers, rows }: { headers: string[]; rows: string[][] 
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]/65">
                         {rows.map((row, ri) => (
-                            <tr key={ri} className="transition-colors hover:bg-[var(--bg-hover)]/40">
+                            <tr
+                                key={ri}
+                                className={`transition-colors hover:bg-[var(--bg-hover)]/40 ${
+                                    streaming ? "sentinel-stream-word" : ""
+                                }`}
+                            >
                                 {headers.map((_, ci) => {
                                     const kind = colKinds[ci];
                                     const cellCls =
@@ -710,17 +771,27 @@ function MarkdownTable({ headers, rows }: { headers: string[]; rows: string[][] 
  * clickable external/internal links & bare URL autolinking, GFM tables, task lists, callouts,
  * inline code, strikethrough, and sculpted `<kbd>` keycaps.
  */
-export function AgentMarkdownMessage({ text, compact = false }: { text: string; compact?: boolean }) {
+export const AgentMarkdownMessage = memo(function AgentMarkdownMessage({
+    text,
+    compact = false,
+    streaming = false,
+}: {
+    text: string;
+    compact?: boolean;
+    streaming?: boolean;
+}) {
     const blocks = parseMarkdownBlocks(text);
     const bodyTextClass = compact
         ? "space-y-2 text-[13px] leading-[1.58] text-[var(--text-primary)]"
         : "space-y-2.5 text-[15px] leading-[1.62] text-[var(--text-primary)] sm:text-[14px]";
+    const lastBlockIdx = blocks.length - 1;
 
     return (
         <div className={`${bodyTextClass} min-w-0 break-words`}>
             {blocks.map((b, idx) => {
+                const isLiveBlock = streaming && idx === lastBlockIdx;
                 if (b.kind === "code") {
-                    return <CodeBlock key={idx} lang={b.lang} code={b.code} />;
+                    return <CodeBlock key={idx} lang={b.lang} code={b.code} streaming={isLiveBlock} />;
                 }
                 if (b.kind === "hr") {
                     return (
@@ -728,7 +799,9 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                     );
                 }
                 if (b.kind === "table") {
-                    return <MarkdownTable key={idx} headers={b.headers} rows={b.rows} />;
+                    return (
+                        <MarkdownTable key={idx} headers={b.headers} rows={b.rows} streaming={isLiveBlock} />
+                    );
                 }
                 if (b.kind === "heading") {
                     const cls =
@@ -741,7 +814,7 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                               : "pt-1 text-[14px] font-semibold text-[var(--text-primary)]";
                     return (
                         <div key={idx} className={cls}>
-                            {renderInline(b.text)}
+                            {renderInline(b.text, false, isLiveBlock)}
                         </div>
                     );
                 }
@@ -772,7 +845,11 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                                 <div className="space-y-1 text-[13px] text-[var(--text-primary)]">
                                     {b.lines.map((ql, qi) => (
                                         <p key={qi} className="m-0">
-                                            {renderInline(ql)}
+                                            {renderInline(
+                                                ql,
+                                                false,
+                                                isLiveBlock && qi === b.lines.length - 1,
+                                            )}
                                         </p>
                                     ))}
                                 </div>
@@ -786,7 +863,7 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                         >
                             {b.lines.map((ql, qi) => (
                                 <p key={qi} className="m-0">
-                                    {renderInline(ql)}
+                                    {renderInline(ql, false, isLiveBlock && qi === b.lines.length - 1)}
                                 </p>
                             ))}
                         </blockquote>
@@ -807,7 +884,13 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                                             className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]/85"
                                         />
                                     )}
-                                    <span className="min-w-0 flex-1">{renderInline(item.text)}</span>
+                                    <span className="min-w-0 flex-1">
+                                        {renderInline(
+                                            item.text,
+                                            false,
+                                            isLiveBlock && ii === b.items.length - 1,
+                                        )}
+                                    </span>
                                 </li>
                             ))}
                         </ul>
@@ -821,7 +904,13 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                                     <span className="shrink-0 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent)]">
                                         {item.num}.
                                     </span>
-                                    <span className="min-w-0 flex-1">{renderInline(item.text)}</span>
+                                    <span className="min-w-0 flex-1">
+                                        {renderInline(
+                                            item.text,
+                                            false,
+                                            isLiveBlock && ii === b.items.length - 1,
+                                        )}
+                                    </span>
                                 </li>
                             ))}
                         </ol>
@@ -829,10 +918,10 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                 }
                 return (
                     <p key={idx} className="m-0">
-                        {renderInline(b.text)}
+                        {renderInline(b.text, false, isLiveBlock)}
                     </p>
                 );
             })}
         </div>
     );
-}
+});

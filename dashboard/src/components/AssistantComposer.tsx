@@ -200,6 +200,8 @@ export interface AssistantComposerProps {
     onUploadFiles?: (files: FileList | File[]) => void;
     onRemoveUpload?: (uploadId: string) => void;
     usageSlot?: ReactNode;
+    /** Quiet agent control strip (model picker, Brain, Triage, voice/export) integrated inside the chat pane. */
+    paneControlsSlot?: ReactNode;
 }
 
 export function AssistantComposer({
@@ -230,6 +232,7 @@ export function AssistantComposer({
     onUploadFiles,
     onRemoveUpload,
     usageSlot,
+    paneControlsSlot,
 }: AssistantComposerProps) {
     const [contextMenuOpen, setContextMenuOpen] = useState(false);
     const [slashMenuForced, setSlashMenuForced] = useState(false);
@@ -303,7 +306,7 @@ export function AssistantComposer({
         >
             {/* Slash Command Palette — floating above composer so chat layout never shifts */}
             {showSlashMenu && matchingCommands.length > 0 && (
-                <div className="absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1.5 shadow-[var(--shadow-lg)] sm:inset-x-5">
+                <div className="sentinel-popover-in absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1.5 shadow-[var(--shadow-lg)] sm:inset-x-5">
                     <div className="flex items-center justify-between px-2.5 py-1">
                         <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                             Agent Commands
@@ -355,7 +358,7 @@ export function AssistantComposer({
 
             {/* Context Attachment Picker (Runbook pages, Live Telemetry, Memory Modules) */}
             {contextMenuOpen && (
-                <div className="absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-h-[46dvh] max-w-3xl space-y-2 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-3 shadow-[var(--shadow-lg)] sm:inset-x-5">
+                <div className="sentinel-popover-in absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-h-[46dvh] max-w-3xl space-y-2 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-3 shadow-[var(--shadow-lg)] sm:inset-x-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                             Attach Live Context
@@ -743,10 +746,12 @@ export function AssistantComposer({
                     <div className="flex items-center gap-1">
                         {usageSlot}
 
-                        <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
-                            <Kbd size="xs">↵</Kbd>
-                            <span>send</span>
-                        </span>
+                        {!paneControlsSlot && (
+                            <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
+                                <Kbd size="xs">↵</Kbd>
+                                <span>send</span>
+                            </span>
+                        )}
 
                         {speechSupported && (
                             <HapticTapButton
@@ -799,6 +804,19 @@ export function AssistantComposer({
                         )}
                     </div>
                 </div>
+
+                {/* Integrated Chat Pane Controls Strip (Model, Brain, Triage, Voice, Export) */}
+                {paneControlsSlot && (
+                    <div className="flex items-center justify-between gap-2 rounded-b-[23px] border-t border-[var(--border-subtle)]/45 bg-[var(--bg-canvas)]/35 px-3 py-1.5">
+                        <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                            {paneControlsSlot}
+                        </div>
+                        <span className="hidden shrink-0 items-center gap-1 pl-1 text-[10.5px] text-[var(--text-muted)] md:inline-flex">
+                            <Kbd size="xs">↵</Kbd>
+                            <span>send</span>
+                        </span>
+                    </div>
+                )}
             </div>
         </div>
     );

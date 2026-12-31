@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, Sparkles } from "lucide-react";
+import { Check, ChevronRight, Sparkles } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 import { HapticTapButton } from "./ui";
 import { extractTurnSteps, TurnWaterfallList } from "./TurnActivityGraph";
@@ -183,76 +183,80 @@ export function AgentThoughtTimeline({
 
     if (isActivelyThinking) {
         return (
-            <div className="space-y-2">
+            <div className="sentinel-msg-enter space-y-2">
                 {/* Clean, modern clickable thinking chat bubble */}
                 <HapticTapButton
                     scrollSafe
                     hapticStyle="light"
                     onClick={() => setExpanded((v) => !v)}
                     ariaExpanded={expanded}
-                    className="group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] rounded-tl-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-left shadow-xs transition hover:border-[var(--accent)]/45 active:scale-[0.99]"
+                    className="group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] rounded-tl-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-left shadow-xs transition hover:border-[var(--accent)]/45 active:scale-[0.985]"
                 >
                     <span className="flex items-center gap-1" aria-hidden="true">
                         <span
-                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/85"
-                            style={{ animationDelay: "0ms", animationDuration: "1.1s" }}
+                            className="sentinel-thought-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                            style={{ animationDelay: "0ms" }}
                         />
                         <span
-                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/65"
-                            style={{ animationDelay: "160ms", animationDuration: "1.1s" }}
+                            className="sentinel-thought-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]/80"
+                            style={{ animationDelay: "180ms" }}
                         />
                         <span
-                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--accent)]/45"
-                            style={{ animationDelay: "320ms", animationDuration: "1.1s" }}
+                            className="sentinel-thought-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]/60"
+                            style={{ animationDelay: "360ms" }}
                         />
                     </span>
-                    <span className="truncate text-[13.5px] font-medium text-[var(--text-secondary)]">
+                    <span className="sentinel-thought-shimmer truncate text-[13.5px] font-medium text-[var(--text-secondary)]">
                         {liveLabel}
                     </span>
                     {hasInspectableDetails && (
-                        <span className="shrink-0 text-[var(--text-muted)]/75 transition group-hover:text-[var(--text-primary)]">
-                            {expanded ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                            ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                            )}
-                        </span>
+                        <ChevronRight
+                            className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/75 transition-transform duration-200 group-hover:text-[var(--text-primary)] ${
+                                expanded ? "rotate-90" : ""
+                            }`}
+                        />
                     )}
                 </HapticTapButton>
 
-                {expanded && (
-                    <div className="max-w-xl space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
-                        {cleanThoughts.length > 0 ? (
-                            <div className="space-y-1.5">
-                                {cleanThoughts.map((line, i) => (
-                                    <p
-                                        key={`th-${i}`}
-                                        className="leading-relaxed text-[var(--text-secondary)]"
-                                    >
-                                        {line}
-                                    </p>
-                                ))}
-                            </div>
-                        ) : (
-                            <p className="text-[var(--text-muted)]">
-                                Gathering what’s needed to answer clearly…
-                            </p>
-                        )}
-                        {stepTraces.length > 0 && (
-                            <div className="space-y-1 border-t border-[var(--border-subtle)]/60 pt-2">
-                                {stepTraces.map((tr, i) => (
-                                    <div
-                                        key={`live-st-${i}-${tr.tool}`}
-                                        className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]"
-                                    >
-                                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                                        <span className="truncate">{friendlyActionName(tr.tool)}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
+                <div
+                    className="sentinel-collapse"
+                    data-open={expanded ? "true" : "false"}
+                    aria-hidden={!expanded}
+                >
+                    <div className="sentinel-collapse-inner">
+                        <div className="max-w-xl space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
+                            {cleanThoughts.length > 0 ? (
+                                <div className="space-y-1.5">
+                                    {cleanThoughts.map((line, i) => (
+                                        <p
+                                            key={`th-${i}`}
+                                            className="leading-relaxed text-[var(--text-secondary)]"
+                                        >
+                                            {line}
+                                        </p>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-[var(--text-muted)]">
+                                    Gathering what’s needed to answer clearly…
+                                </p>
+                            )}
+                            {stepTraces.length > 0 && (
+                                <div className="space-y-1 border-t border-[var(--border-subtle)]/60 pt-2">
+                                    {stepTraces.map((tr, i) => (
+                                        <div
+                                            key={`live-st-${i}-${tr.tool}`}
+                                            className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]"
+                                        >
+                                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                                            <span className="truncate">{friendlyActionName(tr.tool)}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
                     </div>
-                )}
+                </div>
             </div>
         );
     }
@@ -280,36 +284,48 @@ export function AgentThoughtTimeline({
                         title="A tool encountered an error — tap to inspect"
                     />
                 )}
-                {hasInspectableDetails &&
-                    (expanded ? (
-                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-                    ) : (
-                        <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
-                    ))}
+                {hasInspectableDetails && (
+                    <ChevronRight
+                        className={`h-3 w-3 shrink-0 opacity-70 transition-transform duration-200 ${
+                            expanded ? "rotate-90" : ""
+                        }`}
+                    />
+                )}
             </HapticTapButton>
 
-            {expanded && hasInspectableDetails && (
-                <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
-                    {cleanThoughts.length > 0 && (
-                        <div className="space-y-1.5">
-                            {cleanThoughts.map((line, i) => (
-                                <p key={`th-${i}`} className="leading-relaxed text-[var(--text-secondary)]">
-                                    {line}
-                                </p>
-                            ))}
+            {hasInspectableDetails && (
+                <div
+                    className="sentinel-collapse"
+                    data-open={expanded ? "true" : "false"}
+                    aria-hidden={!expanded}
+                >
+                    <div className="sentinel-collapse-inner">
+                        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-[12.5px]">
+                            {cleanThoughts.length > 0 && (
+                                <div className="space-y-1.5">
+                                    {cleanThoughts.map((line, i) => (
+                                        <p
+                                            key={`th-${i}`}
+                                            className="leading-relaxed text-[var(--text-secondary)]"
+                                        >
+                                            {line}
+                                        </p>
+                                    ))}
+                                </div>
+                            )}
+                            {turnSteps.length > 0 && (
+                                <div
+                                    className={
+                                        cleanThoughts.length > 0
+                                            ? "border-t border-[var(--border-subtle)]/60 pt-2"
+                                            : ""
+                                    }
+                                >
+                                    <TurnWaterfallList steps={turnSteps} />
+                                </div>
+                            )}
                         </div>
-                    )}
-                    {turnSteps.length > 0 && (
-                        <div
-                            className={
-                                cleanThoughts.length > 0
-                                    ? "border-t border-[var(--border-subtle)]/60 pt-2"
-                                    : ""
-                            }
-                        >
-                            <TurnWaterfallList steps={turnSteps} />
-                        </div>
-                    )}
+                    </div>
                 </div>
             )}
         </div>
@@ -317,38 +333,132 @@ export function AgentThoughtTimeline({
 }
 
 /**
- * Smooths incoming SSE chunks onto a calm 60fps word glide so assistant replies
- * appear naturally without jumping in jagged bursts.
+ * Advances along complete word boundaries so streaming replies never break words
+ * across lines mid-token or flash broken inline syntax.
+ */
+function advanceWordBoundaries(text: string, from: number, steps: number, flushPartialTail: boolean): number {
+    const len = text.length;
+    if (from >= len) return len;
+    let pos = from;
+    let remaining = steps;
+
+    while (remaining > 0 && pos < len) {
+        let next = pos;
+        // Consume non-whitespace word characters
+        while (next < len && !/\s/.test(text[next] ?? "")) {
+            next++;
+        }
+        // Consume trailing whitespace (spaces / newlines) together with the word
+        let afterWs = next;
+        while (afterWs < len && /\s/.test(text[afterWs] ?? "")) {
+            afterWs++;
+        }
+
+        // If we hit the live buffer tail with no trailing whitespace yet, hold very short partial
+        // words for 1 frame so we never split a word across lines — unless done or long token.
+        if (afterWs === next && next === len && !flushPartialTail && next - pos < 26) {
+            break;
+        }
+        pos = afterWs;
+        remaining--;
+    }
+
+    return pos;
+}
+
+function countRemainingWords(text: string, from: number): number {
+    if (from >= text.length) return 0;
+    const tail = text.slice(from).trim();
+    if (!tail) return 0;
+    return tail.split(/\s+/).length;
+}
+
+/**
+ * Silky 60/120fps word-boundary streaming renderer.
+ * Advances whole words at a fluid, velocity-smoothed cadence and pairs with
+ * `AgentMarkdownMessage` (`streaming={true}`) so each newly revealed word softly
+ * fades in without typewriter jitter or a blinking block cursor.
  */
 export function SmoothStreamingReply({
     text,
+    isDone = false,
+    onCatchUp,
     render,
 }: {
     text: string;
-    render: (visibleText: string) => ReactNode;
+    isDone?: boolean;
+    onCatchUp?: () => void;
+    render: (visibleText: string, streaming: boolean) => ReactNode;
 }) {
     const [visibleLen, setVisibleLen] = useState(0);
     const targetRef = useRef(text);
+    const isDoneRef = useRef(isDone);
+    const onCatchUpRef = useRef(onCatchUp);
+    const caughtUpFiredRef = useRef(false);
+    const wordBudgetRef = useRef(0);
 
     useEffect(() => {
         targetRef.current = text;
     }, [text]);
 
     useEffect(() => {
+        isDoneRef.current = isDone;
+    }, [isDone]);
+
+    useEffect(() => {
+        onCatchUpRef.current = onCatchUp;
+    }, [onCatchUp]);
+
+    useEffect(() => {
         let rafId = 0;
         let lastTime = performance.now();
 
         const tick = (now: number) => {
-            const dt = Math.max(8, Math.min(60, now - lastTime));
+            const dt = Math.max(4, Math.min(50, now - lastTime));
             lastTime = now;
+
             setVisibleLen((prev) => {
-                const target = targetRef.current.length;
-                if (prev >= target) return target;
-                const backlog = target - prev;
-                const charsPerMs = backlog > 180 ? 0.34 : backlog > 70 ? 0.22 : 0.16;
-                const step = Math.max(1, Math.round(dt * charsPerMs));
-                return Math.min(target, prev + step);
+                const full = targetRef.current;
+                const done = isDoneRef.current;
+                if (prev >= full.length) {
+                    if (done && !caughtUpFiredRef.current) {
+                        caughtUpFiredRef.current = true;
+                        queueMicrotask(() => onCatchUpRef.current?.());
+                    }
+                    return full.length;
+                }
+
+                const remWords = countRemainingWords(full, prev);
+                // Smoothly scale reveal cadence to backlog; glide swiftly to completion once done.
+                const wordsPerSec = done
+                    ? Math.max(110, remWords * 7)
+                    : remWords > 36
+                      ? 88
+                      : remWords > 16
+                        ? 54
+                        : remWords > 6
+                          ? 34
+                          : 22;
+
+                wordBudgetRef.current = Math.min(18, wordBudgetRef.current + (dt / 1000) * wordsPerSec);
+                const wholeWords = Math.floor(wordBudgetRef.current);
+                if (wholeWords <= 0) {
+                    return prev;
+                }
+
+                const nextPos = advanceWordBoundaries(full, prev, wholeWords, done);
+                if (nextPos === prev) {
+                    return prev;
+                }
+                wordBudgetRef.current -= wholeWords;
+
+                if (done && nextPos >= full.length && !caughtUpFiredRef.current) {
+                    caughtUpFiredRef.current = true;
+                    queueMicrotask(() => onCatchUpRef.current?.());
+                }
+                return nextPos;
             });
+
             rafId = window.requestAnimationFrame(tick);
         };
 
@@ -359,13 +469,6 @@ export function SmoothStreamingReply({
     const slice = text.slice(0, visibleLen);
     if (!slice) return null;
 
-    return (
-        <div className="relative">
-            {render(slice)}
-            <span
-                aria-hidden="true"
-                className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-xs bg-[var(--accent)]/80"
-            />
-        </div>
-    );
+    const stillStreaming = !isDone || visibleLen < text.length;
+    return <div className="relative">{render(slice, stillStreaming)}</div>;
 }
