@@ -148,13 +148,136 @@ function normalizeLang(raw: string): string {
         py: "python",
         conf: "nginx",
         md: "markdown",
+        txt: "text",
+        plain: "text",
+        plaintext: "text",
+        patch: "diff",
     };
     return aliases[clean] ?? clean;
+}
+
+function highlightMarkdownCodeLine(line: string): ReactNode {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+        return <span className="text-[var(--syntax-comment)]">{line}</span>;
+    }
+    if (/^#{1,6}\s/.test(trimmed)) {
+        return <span className="font-semibold text-[var(--syntax-type)]">{line}</span>;
+    }
+    if (trimmed.startsWith(">")) {
+        return <span className="italic text-[var(--syntax-comment)]">{line}</span>;
+    }
+    const rx = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)|^(\s*(?:[-*+]|\d+\.)\s+))/g;
+    const parts: ReactNode[] = [];
+    let last = 0;
+    let m: RegExpExecArray | null = rx.exec(line);
+    let idx = 0;
+    while (m !== null) {
+        if (m.index > last) {
+            parts.push(<span key={`mp-${idx++}`}>{line.slice(last, m.index)}</span>);
+        }
+        const tok = m[0];
+        if (m[2] !== undefined) {
+            parts.push(
+                <span key={`ml-${idx++}`} className="font-semibold text-[var(--syntax-number)]">
+                    {tok}
+                </span>,
+            );
+        } else if (tok.startsWith("`")) {
+            parts.push(
+                <span key={`mc-${idx++}`} className="text-[var(--syntax-string)]">
+                    {tok}
+                </span>,
+            );
+        } else if (tok.startsWith("**")) {
+            parts.push(
+                <span key={`mb-${idx++}`} className="font-semibold text-[var(--text-primary)]">
+                    {tok}
+                </span>,
+            );
+        } else if (tok.startsWith("[")) {
+            parts.push(
+                <span key={`mk-${idx++}`} className="text-[var(--syntax-func)]">
+                    {tok}
+                </span>,
+            );
+        } else {
+            parts.push(<span key={`mo-${idx++}`}>{tok}</span>);
+        }
+        last = m.index + tok.length;
+        m = rx.exec(line);
+    }
+    if (last < line.length) {
+        parts.push(<span key={`me-${idx}`}>{line.slice(last)}</span>);
+    }
+    return parts.length > 0 ? parts : line;
+}
+
+function highlightLogLine(line: string): ReactNode {
+    const rx = /\b(ERROR|ERR|FATAL|CRIT|CRITICAL|WARN|WARNING|INFO|DEBUG|OK)\b/g;
+    const parts: ReactNode[] = [];
+    let last = 0;
+    let m: RegExpExecArray | null = rx.exec(line);
+    let idx = 0;
+    while (m !== null) {
+        if (m.index > last) parts.push(<span key={`lp-${idx++}`}>{line.slice(last, m.index)}</span>);
+        const tok = m[0];
+        const cls =
+            tok === "ERROR" || tok === "ERR" || tok === "FATAL" || tok === "CRIT" || tok === "CRITICAL"
+                ? "font-semibold text-[var(--status-err)]"
+                : tok === "WARN" || tok === "WARNING"
+                  ? "font-semibold text-[var(--status-warn)]"
+                  : tok === "OK"
+                    ? "font-semibold text-[var(--status-ok)]"
+                    : "text-[var(--syntax-func)]";
+        parts.push(
+            <span key={`lt-${idx++}`} className={cls}>
+                {tok}
+            </span>,
+        );
+        last = m.index + tok.length;
+        m = rx.exec(line);
+    }
+    if (last < line.length) parts.push(<span key={`le-${idx}`}>{line.slice(last)}</span>);
+    return parts.length > 0 ? parts : line;
 }
 
 function highlightCodeLine(line: string, lang: string): ReactNode {
     const trimmed = line.trim();
     if (!trimmed) return " ";
+
+    if (lang === "diff") {
+        if (line.startsWith("+") && !line.startsWith("+++")) {
+            return (
+                <span className="block -mx-3.5 bg-[var(--status-ok-bg)]/45 px-3.5 text-[var(--status-ok)]">
+                    {line}
+                </span>
+            );
+        }
+        if (line.startsWith("-") && !line.startsWith("---")) {
+            return (
+                <span className="block -mx-3.5 bg-[var(--status-err-bg)]/45 px-3.5 text-[var(--status-err)]">
+                    {line}
+                </span>
+            );
+        }
+        if (line.startsWith("@@") || line.startsWith("+++") || line.startsWith("---")) {
+            return <span className="font-semibold text-[var(--accent)]">{line}</span>;
+        }
+        return <span className="text-[var(--text-secondary)]">{line}</span>;
+    }
+
+    if (lang === "markdown") {
+        return highlightMarkdownCodeLine(line);
+    }
+
+    if (lang === "text" || lang === "output") {
+        return line;
+    }
+
+    if (lang === "log") {
+        return highlightLogLine(line);
+    }
 
     const isHashCommentLang = ![
         "rust",
@@ -507,16 +630,45 @@ function parseMarkdownBlocks(raw: string): Block[] {
             continue;
         }
 
-        // Fenced code block
-        if (trimmed.startsWith("```")) {
-            const lang = trimmed.slice(3).trim();
+        // Fenced code block (CommonMark-aware fence lengths + nested inner ```lang fences)
+        const openFence = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+        if (openFence) {
+            const fenceToken = openFence[1] ?? "```";
+            const fenceChar = fenceToken[0] ?? "`";
+            const fenceLen = fenceToken.length;
+            const lang = (openFence[2] ?? "").trim();
             const codeLines: string[] = [];
+            let nestedDepth = 0;
             i++;
-            while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
-                codeLines.push(lines[i] ?? "");
+            while (i < lines.length) {
+                const rawLine = lines[i] ?? "";
+                const curTrim = rawLine.trim();
+                const innerFence = /^(`{3,}|~{3,})(.*)$/.exec(curTrim);
+                if (innerFence && (innerFence[1] ?? "")[0] === fenceChar) {
+                    const innerLen = (innerFence[1] ?? "").length;
+                    const innerInfo = (innerFence[2] ?? "").trim();
+                    if (innerInfo.length > 0 && fenceChar === "`") {
+                        // Opening of a nested fenced snippet inside e.g. ```markdown
+                        nestedDepth++;
+                        codeLines.push(rawLine);
+                        i++;
+                        continue;
+                    }
+                    if (innerInfo.length === 0 && nestedDepth > 0 && innerLen <= fenceLen) {
+                        // Closing of the nested fenced snippet
+                        nestedDepth--;
+                        codeLines.push(rawLine);
+                        i++;
+                        continue;
+                    }
+                    if (innerInfo.length === 0 && innerLen >= fenceLen) {
+                        i++;
+                        break;
+                    }
+                }
+                codeLines.push(rawLine);
                 i++;
             }
-            if (i < lines.length) i++;
             blocks.push({ kind: "code", lang, code: codeLines.join("\n") });
             continue;
         }

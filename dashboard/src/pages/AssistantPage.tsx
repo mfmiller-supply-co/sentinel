@@ -1904,9 +1904,6 @@ export function AssistantPage() {
                                                                 traces={m.tool_calls}
                                                                 messageId={m.id}
                                                                 dockedApprovals
-                                                                onOpenApprovalTray={() =>
-                                                                    setDismissedApprovalKey(null)
-                                                                }
                                                                 onOpenMemory={() => setMemoryOpen(true)}
                                                                 onApproved={() => {
                                                                     void qc.invalidateQueries({
@@ -2083,6 +2080,7 @@ export function AssistantPage() {
                                                     {liveStream.completedTraces.length > 0 && (
                                                         <AssistantRichCards
                                                             traces={liveStream.completedTraces}
+                                                            dockedApprovals
                                                             onOpenMemory={() => setMemoryOpen(true)}
                                                         />
                                                     )}

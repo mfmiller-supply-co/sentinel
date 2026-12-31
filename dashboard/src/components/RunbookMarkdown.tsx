@@ -49,8 +49,38 @@ function isRelativeMarkdownHref(href: string): boolean {
 }
 
 function highlightCodeLine(line: string, lang: string): ReactNode {
+    const norm = lang.trim().toLowerCase();
     const trimmed = line.trim();
-    if (trimmed.startsWith("#") || trimmed.startsWith("//") || (lang === "sql" && trimmed.startsWith("--"))) {
+    if (!trimmed) return " ";
+
+    if (norm === "diff" || norm === "patch") {
+        if (line.startsWith("+") && !line.startsWith("+++")) {
+            return <span className="text-[var(--status-ok)]">{line}</span>;
+        }
+        if (line.startsWith("-") && !line.startsWith("---")) {
+            return <span className="text-[var(--status-err)]">{line}</span>;
+        }
+        if (line.startsWith("@@") || line.startsWith("+++") || line.startsWith("---")) {
+            return <span className="font-semibold text-[var(--accent)]">{line}</span>;
+        }
+        return <span className="text-[var(--text-secondary)]">{line}</span>;
+    }
+
+    if (norm === "text" || norm === "txt" || norm === "plain" || norm === "plaintext") {
+        return line;
+    }
+
+    if (norm === "md" || norm === "markdown") {
+        if (/^#{1,6}\s/.test(trimmed)) {
+            return <span className="font-semibold text-[var(--syntax-type)]">{line}</span>;
+        }
+        if (trimmed.startsWith(">") || /^(?:`{3,}|~{3,})/.test(trimmed)) {
+            return <span className="italic text-[var(--syntax-comment)]">{line}</span>;
+        }
+        return line;
+    }
+
+    if (trimmed.startsWith("#") || trimmed.startsWith("//") || (norm === "sql" && trimmed.startsWith("--"))) {
         return <span className="text-[var(--syntax-comment)]">{line}</span>;
     }
 

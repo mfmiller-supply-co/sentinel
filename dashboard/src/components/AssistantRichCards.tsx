@@ -32,7 +32,6 @@ import {
     Plus,
     Power,
     QrCode,
-    ShieldCheck,
     Snowflake,
     Sparkles,
     Sun,
@@ -1777,14 +1776,12 @@ export function AssistantRichCards({
     traces,
     messageId,
     dockedApprovals = false,
-    onOpenApprovalTray,
     onOpenMemory,
     onApproved,
 }: {
     traces: AiToolTrace[];
     messageId?: string;
     dockedApprovals?: boolean;
-    onOpenApprovalTray?: () => void;
     onOpenMemory: () => void;
     onApproved?: () => void;
 }) {
@@ -1799,31 +1796,14 @@ export function AssistantRichCards({
         if (isRealToolError(tr) || !tr.result) return;
         const r = tr.result;
 
-        // When the full-page docked Approval Tray handles confirmations right off the chat bar,
-        // keep the chat thread whisper-quiet with a sleek 1-line status pill instead of bulky cards.
+        // When the full-page docked Approval Tray handles confirmations right above the composer,
+        // omit duplicate inline approval cards/buttons inside the chat thread completely.
         if (dockedApprovals && isPendingApprovalTrace(tr)) {
-            const label =
-                tr.tool === "runbook_upsert"
-                    ? `${r.is_update === true ? "Update" : "Create"} “${String(r.title ?? r.slug ?? "Runbook page")}”`
-                    : String(r.summary ?? tr.summary ?? tr.tool.replace(/_/g, " "));
-            cards.push(
-                <HapticTapButton
-                    key={`dock-pend-${idx}`}
-                    scrollSafe
-                    hapticStyle="light"
-                    onClick={() => onOpenApprovalTray?.()}
-                    className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/35 px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)]"
-                >
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate">{label}</span>
-                    <span className="shrink-0 font-semibold text-[var(--accent)]">Review</span>
-                </HapticTapButton>,
-            );
             return;
         }
 
         // Interactive Runbook Update / Proposal Card (inline when not docked; compact saved pill when already saved!)
-        if (tr.tool === "runbook_upsert") {
+        if (tr.tool === "runbook_upsert" || tr.tool === "propose_runbook_patch") {
             if (dockedApprovals && r.ok === true) {
                 const slug = typeof r.slug === "string" && r.slug ? r.slug : "home";
                 const title = typeof r.title === "string" && r.title ? r.title : slug;
@@ -1839,6 +1819,9 @@ export function AssistantRichCards({
                         <ExternalLink className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
                     </Link>,
                 );
+                return;
+            }
+            if (tr.tool === "propose_runbook_patch") {
                 return;
             }
             cards.push(

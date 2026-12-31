@@ -90,6 +90,12 @@
     --status-err-bg: rgba(157, 0, 6, 0.12);
     --status-info: #076678;
     --status-info-bg: rgba(7, 102, 120, 0.12);
+    --syntax-keyword: #8f3f71;
+    --syntax-string: #5f5c08;
+    --syntax-number: #af3a03;
+    --syntax-comment: #665c54;
+    --syntax-func: #076678;
+    --syntax-type: #8f5600;
     --qr-plate: var(--bg-elevated);
     --qr-ink: var(--text-primary);
     --qr-finder: color-mix(in srgb, var(--accent) 78%, var(--text-primary));
