@@ -1,0 +1,23 @@
+[Unit]
+Description=Sentinel TV 4K60 Intermission Kiosk (Cage Wayland + WPE-WebKit cog)
+After=network-online.target sentinel-tv-node.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel-tv
+Group=video
+SupplementaryGroups=render input
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+EnvironmentFile=/etc/sentinel-tv/kiosk.env
+# kiosk.env sets SENTINEL_TV_CANVAS_URL=http://<sentinel-core-host>:8443/tv/<room-slug>
+# Page stays continuously pre-warmed via SSE so HDMI 2 flips active with zero loading flash.
+ExecStart=/usr/bin/cage -s -- /usr/bin/cog --platform=wl --enable-webgl=false --bg-color=#080a09 ${SENTINEL_TV_CANVAS_URL}
+Restart=always
+RestartSec=5
+MemoryHigh=512M
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

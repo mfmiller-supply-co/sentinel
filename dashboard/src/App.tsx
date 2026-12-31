@@ -119,6 +119,9 @@ const GuestPortalPage = lazyRoute(() =>
 const StatusBoardPage = lazyRoute(() =>
     import("./pages/StatusBoardPage").then((m) => ({ default: m.StatusBoardPage })),
 );
+const TvCanvasPage = lazyRoute(() =>
+    import("./pages/TvCanvasPage").then((m) => ({ default: m.TvCanvasPage })),
+);
 const EnrollDevicePage = lazyRoute(() =>
     import("./pages/EnrollDevicePage").then((m) => ({ default: m.EnrollDevicePage })),
 );
@@ -809,6 +812,7 @@ export function App() {
     const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
     const isGuestPortalRoute = pathname === "/guest" || pathname.startsWith("/guest/");
     const isStatusBoardRoute = pathname === "/status" || pathname.startsWith("/status/");
+    const tvRoomMatch = pathname.match(/^\/tv\/([^/]+)\/?$/);
     const isEnrollRoute = pathname === "/enroll" || pathname.startsWith("/enroll/");
     const isAccessDeniedRoute = pathname === "/access-denied" || pathname.startsWith("/access-denied/");
 
@@ -824,6 +828,14 @@ export function App() {
         return (
             <StandaloneRouteShell>
                 <StatusBoardPage />
+            </StandaloneRouteShell>
+        );
+    }
+
+    if (tvRoomMatch && tvRoomMatch[1]) {
+        return (
+            <StandaloneRouteShell>
+                <TvCanvasPage roomSlug={decodeURIComponent(tvRoomMatch[1])} />
             </StandaloneRouteShell>
         );
     }

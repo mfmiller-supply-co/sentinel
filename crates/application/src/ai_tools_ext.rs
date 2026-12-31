@@ -1639,6 +1639,169 @@ impl AppService {
                 }
             }
 
+            "get_tv_status" => {
+                let room_q = args
+                    .get("room")
+                    .or_else(|| args.get("room_slug"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                match self.list_tv_rooms(actor).await {
+                    Ok(mut rooms) => {
+                        if let Some(ref q) = room_q {
+                            rooms.retain(|r| {
+                                r.room_slug.contains(q)
+                                    || r.display_name.to_ascii_lowercase().contains(q)
+                            });
+                        }
+                        let profiles = self.ensure_and_list_tv_profiles().await.unwrap_or_default();
+                        json!({
+                            "ok": true,
+                            "rooms": rooms,
+                            "available_profiles": profiles.iter().map(|p| json!({
+                                "id": p.id,
+                                "name": p.name,
+                                "action_mode": p.action_mode,
+                                "intermission_layout": p.intermission_layout,
+                                "enabled": p.enabled,
+                            })).collect::<Vec<_>>(),
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
+            "set_tv_profile" => {
+                let room = args
+                    .get("room")
+                    .or_else(|| args.get("room_slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("living-room")
+                    .trim();
+                let profile = args
+                    .get("profile")
+                    .or_else(|| args.get("profile_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if profile.is_empty() {
+                    return Some(json!({ "error": "profile (name, id, or layout) is required." }));
+                }
+                if (!allow_auto_mutate && !explicit_approval)
+                    || !actor.has_scope(PermissionScope::Control)
+                {
+                    return Some(json!({
+                        "pending_approval": true,
+                        "tool_name": "set_tv_profile",
+                        "arguments": { "room": room, "profile": profile },
+                        "summary": format!("Set TV profile for '{room}' to '{profile}'"),
+                    }));
+                }
+                match self.assign_tv_room_profile(actor, room, profile).await {
+                    Ok(saved) => json!({
+                        "ok": true,
+                        "room_slug": room,
+                        "profile": saved,
+                    }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
+            "control_tv_intermission" => {
+                let room = args
+                    .get("room")
+                    .or_else(|| args.get("room_slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("living-room")
+                    .trim();
+                let act_raw = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("return_to_tv")
+                    .trim()
+                    .to_ascii_lowercase();
+                let minutes = args
+                    .get("minutes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(120)
+                    .clamp(5, 720) as u32;
+                let jumps = args
+                    .get("jumps")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 10) as u32;
+                let action = match act_raw.as_str() {
+                    "return_to_tv" | "return" => tv_protocol::TvOverrideAction::ReturnToTv,
+                    "force_intermission" | "intermission" => {
+                        tv_protocol::TvOverrideAction::ForceIntermission
+                    }
+                    "snooze" => tv_protocol::TvOverrideAction::Snooze { minutes },
+                    "clear_snooze" | "unsnooze" | "resume" => {
+                        tv_protocol::TvOverrideAction::ClearSnooze
+                    }
+                    "not_an_ad" | "false_positive" => {
+                        tv_protocol::TvOverrideAction::MarkFalsePositive
+                    }
+                    "auto_skip" | "skip" => tv_protocol::TvOverrideAction::AutoSkipStep { jumps },
+                    other => {
+                        return Some(json!({
+                            "error": format!("Unsupported TV intermission action '{other}'")
+                        }));
+                    }
+                };
+                if (!allow_auto_mutate && !explicit_approval)
+                    || !actor.has_scope(PermissionScope::Control)
+                {
+                    return Some(json!({
+                        "pending_approval": true,
+                        "tool_name": "control_tv_intermission",
+                        "arguments": { "room": room, "action": act_raw, "minutes": minutes },
+                        "summary": format!("Run '{act_raw}' on TV room '{room}'"),
+                    }));
+                }
+                match self.trigger_tv_override(actor, room, action).await {
+                    Ok(res) => json!({ "ok": true, "result": res }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
+            "mark_tv_commercial" => {
+                let room = args
+                    .get("room")
+                    .or_else(|| args.get("room_slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("living-room")
+                    .trim();
+                let seconds = args
+                    .get("seconds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(2, 15) as u32;
+                let label = args
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if (!allow_auto_mutate && !explicit_approval)
+                    || !actor.has_scope(PermissionScope::Control)
+                {
+                    return Some(json!({
+                        "pending_approval": true,
+                        "tool_name": "mark_tv_commercial",
+                        "arguments": { "room": room, "seconds": seconds, "label": label },
+                        "summary": format!("Learn last {seconds}s in '{room}' as a shared commercial fingerprint"),
+                    }));
+                }
+                let action = tv_protocol::TvOverrideAction::MarkLastSecondsAsCommercial {
+                    seconds,
+                    label,
+                };
+                match self.trigger_tv_override(actor, room, action).await {
+                    Ok(res) => json!({ "ok": true, "result": res }),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+
             _ => return None,
         };
         Some(out)
@@ -1876,6 +2039,58 @@ pub fn extended_tool_definitions() -> Vec<Value> {
                     "g": { "type": "integer" },
                     "b": { "type": "integer" },
                     "brightness": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_tv_status",
+            "description": "Inspect Sentinel TV rooms: live commercial detection state, active HDMI input, detected show/game, assigned intermission profile, snooze/movie-night dormant status, and available profiles.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "room": { "type": "string", "description": "Optional room slug or display name filter" }
+                }
+            }
+        }),
+        json!({
+            "name": "set_tv_profile",
+            "description": "Assign a Sentinel TV show/intermission profile (e.g. PGA Tour Leaderboard, Sports Gamecast, Calm Ambient House, or Bypass) to a room.",
+            "parameters": {
+                "type": "object",
+                "required": ["room", "profile"],
+                "properties": {
+                    "room": { "type": "string", "description": "Room slug (e.g. 'living-room')" },
+                    "profile": { "type": "string", "description": "Profile ID, name, or intermission layout" }
+                }
+            }
+        }),
+        json!({
+            "name": "control_tv_intermission",
+            "description": "Send an immediate TV intermission override: return_to_tv, force_intermission, snooze (movie night), clear_snooze, false_positive (Not an Ad), or auto_skip (+15s BLE HID jump).",
+            "parameters": {
+                "type": "object",
+                "required": ["room", "action"],
+                "properties": {
+                    "room": { "type": "string", "description": "Room slug" },
+                    "action": {
+                        "type": "string",
+                        "enum": ["return_to_tv", "force_intermission", "snooze", "clear_snooze", "false_positive", "auto_skip"]
+                    },
+                    "minutes": { "type": "integer", "description": "Snooze duration in minutes (default 120)" },
+                    "jumps": { "type": "integer", "description": "Number of +15s skip pulses for auto_skip (default 1)" }
+                }
+            }
+        }),
+        json!({
+            "name": "mark_tv_commercial",
+            "description": "Retroactively fingerprint the last N seconds (default 5s) of audio in a TV room as a commercial and sync it across every TV in the house.",
+            "parameters": {
+                "type": "object",
+                "required": ["room"],
+                "properties": {
+                    "room": { "type": "string", "description": "Room slug" },
+                    "seconds": { "type": "integer", "description": "Trailing seconds from the 15s PCM ring buffer (2-15, default 5)" },
+                    "label": { "type": "string", "description": "Optional human-readable label for the commercial" }
                 }
             }
         }),

@@ -1166,6 +1166,66 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    tv_nodes (id) {
+        id -> Text,
+        room_slug -> Text,
+        display_name -> Text,
+        hdmi_primary_phys_addr -> Text,
+        hdmi_intermission_phys_addr -> Text,
+        tv_driver -> Text,
+        tv_ip -> Nullable<Text>,
+        infer_url -> Nullable<Text>,
+        status -> Text,
+        active_state -> Text,
+        detected_program_json -> Nullable<Text>,
+        active_profile_id -> Nullable<Text>,
+        snoozed_until -> Nullable<Text>,
+        last_seen_at -> Text,
+    }
+}
+
+diesel::table! {
+    tv_show_profiles (id) {
+        id -> Text,
+        name -> Text,
+        priority -> Integer,
+        match_rules_json -> Text,
+        action_mode -> Text,
+        intermission_layout -> Text,
+        lighting_scene_on_ad -> Nullable<Text>,
+        auto_skip_max_jumps -> Integer,
+        enabled -> Integer,
+    }
+}
+
+diesel::table! {
+    tv_ad_fingerprints (id) {
+        id -> Text,
+        hash_blob -> Binary,
+        label -> Text,
+        source_room -> Text,
+        hit_count -> BigInt,
+        last_matched_at -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    tv_events (id) {
+        id -> Text,
+        node_id -> Text,
+        room_slug -> Text,
+        event_type -> Text,
+        from_state -> Nullable<Text>,
+        to_state -> Nullable<Text>,
+        reason -> Text,
+        confidence -> Double,
+        payload_json -> Text,
+        created_at -> Text,
+    }
+}
+
 diesel::joinable!(uptime_checks -> uptime_monitors (monitor_id));
 diesel::joinable!(ai_chat_summaries -> ai_chat_sessions (session_id));
 
@@ -1239,4 +1299,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_triage_briefs,
     ai_actor_preferences,
     ai_runbook_patch_revisions,
+    tv_nodes,
+    tv_show_profiles,
+    tv_ad_fingerprints,
+    tv_events,
 );

@@ -1,0 +1,44 @@
+# Runtime configuration for sentinel-tv-node (Raspberry Pi 4 / Linux aarch64 or macOS).
+# Zero hardcoded personal IPs or hostnames: fill in your LAN values at deploy time.
+# Prefer setting SENTINEL_TV_TOKEN via systemd EnvironmentFile (/etc/sentinel-tv/node.env).
+
+node_id = "tv-node-living-room"
+room_slug = "living-room"
+display_name = "Living Room"
+
+# Authenticated WebSocket URL to Sentinel Core (override via SENTINEL_TV_CORE_WS_URL)
+core_ws_url = "ws://sentinel.lan:8443/api/v1/tv/ws"
+
+# Optional LAN inference host URL (override via SENTINEL_TV_INFER_URL)
+infer_url = "http://infer.lan:8491"
+
+# USB/I2S 2ch PCM audio capture device substring (omit for default ALSA/CoreAudio capture)
+# audio_device = "USB Audio"
+chunk_ms = 500
+
+# HDMI-CEC physical addresses (A.B.C.D)
+hdmi_primary_phys_addr = "1.0.0.0"
+hdmi_intermission_phys_addr = "2.0.0.0"
+
+# Driver: "composite" (HDMI-CEC + Samsung LAN WS), "cec", "samsung_ws", or "mock"
+tv_driver = "composite"
+cec_device = "/dev/cec0"
+
+# Optional Samsung LAN WebSocket dual-redundancy target
+# samsung_tv_host = "tv-living-room.lan"
+samsung_tv_port = 8002
+samsung_use_tls = true
+samsung_accept_invalid_certs = true
+samsung_token_path = "/var/lib/sentinel-tv/samsung-token.txt"
+
+# BlueZ adapter for native Apple TV 4K BLE HID remote (+15s Auto-Skip / Play / Pause)
+ble_adapter = "hci0"
+
+# Hard failsafe: unconditionally snap back to HDMI 1 + unmute after this many seconds
+max_commercial_secs = 270
+infer_interval_secs = 9
+
+# Default action mode before Core syncs room profile:
+# "smart_swap" | "auto_skip" | "auto_mute" | "calm_intermission" | "bypass"
+default_action_mode = "smart_swap"
+auto_skip_max_jumps = 8

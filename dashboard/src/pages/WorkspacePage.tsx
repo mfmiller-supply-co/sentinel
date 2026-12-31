@@ -36,6 +36,7 @@ import {
     type WorkspaceSection,
 } from "../api/client";
 import { DailyBriefingCard } from "../components/DailyBriefingCard";
+import { TvQuickControlCard } from "../components/tv/TvQuickControlCard";
 import { DecemberWrappedBanner } from "../components/DecemberWrappedBanner";
 import { HomeCommandBento } from "../components/HomeCommandBento";
 import { MobileThumbControlPlane } from "../components/MobileThumbControlPlane";
@@ -1602,6 +1603,7 @@ export function WorkspacePage() {
                         <DailyBriefingCard />
                         <UpcomingMaintenanceCard variant="compact" />
                     </div>
+                    <TvQuickControlCard />
                     <DecemberWrappedBanner />
                 </section>
             )}

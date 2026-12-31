@@ -14,6 +14,11 @@ members = [
     "crates/mcp",
     "crates/cli",
     "crates/server",
+    "crates/tv-protocol",
+    "crates/tv-dsp",
+    "crates/tv-hw",
+    "crates/sentinel-tv-infer",
+    "crates/sentinel-tv-node",
 ]
 
 [workspace.package]
@@ -37,6 +42,9 @@ sentinel-runtime = { path = "crates/runtime" }
 sentinel-api = { path = "crates/api" }
 sentinel-mcp = { path = "crates/mcp" }
 sentinel-cli = { path = "crates/cli" }
+tv-protocol = { path = "crates/tv-protocol" }
+tv-dsp = { path = "crates/tv-dsp" }
+tv-hw = { path = "crates/tv-hw" }
 
 # Async & networking
 tokio = { version = "1.47", features = ["full"] }

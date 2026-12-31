@@ -1,0 +1,42 @@
+/*
+ * Sentinel TV — 10-Foot 4K60 Broadcast Studio Semantic Tokens
+ * Aligned with M.F. Miller Supply Co. Dark Studio Palette ("Oiled Charcoal, Field Pine & Heritage Brass").
+ * Zero backdrop-filter on static surfaces; WCAG 2.2 AA contrast at 12 ft on 65" 4K displays.
+ */
+.sentinel-tv-studio {
+    --tv-bg: #080a09;
+    --tv-surface: #0f1210;
+    --tv-surface-subtle: #151a17;
+    --tv-ink: #ede9df;
+    --tv-ink-secondary: #9fa39b;
+    --tv-ink-muted: #7f857b;
+    --tv-accent: #74a988;
+    --tv-accent-fill: #1b4330;
+    --tv-accent-ink: #f2eee5;
+    --tv-accent-soft: rgba(39, 94, 67, 0.24);
+    --tv-accent-border: rgba(116, 169, 136, 0.4);
+    --tv-copper: #cf9754;
+    --tv-copper-soft: rgba(207, 151, 84, 0.14);
+    --tv-copper-border: rgba(207, 151, 84, 0.36);
+    --tv-danger: #cc726c;
+    --tv-danger-soft: rgba(204, 114, 108, 0.16);
+    --tv-border: rgba(237, 233, 223, 0.09);
+    --tv-border-strong: rgba(237, 233, 223, 0.18);
+
+    background-color: var(--tv-bg);
+    color: var(--tv-ink);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+}
+
+.sentinel-tv-card {
+    background-color: var(--tv-surface);
+    border: 1px solid var(--tv-border);
+    border-radius: 16px;
+}
+
+.sentinel-tv-card-subtle {
+    background-color: var(--tv-surface-subtle);
+    border: 1px solid var(--tv-border);
+    border-radius: 12px;
+}

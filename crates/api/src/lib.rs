@@ -20,6 +20,7 @@ mod static_assets;
 mod stats_routes;
 mod system_routes;
 mod telemetry_routes;
+mod tv_routes;
 mod twin_routes;
 mod uptime_routes;
 mod vision_routes;
@@ -704,6 +705,7 @@ pub fn build_router_with_guest_info(
 
     let nested_api = api_v1
         .merge(uptime_routes::uptime_router().with_state(state.clone()))
+        .merge(tv_routes::tv_router().with_state(state.clone()))
         .merge(house_uploads)
         .merge(twin_uploads)
         .layer(middleware::from_fn_with_state(

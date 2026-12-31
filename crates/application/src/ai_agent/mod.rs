@@ -126,6 +126,10 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "control_unifi_infrastructure" => "Controlling UniFi network infrastructure",
         "semantic_recall" => "Searching hybrid vector knowledge store",
         "run_system_backup" => "Running backup / restore drill",
+        "get_tv_status" => "Checking Sentinel TV room status & active program",
+        "set_tv_profile" => "Updating Sentinel TV show intermission profile",
+        "control_tv_intermission" => "Controlling Sentinel TV intermission",
+        "mark_tv_commercial" => "Training shared Sentinel TV ad fingerprint",
         _ => "Running Sentinel tool",
     }
 }

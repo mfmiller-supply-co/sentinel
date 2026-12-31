@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./tvCanvas.css";
 
 /*
  * Default Gruvbox Dark Medium semantic token baseline.

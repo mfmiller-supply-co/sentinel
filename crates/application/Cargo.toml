@@ -36,6 +36,7 @@ sha2 = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+tv-protocol = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }

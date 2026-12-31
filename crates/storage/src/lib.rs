@@ -10,6 +10,7 @@ pub mod pool;
 pub mod repositories;
 pub mod schema;
 pub mod stats_repo;
+pub mod tv_repo;
 pub mod uptime_repo;
 pub mod vector_repo;
 
@@ -48,6 +49,10 @@ pub use repositories::{
 pub use stats_repo::{
     ClimateStats, DailyStatPoint, DayHighlight, HourlyRhythmPoint, HouseholdStatsReport,
     LightingStats, NetworkStats, RankedEntity, SecurityStats, WrappedHighlight, WrappedSummary,
+};
+pub use tv_repo::{
+    MAX_TV_AD_FINGERPRINTS, TV_EVENTS_RETENTION_DAYS, TvAdFingerprintRecord, TvEventRecord,
+    TvNodeRecord, TvShowProfileRecord, pack_hashes_blob, unpack_hashes_blob,
 };
 pub use uptime_repo::{NewUptimeCheck, UptimeCheckRecord, UptimeMonitorRecord, UptimeWindowStats};
 pub use vector_repo::{

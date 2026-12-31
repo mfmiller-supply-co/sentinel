@@ -96,6 +96,7 @@ pub struct AppService {
     pub(super) webauthn_challenges: Arc<WebAuthnChallengeStore>,
     pub(super) push_http: reqwest::Client,
     pub(super) weather: Arc<WeatherProvider>,
+    pub(super) tv: crate::tv::TvOrchestrator,
 }
 
 impl AppService {
@@ -135,6 +136,7 @@ impl AppService {
             webauthn_challenges: Arc::new(WebAuthnChallengeStore::default()),
             push_http,
             weather,
+            tv: crate::tv::TvOrchestrator::new(),
         }
     }
 
@@ -176,6 +178,11 @@ impl AppService {
     #[must_use]
     pub fn events(&self) -> &EventBus {
         &self.events
+    }
+
+    #[must_use]
+    pub fn tv(&self) -> &crate::tv::TvOrchestrator {
+        &self.tv
     }
 
     #[must_use]

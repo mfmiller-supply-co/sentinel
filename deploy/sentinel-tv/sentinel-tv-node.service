@@ -1,0 +1,25 @@
+[Unit]
+Description=Sentinel TV Edge Node (Pure-Rust DSP, HDMI-CEC, Samsung WS, Apple TV BLE HID)
+After=network-online.target sound.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel-tv
+Group=audio
+SupplementaryGroups=video bluetooth
+EnvironmentFile=-/etc/sentinel-tv/node.env
+ExecStart=/usr/local/bin/sentinel-tv-node --config /etc/sentinel-tv/node.toml
+Restart=always
+RestartSec=3
+MemoryHigh=128M
+MemoryMax=256M
+CPUQuota=50%
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sentinel-tv
+DeviceAllow=/dev/cec0 rw
+DeviceAllow=/dev/snd rw
+
+[Install]
+WantedBy=multi-user.target

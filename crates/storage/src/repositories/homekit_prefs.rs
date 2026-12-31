@@ -326,6 +326,8 @@ impl Store {
         let audit_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(audit_days.max(1)));
         let noisy_telemetry_cutoff = fmt_dt(Utc::now() - chrono::Duration::hours(1));
         let obs_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(90));
+        let tv_events_cutoff =
+            fmt_dt(Utc::now() - chrono::Duration::days(crate::tv_repo::TV_EVENTS_RETENTION_DAYS));
         let now = Utc::now();
         self.db
             .run(move |conn| {
@@ -346,6 +348,11 @@ impl Store {
                 let _ = diesel::delete(
                     crate::schema::house_observations::table
                         .filter(crate::schema::house_observations::observed_at.lt(&obs_cutoff)),
+                )
+                .execute(conn);
+                let _ = diesel::delete(
+                    crate::schema::tv_events::table
+                        .filter(crate::schema::tv_events::created_at.lt(&tv_events_cutoff)),
                 )
                 .execute(conn);
                 // Roll `raw` (>7d) -> `5m`, `5m` (>90d) -> `1h`, and prune `1h` (>365d)

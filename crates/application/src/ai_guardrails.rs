@@ -102,7 +102,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "proxmox_cluster_status"
         | "correlate_household_timeline"
         | "draft_automation_rule"
-        | "semantic_recall" => Some(ToolRiskClass::ReadOnly),
+        | "semantic_recall"
+        | "get_tv_status" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
         "control_lights"
@@ -123,7 +124,10 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "control_hatch"
         | "manage_launcher_app"
         | "trigger_discovery_scan"
-        | "save_upload_to_house_registry" => Some(ToolRiskClass::SafeReversibleMutation),
+        | "save_upload_to_house_registry"
+        | "set_tv_profile"
+        | "control_tv_intermission"
+        | "mark_tv_commercial" => Some(ToolRiskClass::SafeReversibleMutation),
 
         // ── High-Impact / Always-Confirmed Mutations ──
         "create_unified_scene"

@@ -1,0 +1,25 @@
+[Unit]
+Description=Sentinel TV Local LAN Speech-to-Text & Commercial Cue Inference Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel-tv
+EnvironmentFile=-/etc/sentinel-tv/infer.env
+# infer.env configures:
+#   SENTINEL_TV_INFER_BIND=0.0.0.0:8491
+#   SENTINEL_TV_INFER_MODEL=/var/lib/sentinel-tv/models/ggml-small.en.bin
+#   SENTINEL_TV_INFER_MAX_CONCURRENCY=4
+#   SENTINEL_TV_INFER_THREADS=4
+ExecStart=/usr/local/bin/sentinel-tv-infer
+Restart=always
+RestartSec=3
+MemoryHigh=4G
+MemoryMax=6G
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/sentinel-tv/models
+
+[Install]
+WantedBy=multi-user.target
