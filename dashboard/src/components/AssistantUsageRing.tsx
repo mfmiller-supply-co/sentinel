@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Activity,
     AlertTriangle,
@@ -60,6 +60,7 @@ export function AssistantUsageRing({
     onOpenBrain,
     onNewChat,
 }: AssistantUsageRingProps) {
+    const qc = useQueryClient();
     const [open, setOpen] = useState(false);
 
     const handleClose = useCallback(() => {
@@ -88,6 +89,21 @@ export function AssistantUsageRing({
         staleTime: 10_000,
         refetchInterval: open ? 8_000 : false,
         retry: false,
+    });
+
+    const { data: personaData } = useQuery({
+        queryKey: ["ai-actor-persona"],
+        queryFn: () => aiKnowledgeApi.getPersona(),
+        staleTime: 30_000,
+        retry: false,
+    });
+
+    const personaMut = useMutation({
+        mutationFn: (persona: "operator" | "household") => aiKnowledgeApi.setPersona(persona),
+        onSuccess: (next) => {
+            qc.setQueryData(["ai-actor-persona"], next);
+            void qc.invalidateQueries({ queryKey: ["ai-prompt-preview"] });
+        },
     });
 
     const { data: promptPreview } = useQuery({
@@ -203,6 +219,44 @@ export function AssistantUsageRing({
 
     const insightsContent = (closeAction: () => void) => (
         <div className="space-y-3">
+            {/* Passkey-Aware Assistant Persona Switcher (Operator SRE vs Calm Household Mode) */}
+            {personaData && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 px-2.5 py-2">
+                    <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                            Assistant Persona
+                        </div>
+                        <div className="truncate text-[10px] text-[var(--text-muted)]">
+                            {personaData.persona === "household"
+                                ? "Plain-English concierge (hides server internals)"
+                                : "Full SRE & Home Architect diagnostics"}
+                        </div>
+                    </div>
+                    <div className="inline-flex shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
+                        {(
+                            [
+                                { id: "operator", label: "Operator" },
+                                { id: "household", label: "Household" },
+                            ] as const
+                        ).map((opt) => (
+                            <HapticTapButton
+                                key={opt.id}
+                                hapticStyle="light"
+                                disabled={personaMut.isPending}
+                                onClick={() => personaMut.mutate(opt.id)}
+                                className={`cursor-pointer rounded-md px-2 py-0.5 font-semibold transition ${
+                                    personaData.persona === opt.id
+                                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {opt.label}
+                            </HapticTapButton>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {/* Context Window Bar */}
             <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 p-2.5">
                 <div className="flex items-baseline justify-between gap-2">

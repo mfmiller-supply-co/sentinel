@@ -1,0 +1,2017 @@
+//! Closed-Loop Autonomous Household & SRE Agent Operations:
+//! 1. Persisted Tier-1 pending approvals (`ai_pending_actions`) with expiry & `audit_records` trail
+//! 2. Grafana Loki log-volume anomaly detector (`>5x` 15m vs 1h baseline spikes)
+//! 3. Self-healing Runbook unified Markdown diff patcher (`propose_runbook_patch`) + immediate RAG re-index
+//! 4. Cross-modal "What Happened?" timeline synthesizer (`correlate_household_timeline`)
+//! 5. Natural-language -> deterministic Rust automation rule compiler (`draft_automation_rule` / `activate_automation_rule`)
+//! 6. Event-driven read-only autonomous triage runner (`ai_triage_briefs`) with strict cooldown & budget caps
+//! 7. Passkey-aware assistant persona resolution (`operator` vs `household`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use sentinel_core::{
+    ActorContext, AutomationAction, AutomationDefinition, AutomationTrigger, CorrelationId,
+    DomainError, DomainResult, ExecutionPolicy, FailurePolicy, PermissionScope,
+};
+use sentinel_storage::{
+    AiActorPreferenceRecord, AiPendingActionRecord, AiTriageBriefRecord, AuditRecord,
+    NewAiPendingAction, NewAiTriageBrief,
+};
+
+use crate::AppService;
+use crate::ExecuteAgentActionRequest;
+use crate::pwa_service::PushNotificationPayload;
+
+pub const DEFAULT_PENDING_ACTION_TTL_SECS: i64 = 900; // 15 minutes
+pub const TRIAGE_COOLDOWN_MINUTES: i64 = 30;
+pub const TRIAGE_MAX_DAILY_RUNS: i64 = 24;
+
+// ── Public DTOs ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LokiVolumeStreamAnomaly {
+    pub host: String,
+    pub job: String,
+    pub unit: String,
+    pub current_15m: f64,
+    pub baseline_15m_avg: f64,
+    pub spike_ratio: f64,
+    pub is_spike: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LokiVolumeAnomaliesResult {
+    pub ok: bool,
+    pub available: bool,
+    pub loki_url: Option<String>,
+    pub window_mins: u64,
+    pub baseline_mins: u64,
+    pub spike_threshold: f64,
+    pub anomaly_count: usize,
+    pub anomalies: Vec<LokiVolumeStreamAnomaly>,
+    pub top_streams: Vec<LokiVolumeStreamAnomaly>,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TimelineEventItem {
+    pub timestamp: DateTime<Utc>,
+    /// `"camera"` | `"presence"` | `"device"` | `"infra"`
+    pub category: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TimelineSynthesisResult {
+    pub ok: bool,
+    pub window_label: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub total_events: usize,
+    pub counts_by_category: BTreeMap<String, usize>,
+    pub events: Vec<TimelineEventItem>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ActorPersonaResponse {
+    pub actor_id: String,
+    /// `"operator"` | `"household"`
+    pub persona: String,
+    pub is_override: bool,
+    pub default_persona: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateActorPersonaRequest {
+    pub persona: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct DenyPendingActionRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateTriageBriefStatusRequest {
+    /// `"open"` | `"acknowledged"` | `"dismissed"`
+    pub status: String,
+}
+
+// ── Unified Markdown Diff Engine ─────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunbookPatchEdit {
+    pub find: String,
+    pub replace: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnifiedDiffSummary {
+    pub unified_diff: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    pub unchanged: bool,
+}
+
+/// Applies targeted `find -> replace` hunks cleanly against a Markdown document.
+pub fn apply_runbook_patch_edits(
+    original: &str,
+    edits: &[RunbookPatchEdit],
+) -> Result<String, String> {
+    if edits.is_empty() {
+        return Err("Provide at least one edit hunk or a proposed_body.".into());
+    }
+    let mut current = original.to_string();
+    for (idx, edit) in edits.iter().enumerate() {
+        if edit.find.is_empty() {
+            return Err(format!("Edit #{} has an empty 'find' string.", idx + 1));
+        }
+        if !current.contains(&edit.find) {
+            let preview: String = edit.find.chars().take(64).collect();
+            return Err(format!(
+                "Edit #{} could not match target text {:?} in the current Runbook page.",
+                idx + 1,
+                preview
+            ));
+        }
+        current = current.replacen(&edit.find, &edit.replace, 1);
+    }
+    Ok(current)
+}
+
+/// Computes a clean line-based unified diff (`--- a/<file>`, `+++ b/<file>`, `@@` hunks)
+/// using LCS alignment with 2 lines of surrounding context so the UI renders an accurate diff.
+#[must_use]
+pub fn compute_unified_markdown_diff(
+    filename: &str,
+    old_text: &str,
+    new_text: &str,
+) -> UnifiedDiffSummary {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+
+    if old_lines == new_lines {
+        return UnifiedDiffSummary {
+            unified_diff: String::new(),
+            added_lines: 0,
+            removed_lines: 0,
+            unchanged: true,
+        };
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Op {
+        Eq,
+        Del,
+        Ins,
+    }
+
+    let n = old_lines.len();
+    let m = new_lines.len();
+
+    // Bound DP table memory for very large files by falling back to prefix/suffix diffing
+    let ops: Vec<(Op, usize, usize)> = if n.saturating_mul(m) <= 250_000 {
+        let mut dp = vec![vec![0u32; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                if old_lines[i] == new_lines[j] {
+                    dp[i][j] = dp[i + 1][j + 1] + 1;
+                } else {
+                    dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+                }
+            }
+        }
+        let mut seq = Vec::with_capacity(n + m);
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < n && j < m {
+            if old_lines[i] == new_lines[j] {
+                seq.push((Op::Eq, i, j));
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                seq.push((Op::Del, i, j));
+                i += 1;
+            } else {
+                seq.push((Op::Ins, i, j));
+                j += 1;
+            }
+        }
+        while i < n {
+            seq.push((Op::Del, i, j));
+            i += 1;
+        }
+        while j < m {
+            seq.push((Op::Ins, i, j));
+            j += 1;
+        }
+        seq
+    } else {
+        let mut prefix = 0usize;
+        while prefix < n && prefix < m && old_lines[prefix] == new_lines[prefix] {
+            prefix += 1;
+        }
+        let mut suffix = 0usize;
+        while suffix < (n - prefix)
+            && suffix < (m - prefix)
+            && old_lines[n - 1 - suffix] == new_lines[m - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let mut seq = Vec::with_capacity(n + m);
+        for k in 0..prefix {
+            seq.push((Op::Eq, k, k));
+        }
+        for i in prefix..(n - suffix) {
+            seq.push((Op::Del, i, prefix));
+        }
+        for j in prefix..(m - suffix) {
+            seq.push((Op::Ins, n - suffix, j));
+        }
+        for k in 0..suffix {
+            seq.push((Op::Eq, n - suffix + k, m - suffix + k));
+        }
+        seq
+    };
+
+    let mut added_lines = 0usize;
+    let mut removed_lines = 0usize;
+    for (op, _, _) in &ops {
+        match op {
+            Op::Ins => added_lines += 1,
+            Op::Del => removed_lines += 1,
+            Op::Eq => {}
+        }
+    }
+
+    // Group changed indices into hunks with 2 context lines on either side
+    let ctx = 2usize;
+    let changed_positions: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (op, _, _))| (*op != Op::Eq).then_some(idx))
+        .collect();
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for pos in changed_positions {
+        let start = pos.saturating_sub(ctx);
+        let end = (pos + ctx + 1).min(ops.len());
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            ranges.push((start, end));
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("--- a/{filename}\n+++ b/{filename}\n"));
+    for (r_start, r_end) in ranges {
+        let slice = &ops[r_start..r_end];
+        let old_start = slice.first().map_or(1, |(_, oi, _)| oi + 1);
+        let new_start = slice.first().map_or(1, |(_, _, ni)| ni + 1);
+        let old_cnt = slice.iter().filter(|(op, _, _)| *op != Op::Ins).count();
+        let new_cnt = slice.iter().filter(|(op, _, _)| *op != Op::Del).count();
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            old_start, old_cnt, new_start, new_cnt
+        ));
+        for &(op, oi, ni) in slice {
+            match op {
+                Op::Eq => {
+                    out.push(' ');
+                    out.push_str(old_lines[oi]);
+                    out.push('\n');
+                }
+                Op::Del => {
+                    out.push('-');
+                    out.push_str(old_lines[oi]);
+                    out.push('\n');
+                }
+                Op::Ins => {
+                    out.push('+');
+                    out.push_str(new_lines[ni]);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
+    UnifiedDiffSummary {
+        unified_diff: out.trim_end().to_string(),
+        added_lines,
+        removed_lines,
+        unchanged: false,
+    }
+}
+
+// ── Natural Timeline Window Parser ───────────────────────────────────────────
+
+/// Parses human-friendly time windows (`"last 4 hours"`, `"today 2pm-6pm"`, `"yesterday"`,
+/// `"last 30m"`, or explicit RFC3339 `start`/`end`) into a UTC `(start, end, label)` tuple.
+#[must_use]
+pub fn parse_timeline_window(
+    window: Option<&str>,
+    start_iso: Option<&str>,
+    end_iso: Option<&str>,
+    now_utc: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>, String) {
+    if let (Some(s), Some(e)) = (
+        start_iso.and_then(|v| DateTime::parse_from_rfc3339(v).ok()),
+        end_iso.and_then(|v| DateTime::parse_from_rfc3339(v).ok()),
+    ) {
+        let su = s.with_timezone(&Utc);
+        let eu = e.with_timezone(&Utc);
+        if eu > su {
+            return (
+                su,
+                eu,
+                format!(
+                    "{} – {}",
+                    su.format("%Y-%m-%d %H:%M UTC"),
+                    eu.format("%H:%M UTC")
+                ),
+            );
+        }
+    }
+
+    let raw = window.unwrap_or("last 4 hours").trim();
+    let lower = raw.to_ascii_lowercase();
+
+    // "last N minutes/hours/days" or "Nh" / "Nm"
+    if let Some(rest) = lower
+        .strip_prefix("last ")
+        .or_else(|| lower.strip_prefix("past "))
+    {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if let Some(first) = parts.first() {
+            let num_str: String = first.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(n) = num_str.parse::<i64>() {
+                let unit = parts
+                    .get(1)
+                    .copied()
+                    .unwrap_or_else(|| first.trim_start_matches(|c: char| c.is_ascii_digit()));
+                let dur = if unit.starts_with('m') {
+                    ChronoDuration::minutes(n.clamp(5, 1440))
+                } else if unit.starts_with('d') {
+                    ChronoDuration::days(n.clamp(1, 7))
+                } else {
+                    ChronoDuration::hours(n.clamp(1, 72))
+                };
+                return (now_utc - dur, now_utc, raw.to_string());
+            }
+        }
+    }
+
+    // "today 2pm-6pm" or "yesterday 9am-5pm"
+    let local_now = now_utc.with_timezone(&Local);
+    let base_date = if lower.contains("yesterday") {
+        local_now.date_naive() - ChronoDuration::days(1)
+    } else {
+        local_now.date_naive()
+    };
+
+    if let Some((start_t, end_t)) = parse_time_range_tokens(&lower)
+        && let (Some(sl), Some(el)) = (
+            Local
+                .from_local_datetime(&base_date.and_time(start_t))
+                .single(),
+            Local
+                .from_local_datetime(&base_date.and_time(end_t))
+                .single(),
+        )
+    {
+        let su = sl.with_timezone(&Utc);
+        let eu = if el > sl {
+            el.with_timezone(&Utc)
+        } else {
+            (el + ChronoDuration::days(1)).with_timezone(&Utc)
+        };
+        return (su, eu, raw.to_string());
+    }
+
+    if lower.contains("yesterday")
+        && let (Some(sl), Some(el)) = (
+            Local
+                .from_local_datetime(
+                    &base_date.and_time(NaiveTime::from_hms_opt(0, 0, 0).unwrap_or_default()),
+                )
+                .single(),
+            Local
+                .from_local_datetime(
+                    &base_date.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default()),
+                )
+                .single(),
+        )
+    {
+        return (
+            sl.with_timezone(&Utc),
+            el.with_timezone(&Utc),
+            "Yesterday".into(),
+        );
+    }
+
+    if lower.contains("today")
+        && let Some(sl) = Local
+            .from_local_datetime(
+                &local_now
+                    .date_naive()
+                    .and_time(NaiveTime::from_hms_opt(0, 0, 0).unwrap_or_default()),
+            )
+            .single()
+    {
+        return (sl.with_timezone(&Utc), now_utc, "Today".into());
+    }
+
+    // Safe default: last 4 hours
+    (
+        now_utc - ChronoDuration::hours(4),
+        now_utc,
+        "Last 4 hours".into(),
+    )
+}
+
+fn parse_single_clock_token(tok: &str) -> Option<NaiveTime> {
+    let clean = tok
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != ':');
+    let is_pm = clean.ends_with("pm");
+    let is_am = clean.ends_with("am");
+    let digits = clean.trim_end_matches("pm").trim_end_matches("am").trim();
+    if digits.is_empty() {
+        return None;
+    }
+    let (h_raw, m_raw) = if let Some((h, m)) = digits.split_once(':') {
+        (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?)
+    } else {
+        (digits.parse::<u32>().ok()?, 0)
+    };
+    if m_raw >= 60 || h_raw > 23 {
+        return None;
+    }
+    let hour = if is_pm && h_raw < 12 {
+        h_raw + 12
+    } else if is_am && h_raw == 12 {
+        0
+    } else {
+        h_raw
+    };
+    NaiveTime::from_hms_opt(hour, m_raw, 0)
+}
+
+fn parse_time_range_tokens(lower: &str) -> Option<(NaiveTime, NaiveTime)> {
+    let normalized = lower.replace(['–', '—'], "-").replace(" to ", "-");
+    for token in normalized.split_whitespace() {
+        if let Some((a, b)) = token.split_once('-')
+            && let (Some(ta), Some(tb)) = (parse_single_clock_token(a), parse_single_clock_token(b))
+        {
+            return Some((ta, tb));
+        }
+    }
+    // Also handle "from 2pm to 6pm" -> "from 2pm-6pm" already covered; check separated hyphen
+    if let Some((left, right)) = normalized.split_once('-') {
+        let a = left.split_whitespace().last()?;
+        let b = right.split_whitespace().next()?;
+        if let (Some(ta), Some(tb)) = (parse_single_clock_token(a), parse_single_clock_token(b)) {
+            return Some((ta, tb));
+        }
+    }
+    None
+}
+
+/// Pure spike evaluator for Loki 15m vs 1h baseline volume counts (tested directly).
+#[must_use]
+pub fn evaluate_loki_volume_spikes(
+    current_map: &HashMap<(String, String, String), f64>,
+    baseline_map: &HashMap<(String, String, String), f64>,
+    spike_threshold: f64,
+) -> (Vec<LokiVolumeStreamAnomaly>, Vec<LokiVolumeStreamAnomaly>) {
+    let mut all: Vec<LokiVolumeStreamAnomaly> = Vec::with_capacity(current_map.len());
+    for ((host, job, unit), &curr) in current_map {
+        if curr <= 0.0 {
+            continue;
+        }
+        let base = baseline_map
+            .get(&(host.clone(), job.clone(), unit.clone()))
+            .copied()
+            .unwrap_or(0.0);
+        let ratio = if base > 0.5 {
+            ((curr / base) * 10.0).round() / 10.0
+        } else if curr >= 50.0 {
+            ((curr / 5.0) * 10.0).round() / 10.0
+        } else {
+            1.0
+        };
+        let is_spike = curr >= 25.0 && ratio >= spike_threshold;
+        all.push(LokiVolumeStreamAnomaly {
+            host: host.clone(),
+            job: job.clone(),
+            unit: unit.clone(),
+            current_15m: curr.round(),
+            baseline_15m_avg: (base * 10.0).round() / 10.0,
+            spike_ratio: ratio,
+            is_spike,
+        });
+    }
+
+    all.sort_by(|a, b| {
+        b.is_spike
+            .cmp(&a.is_spike)
+            .then_with(|| b.spike_ratio.total_cmp(&a.spike_ratio))
+            .then_with(|| b.current_15m.total_cmp(&a.current_15m))
+    });
+
+    let anomalies: Vec<LokiVolumeStreamAnomaly> = all
+        .iter()
+        .filter(|s| s.is_spike)
+        .take(12)
+        .cloned()
+        .collect();
+    let top_streams: Vec<LokiVolumeStreamAnomaly> = all.into_iter().take(12).collect();
+    (anomalies, top_streams)
+}
+
+// ── AppService Closed-Loop Agent Operations ──────────────────────────────────
+
+impl AppService {
+    /// Writes an immutable audit record for any Tier-1 approval decision or automated action.
+    pub async fn record_agent_audit(
+        &self,
+        actor: &ActorContext,
+        action: &str,
+        target_type: &str,
+        target_id: Option<String>,
+        outcome: &str,
+        detail: Value,
+    ) {
+        let rec = AuditRecord {
+            id: Uuid::now_v7().to_string(),
+            actor_id: actor.actor_id,
+            actor_label: actor.label.clone(),
+            transport: actor.transport,
+            action: action.to_string(),
+            target_type: target_type.to_string(),
+            target_id,
+            outcome: outcome.to_string(),
+            correlation_id: CorrelationId::new(),
+            detail,
+            created_at: Utc::now(),
+        };
+        let _ = self.store().insert_audit(&rec).await;
+    }
+
+    // ── 1. Passkey-Aware Assistant Persona ───────────────────────────────────
+
+    #[must_use]
+    pub fn default_persona_for_actor(actor: &ActorContext) -> &'static str {
+        if actor.scopes.contains(&PermissionScope::Admin) {
+            "operator"
+        } else {
+            "household"
+        }
+    }
+
+    pub async fn resolve_actor_persona(&self, actor: &ActorContext) -> ActorPersonaResponse {
+        let default_p = Self::default_persona_for_actor(actor).to_string();
+        let aid = actor.actor_id.to_string();
+        match self.store().get_ai_actor_preference(&aid).await {
+            Ok(Some(pref)) => ActorPersonaResponse {
+                actor_id: aid,
+                persona: pref.persona,
+                is_override: true,
+                default_persona: default_p,
+            },
+            _ => ActorPersonaResponse {
+                actor_id: aid,
+                persona: default_p.clone(),
+                is_override: false,
+                default_persona: default_p,
+            },
+        }
+    }
+
+    pub async fn set_actor_persona(
+        &self,
+        actor: &ActorContext,
+        persona: &str,
+    ) -> DomainResult<AiActorPreferenceRecord> {
+        let normalized = persona.trim().to_ascii_lowercase();
+        if normalized != "operator" && normalized != "household" {
+            return Err(DomainError::Validation(
+                "persona must be 'operator' or 'household'".into(),
+            ));
+        }
+        let rec = self
+            .store()
+            .upsert_ai_actor_preference(&actor.actor_id.to_string(), &normalized)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        self.record_agent_audit(
+            actor,
+            "ai.persona.update",
+            "ai_actor_preference",
+            Some(rec.actor_id.clone()),
+            "ok",
+            json!({ "persona": rec.persona }),
+        )
+        .await;
+        Ok(rec)
+    }
+
+    // ── 2. Persisted Tier-1 Pending Actions (Approve / Deny / Audit) ─────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn persist_pending_agent_action(
+        &self,
+        actor: &ActorContext,
+        session_id: Option<String>,
+        message_id: Option<String>,
+        trace_index: Option<i32>,
+        tool_name: &str,
+        arguments: &Value,
+        preview: &Value,
+    ) -> Option<AiPendingActionRecord> {
+        self.store()
+            .create_ai_pending_action(NewAiPendingAction {
+                session_id,
+                message_id,
+                trace_index,
+                actor_id: actor.actor_id.to_string(),
+                tool_name: tool_name.to_string(),
+                arguments: arguments.clone(),
+                preview: preview.clone(),
+                ttl_seconds: DEFAULT_PENDING_ACTION_TTL_SECS,
+            })
+            .await
+            .ok()
+    }
+
+    pub async fn list_pending_agent_actions(
+        &self,
+        _actor: &ActorContext,
+        session_id: Option<&str>,
+        status: Option<&str>,
+        limit: i64,
+    ) -> DomainResult<Vec<AiPendingActionRecord>> {
+        self.store()
+            .list_ai_pending_actions(session_id, status, limit)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    pub async fn approve_pending_agent_action(
+        &self,
+        actor: &ActorContext,
+        action_id: &str,
+    ) -> DomainResult<Value> {
+        let Some(rec) = self
+            .store()
+            .get_ai_pending_action(action_id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+        else {
+            return Err(DomainError::NotFound(format!(
+                "Pending action '{action_id}' not found."
+            )));
+        };
+
+        if rec.status != "pending" {
+            return Ok(json!({
+                "error": format!("Action '{}' is already {}.", rec.id, rec.status),
+                "status": rec.status,
+            }));
+        }
+
+        if Utc::now() > rec.expires_at {
+            let _ = self
+                .store()
+                .decide_ai_pending_action(&rec.id, "expired", &actor.label, None)
+                .await;
+            self.record_agent_audit(
+                actor,
+                "ai.pending_action.expired",
+                "ai_pending_action",
+                Some(rec.id.clone()),
+                "expired",
+                json!({ "tool_name": rec.tool_name }),
+            )
+            .await;
+            return Ok(json!({
+                "error": "This approval request expired. Ask Sentinel to re-propose the action.",
+                "status": "expired",
+            }));
+        }
+
+        let exec_out = self
+            .execute_approved_agent_action(
+                actor,
+                ExecuteAgentActionRequest {
+                    tool_name: rec.tool_name.clone(),
+                    arguments: rec.arguments.clone(),
+                    message_id: rec.message_id.clone(),
+                    trace_index: rec.trace_index.and_then(|n| usize::try_from(n).ok()),
+                },
+            )
+            .await?;
+
+        let has_err = exec_out
+            .get("error")
+            .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+        let outcome = if has_err { "error" } else { "approved" };
+
+        if !has_err {
+            let _ = self
+                .store()
+                .decide_ai_pending_action(&rec.id, "approved", &actor.label, Some(&exec_out))
+                .await;
+        }
+
+        self.record_agent_audit(
+            actor,
+            "ai.pending_action.approve",
+            "ai_pending_action",
+            Some(rec.id.clone()),
+            outcome,
+            json!({
+                "tool_name": rec.tool_name,
+                "session_id": rec.session_id,
+                "message_id": rec.message_id,
+                "ok": !has_err,
+            }),
+        )
+        .await;
+
+        Ok(exec_out)
+    }
+
+    pub async fn deny_pending_agent_action(
+        &self,
+        actor: &ActorContext,
+        action_id: &str,
+        reason: Option<String>,
+    ) -> DomainResult<Value> {
+        let Some(rec) = self
+            .store()
+            .get_ai_pending_action(action_id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+        else {
+            return Err(DomainError::NotFound(format!(
+                "Pending action '{action_id}' not found."
+            )));
+        };
+
+        if rec.status != "pending" {
+            return Ok(json!({
+                "ok": false,
+                "status": rec.status,
+                "message": format!("Action is already {}.", rec.status),
+            }));
+        }
+
+        let denied_payload = json!({
+            "ok": false,
+            "denied": true,
+            "denied_by": actor.label,
+            "reason": reason.clone().unwrap_or_else(|| "Denied by user".into()),
+            "summary": format!("Denied {}", rec.tool_name.replace('_', " ")),
+        });
+
+        let _ = self
+            .store()
+            .decide_ai_pending_action(&rec.id, "denied", &actor.label, Some(&denied_payload))
+            .await;
+
+        // Also flip the stored message trace so the UI immediately clears the pending pill!
+        if let Some(ref msg_id) = rec.message_id
+            && let Ok(Some(msg)) = self.store().get_ai_chat_message(msg_id).await
+            && !msg.tool_calls.is_empty()
+        {
+            let mut traces_val = Value::Array(msg.tool_calls);
+            if let Some(arr) = traces_val.as_array_mut() {
+                let target_idx = rec
+                    .trace_index
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&i| i < arr.len())
+                    .or_else(|| {
+                        arr.iter().position(|t| {
+                            t.get("tool").and_then(Value::as_str) == Some(rec.tool_name.as_str())
+                                && t.get("status").and_then(Value::as_str)
+                                    == Some("pending_approval")
+                        })
+                    });
+                if let Some(idx) = target_idx
+                    && let Some(obj) = arr[idx].as_object_mut()
+                {
+                    obj.insert("status".into(), json!("denied"));
+                    obj.insert(
+                        "summary".into(),
+                        json!(format!("Denied {}", rec.tool_name.replace('_', " "))),
+                    );
+                    obj.insert("result".into(), denied_payload.clone());
+                }
+                let _ = self
+                    .store()
+                    .update_ai_chat_message_tool_calls(msg_id, arr)
+                    .await;
+            }
+        }
+
+        self.record_agent_audit(
+            actor,
+            "ai.pending_action.deny",
+            "ai_pending_action",
+            Some(rec.id.clone()),
+            "denied",
+            json!({
+                "tool_name": rec.tool_name,
+                "reason": reason,
+                "session_id": rec.session_id,
+            }),
+        )
+        .await;
+
+        Ok(json!({
+            "ok": true,
+            "id": rec.id,
+            "status": "denied",
+            "tool_name": rec.tool_name,
+        }))
+    }
+
+    // ── 3. Loki Log Volume Anomaly Detection ─────────────────────────────────
+
+    pub async fn query_loki_log_volume_anomalies(
+        &self,
+        actor: &ActorContext,
+        window_mins: Option<u64>,
+        spike_threshold: Option<f64>,
+    ) -> LokiVolumeAnomaliesResult {
+        let win = window_mins.unwrap_or(15).clamp(5, 60);
+        let baseline_mins = (win * 4).clamp(60, 240);
+        let threshold = spike_threshold.unwrap_or(5.0).clamp(2.0, 25.0);
+
+        let Some(base_url) = self.resolve_loki_base_url(actor).await else {
+            return LokiVolumeAnomaliesResult {
+                ok: false,
+                available: false,
+                loki_url: None,
+                window_mins: win,
+                baseline_mins,
+                spike_threshold: threshold,
+                anomaly_count: 0,
+                anomalies: Vec::new(),
+                top_streams: Vec::new(),
+                summary: "Centralized Loki endpoint is not configured.".into(),
+                error: Some(
+                    "Set SENTINEL_LOKI_URL or configure Prometheus in Telemetry settings.".into(),
+                ),
+            };
+        };
+
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return LokiVolumeAnomaliesResult {
+                    ok: false,
+                    available: false,
+                    loki_url: Some(base_url),
+                    window_mins: win,
+                    baseline_mins,
+                    spike_threshold: threshold,
+                    anomaly_count: 0,
+                    anomalies: Vec::new(),
+                    top_streams: Vec::new(),
+                    summary: "Failed to initialize HTTP client for Loki.".into(),
+                    error: Some(e.to_string()),
+                };
+            }
+        };
+
+        let curr_q = format!("sum by (host, job, unit) (count_over_time({{job=~\".+\"}}[{win}m]))");
+        let base_q = format!(
+            "sum by (host, job, unit) (count_over_time({{job=~\".+\"}}[{baseline_mins}m] offset {win}m)) / 4"
+        );
+        let endpoint = format!("{base_url}/loki/api/v1/query");
+
+        let (curr_res, base_res) = tokio::join!(
+            client
+                .get(&endpoint)
+                .query(&[("query", curr_q.as_str())])
+                .send(),
+            client
+                .get(&endpoint)
+                .query(&[("query", base_q.as_str())])
+                .send()
+        );
+
+        let parse_vector = |val: &Value| -> HashMap<(String, String, String), f64> {
+            let mut map = HashMap::new();
+            if let Some(results) = val.pointer("/data/result").and_then(Value::as_array) {
+                for row in results {
+                    let metric = row.get("metric").and_then(Value::as_object);
+                    let host = metric
+                        .and_then(|m| m.get("host").or_else(|| m.get("source")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let job = metric
+                        .and_then(|m| m.get("job"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let unit = metric
+                        .and_then(|m| m.get("unit"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("syslog")
+                        .to_string();
+                    let count = row
+                        .get("value")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.get(1))
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    *map.entry((host, job, unit)).or_insert(0.0) += count;
+                }
+            }
+            map
+        };
+
+        let curr_json = match curr_res {
+            Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+            Ok(resp) => {
+                return LokiVolumeAnomaliesResult {
+                    ok: false,
+                    available: false,
+                    loki_url: Some(base_url),
+                    window_mins: win,
+                    baseline_mins,
+                    spike_threshold: threshold,
+                    anomaly_count: 0,
+                    anomalies: Vec::new(),
+                    top_streams: Vec::new(),
+                    summary: format!("Loki returned HTTP {}", resp.status().as_u16()),
+                    error: Some(format!("Loki HTTP {}", resp.status().as_u16())),
+                };
+            }
+            Err(e) => {
+                return LokiVolumeAnomaliesResult {
+                    ok: false,
+                    available: false,
+                    loki_url: Some(base_url),
+                    window_mins: win,
+                    baseline_mins,
+                    spike_threshold: threshold,
+                    anomaly_count: 0,
+                    anomalies: Vec::new(),
+                    top_streams: Vec::new(),
+                    summary: "Loki endpoint is unreachable.".into(),
+                    error: Some(e.without_url().to_string()),
+                };
+            }
+        };
+
+        let base_json = match base_res {
+            Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+            _ => None,
+        };
+
+        let curr_map = curr_json.as_ref().map(parse_vector).unwrap_or_default();
+        let base_map = base_json.as_ref().map(parse_vector).unwrap_or_default();
+
+        let (anomalies, top_streams) = evaluate_loki_volume_spikes(&curr_map, &base_map, threshold);
+        let summary = if anomalies.is_empty() {
+            format!(
+                "No log-volume spikes (>{threshold:.1}x) across {} active streams in the last {win}m.",
+                top_streams.len()
+            )
+        } else {
+            let lead = &anomalies[0];
+            format!(
+                "{} log spike(s) detected: {} / {} jumped {:.1}x ({:.0} lines in {win}m vs {:.1} baseline).",
+                anomalies.len(),
+                lead.host,
+                lead.unit,
+                lead.spike_ratio,
+                lead.current_15m,
+                lead.baseline_15m_avg
+            )
+        };
+
+        LokiVolumeAnomaliesResult {
+            ok: true,
+            available: true,
+            loki_url: Some(base_url),
+            window_mins: win,
+            baseline_mins,
+            spike_threshold: threshold,
+            anomaly_count: anomalies.len(),
+            anomalies,
+            top_streams,
+            summary,
+            error: None,
+        }
+    }
+
+    // ── 4. Self-Healing Runbook Unified Diff Patch Proposals ─────────────────
+
+    pub async fn ai_propose_runbook_patch(
+        &self,
+        actor: &ActorContext,
+        args: &Value,
+        explicit_approval: bool,
+    ) -> Value {
+        let slug = args
+            .get("slug")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if slug.is_empty() {
+            return json!({ "error": "slug is required (use runbook_list or runbook_search first)." });
+        }
+
+        let existing = match self.runbook_get_page(actor, slug).await {
+            Ok(page) => page,
+            Err(e) => {
+                return json!({ "error": format!("Could not load Runbook page '{slug}': {e}") });
+            }
+        };
+
+        let rationale = args
+            .get("rationale")
+            .or_else(|| args.get("change_note"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Update Runbook documentation to match live infrastructure state")
+            .to_string();
+
+        // Support either targeted `edits: [{ find, replace }]` OR `proposed_body`
+        let proposed_body = if let Some(edits_arr) = args.get("edits").and_then(Value::as_array) {
+            let parsed_edits: Vec<RunbookPatchEdit> = edits_arr
+                .iter()
+                .filter_map(|item| serde_json::from_value::<RunbookPatchEdit>(item.clone()).ok())
+                .collect();
+            match apply_runbook_patch_edits(&existing.body, &parsed_edits) {
+                Ok(patched) => patched,
+                Err(msg) => return json!({ "error": msg }),
+            }
+        } else if let Some(body) = args
+            .get("proposed_body")
+            .or_else(|| args.get("body"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            body.to_string()
+        } else {
+            return json!({ "error": "Provide either 'edits' ([{find, replace}]) or 'proposed_body'." });
+        };
+
+        let diff =
+            compute_unified_markdown_diff(&existing.filename, &existing.body, &proposed_body);
+        if diff.unchanged {
+            return json!({
+                "ok": true,
+                "unchanged": true,
+                "slug": existing.slug,
+                "summary": format!("No changes needed for “{}” — content already matches.", existing.title),
+            });
+        }
+
+        if !explicit_approval {
+            let normalized_args = json!({
+                "slug": existing.slug,
+                "rationale": rationale,
+                "proposed_body": proposed_body,
+            });
+            return json!({
+                "pending_approval": true,
+                "tool_name": "propose_runbook_patch",
+                "arguments": normalized_args,
+                "summary": format!("Patch Runbook “{}” (+{} / -{} lines)", existing.title, diff.added_lines, diff.removed_lines),
+                "slug": existing.slug,
+                "title": existing.title,
+                "category": existing.category,
+                "filename": existing.filename,
+                "rationale": rationale,
+                "unified_diff": diff.unified_diff,
+                "added_lines": diff.added_lines,
+                "removed_lines": diff.removed_lines,
+            });
+        }
+
+        let req = crate::runbook::UpsertRunbookPageRequest {
+            slug: Some(existing.slug.clone()),
+            filename: Some(existing.filename.clone()),
+            title: Some(existing.title.clone()),
+            category: Some(existing.category.clone()),
+            order: Some(existing.order),
+            summary: Some(existing.summary.clone()),
+            tags: Some(existing.tags.clone()),
+            body: Some(proposed_body),
+            raw_markdown: None,
+        };
+
+        match self
+            .runbook_upsert_page(actor, Some(&existing.slug), req)
+            .await
+        {
+            Ok(saved) => {
+                // Immediately trigger vector re-sync in background so RAG reflects the patch right away
+                let app_clone = self.clone();
+                tokio::spawn(async move {
+                    let _ = app_clone.reindex_vector_knowledge(false).await;
+                });
+                self.record_agent_audit(
+                    actor,
+                    "runbook.patch.apply",
+                    "runbook_page",
+                    Some(saved.slug.clone()),
+                    "ok",
+                    json!({
+                        "filename": saved.filename,
+                        "rationale": rationale,
+                        "added_lines": diff.added_lines,
+                        "removed_lines": diff.removed_lines,
+                    }),
+                )
+                .await;
+                json!({
+                    "ok": true,
+                    "slug": saved.slug,
+                    "filename": saved.filename,
+                    "title": saved.title,
+                    "category": saved.category,
+                    "updated": saved.updated,
+                    "added_lines": diff.added_lines,
+                    "removed_lines": diff.removed_lines,
+                    "rationale": rationale,
+                    "vector_reindex_triggered": true,
+                    "summary": format!("Patched “{}” (+{} / -{} lines) & queued RAG re-index", saved.title, diff.added_lines, diff.removed_lines),
+                })
+            }
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    // ── 5. Cross-Modal "What Happened?" Timeline Synthesis ───────────────────
+
+    pub async fn correlate_household_timeline(
+        &self,
+        actor: &ActorContext,
+        args: &Value,
+    ) -> TimelineSynthesisResult {
+        let now = Utc::now();
+        let window_arg = args.get("window").and_then(Value::as_str);
+        let start_arg = args.get("start").and_then(Value::as_str);
+        let end_arg = args.get("end").and_then(Value::as_str);
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(45)
+            .clamp(10, 80) as usize;
+
+        let allowed_cats: Option<Vec<String>> =
+            args.get("categories").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .collect()
+            });
+        let include_cat = |cat: &str| -> bool {
+            allowed_cats
+                .as_ref()
+                .is_none_or(|list| list.is_empty() || list.iter().any(|c| c == cat))
+        };
+
+        let (start, end, window_label) = parse_timeline_window(window_arg, start_arg, end_arg, now);
+
+        let resources = self.list_resources(actor).await.unwrap_or_default();
+        let res_names: HashMap<String, String> = resources
+            .iter()
+            .map(|r| (r.id.to_string(), r.name.clone()))
+            .collect();
+
+        let (captions_res, events_res, monitors_res) = tokio::join!(
+            self.store()
+                .list_camera_event_captions(None, Some(start.timestamp_millis()), None, 80),
+            self.store().list_events(None, None, 200),
+            self.store().list_uptime_monitors()
+        );
+
+        let mut merged: Vec<TimelineEventItem> = Vec::new();
+
+        // 1. Camera smart detections & captions (+ thumbnail refs)
+        if include_cat("camera")
+            && let Ok(caps) = captions_res
+        {
+            for cap in caps {
+                let ts =
+                    DateTime::from_timestamp_millis(cap.timestamp_ms).unwrap_or(cap.created_at);
+                if ts < start || ts > end {
+                    continue;
+                }
+                let rid = cap.resource_id.to_string();
+                let cam_name = res_names
+                    .get(&rid)
+                    .cloned()
+                    .unwrap_or_else(|| "Camera".into());
+                let thumb = cap.event_id.as_ref().map(|eid| {
+                    let safe_eid: String = eid
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    format!("/api/v1/security/events/{safe_eid}/thumbnail")
+                });
+                merged.push(TimelineEventItem {
+                    timestamp: ts,
+                    category: "camera".into(),
+                    title: format!("{cam_name} · {}", cap.detection_type),
+                    detail: cap.caption,
+                    resource_id: Some(rid),
+                    thumbnail_url: thumb,
+                    severity: Some("info".into()),
+                });
+            }
+        }
+
+        // 2. Smart-home device transitions + Wi-Fi presence joins/leaves + uptime bus events
+        if let Ok(events) = events_res {
+            for ev in events {
+                if ev.timestamp < start || ev.timestamp > end {
+                    continue;
+                }
+                let et = ev.event_type.as_str();
+                let (cat, title) = if et.starts_with("uptime.") || et.starts_with("ups.") {
+                    if !include_cat("infra") {
+                        continue;
+                    }
+                    ("infra", et.replace('.', " "))
+                } else if et.contains("presence")
+                    || et.contains("client.connected")
+                    || et.contains("client.disconnected")
+                    || et.contains("wifi.")
+                {
+                    if !include_cat("presence") {
+                        continue;
+                    }
+                    ("presence", et.replace('.', " "))
+                } else if et.starts_with("light.")
+                    || et.starts_with("switch.")
+                    || et.starts_with("climate.")
+                    || et.starts_with("thermostat.")
+                    || et.starts_with("appliance.")
+                    || et.starts_with("resource.state")
+                    || et.starts_with("automation.")
+                {
+                    if !include_cat("device") {
+                        continue;
+                    }
+                    ("device", et.replace('.', " "))
+                } else {
+                    continue;
+                };
+
+                let rid_opt = ev.resource_id.map(|r| r.to_string());
+                let res_label = rid_opt.as_ref().and_then(|id| res_names.get(id)).cloned();
+                let detail = ev
+                    .payload
+                    .get("summary")
+                    .or_else(|| ev.payload.get("message"))
+                    .or_else(|| ev.payload.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        let s = ev.payload.to_string();
+                        if s.len() > 120 {
+                            format!("{}…", &s[..120])
+                        } else {
+                            s
+                        }
+                    });
+                let full_title = match res_label {
+                    Some(name) => format!("{name} · {title}"),
+                    None => title,
+                };
+                merged.push(TimelineEventItem {
+                    timestamp: ev.timestamp,
+                    category: cat.into(),
+                    title: full_title,
+                    detail,
+                    resource_id: rid_opt,
+                    thumbnail_url: None,
+                    severity: Some(format!("{:?}", ev.severity).to_ascii_lowercase()),
+                });
+            }
+        }
+
+        // 3. Uptime monitor incidents in window
+        if include_cat("infra")
+            && let Ok(monitors) = monitors_res
+        {
+            for mon in monitors {
+                if let Ok(checks) = self
+                    .store()
+                    .list_recent_uptime_checks(mon.id.clone(), 30)
+                    .await
+                {
+                    for chk in checks {
+                        if chk.checked_at < start || chk.checked_at > end {
+                            continue;
+                        }
+                        if chk.status.eq_ignore_ascii_case("up") {
+                            continue;
+                        }
+                        merged.push(TimelineEventItem {
+                            timestamp: chk.checked_at,
+                            category: "infra".into(),
+                            title: format!("{} · {}", mon.name, chk.status.to_uppercase()),
+                            detail: chk
+                                .message
+                                .unwrap_or_else(|| format!("Monitor reported {}", chk.status)),
+                            resource_id: None,
+                            thumbnail_url: None,
+                            severity: Some("warning".into()),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Sort chronologically and deduplicate near-identical consecutive events (same category + title within 60s)
+        merged.sort_by_key(|e| e.timestamp);
+        let mut deduped: Vec<TimelineEventItem> = Vec::with_capacity(merged.len());
+        for item in merged {
+            if let Some(prev) = deduped.last()
+                && prev.category == item.category
+                && prev.title == item.title
+                && (item.timestamp - prev.timestamp).num_seconds().abs() < 60
+            {
+                continue;
+            }
+            deduped.push(item);
+        }
+        if deduped.len() > limit {
+            deduped = deduped.split_off(deduped.len() - limit);
+        }
+
+        let mut counts = BTreeMap::new();
+        for item in &deduped {
+            *counts.entry(item.category.clone()).or_insert(0usize) += 1;
+        }
+
+        let summary = if deduped.is_empty() {
+            format!("No recorded camera, presence, device, or infra events in {window_label}.")
+        } else {
+            format!(
+                "{} timeline event(s) in {window_label} ({}).",
+                deduped.len(),
+                counts
+                    .iter()
+                    .map(|(k, v)| format!("{v} {k}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+
+        TimelineSynthesisResult {
+            ok: true,
+            window_label,
+            start,
+            end,
+            total_events: deduped.len(),
+            counts_by_category: counts,
+            events: deduped,
+            summary,
+        }
+    }
+
+    // ── 6. NL -> Deterministic Rust Automation Rule Compiler Tools ───────────
+
+    pub async fn ai_draft_automation_rule(&self, actor: &ActorContext, args: &Value) -> Value {
+        let prompt = args
+            .get("prompt")
+            .or_else(|| args.get("intent"))
+            .or_else(|| args.get("description"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if prompt.is_empty() {
+            return json!({ "error": "Provide a plain-English 'prompt' describing the automation rule." });
+        }
+
+        // First handle SRE / Uptime / UPS / Loki triggers deterministically if present in prompt
+        let lower = prompt.to_ascii_lowercase();
+        if let Some(sre_def) = compile_sre_deterministic_rule(prompt, &lower) {
+            let dry_run = self.dry_run_automation(actor, &sre_def).await.ok();
+            let explanation = format!(
+                "Deterministic Rust Main Bus rule “{}” (evaluates locally in <1 ms at $0 ongoing LLM cost).",
+                sre_def.name
+            );
+            return json!({
+                "ok": true,
+                "engine_used": "sre_deterministic_compiler",
+                "estimated_eval_ms": "<1 ms",
+                "ongoing_llm_cost": "$0",
+                "explanation": explanation,
+                "definition": sre_def,
+                "dry_run": dry_run,
+                "warnings": [],
+                "summary": format!("Drafted deterministic rule “{}” — call activate_automation_rule to queue 1-tap activation.", sre_def.name),
+            });
+        }
+
+        match self
+            .compile_natural_language_automation(actor, prompt, None)
+            .await
+        {
+            Ok(compiled) => json!({
+                "ok": true,
+                "engine_used": compiled.engine_used,
+                "estimated_eval_ms": "<1 ms",
+                "ongoing_llm_cost": "$0",
+                "explanation": compiled.explanation,
+                "definition": compiled.definition,
+                "dry_run": compiled.dry_run,
+                "warnings": compiled.warnings,
+                "summary": format!("Drafted rule “{}” (dry-run ready) — call activate_automation_rule for 1-tap approval.", compiled.definition.name),
+            }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    pub async fn ai_activate_automation_rule(
+        &self,
+        actor: &ActorContext,
+        args: &Value,
+        explicit_approval: bool,
+    ) -> Value {
+        let mut def: AutomationDefinition = if let Some(def_val) = args.get("definition") {
+            match serde_json::from_value(def_val.clone()) {
+                Ok(d) => d,
+                Err(e) => return json!({ "error": format!("Invalid automation definition: {e}") }),
+            }
+        } else if let Some(prompt) = args.get("prompt").and_then(Value::as_str) {
+            let drafted = self
+                .ai_draft_automation_rule(actor, &json!({ "prompt": prompt }))
+                .await;
+            let Some(def_val) = drafted.get("definition") else {
+                return drafted;
+            };
+            match serde_json::from_value(def_val.clone()) {
+                Ok(d) => d,
+                Err(e) => return json!({ "error": format!("Invalid drafted automation: {e}") }),
+            }
+        } else {
+            return json!({ "error": "Provide 'definition' (from draft_automation_rule) or 'prompt'." });
+        };
+
+        def.enabled = true;
+        let dry_run = self.dry_run_automation(actor, &def).await.ok();
+
+        if !explicit_approval {
+            return json!({
+                "pending_approval": true,
+                "tool_name": "activate_automation_rule",
+                "arguments": json!({ "definition": def }),
+                "summary": format!("Activate deterministic rule “{}”", def.name),
+                "definition": def,
+                "dry_run": dry_run,
+                "estimated_eval_ms": "<1 ms",
+                "ongoing_llm_cost": "$0",
+            });
+        }
+
+        match self.save_automation(actor, def.clone()).await {
+            Ok(saved) => {
+                self.record_agent_audit(
+                    actor,
+                    "automation.rule.activate",
+                    "automation",
+                    Some(saved.id.to_string()),
+                    "ok",
+                    json!({
+                        "name": saved.name,
+                        "triggers": saved.triggers.len(),
+                        "conditions": saved.conditions.len(),
+                        "actions": saved.actions.len(),
+                    }),
+                )
+                .await;
+                json!({
+                    "ok": true,
+                    "automation_id": saved.id,
+                    "name": saved.name,
+                    "enabled": saved.enabled,
+                    "summary": format!("Activated deterministic rule “{}” on the Main Bus.", saved.name),
+                })
+            }
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    // ── 7. Event-Driven Autonomous Triage Runner ─────────────────────────────
+
+    pub async fn list_triage_briefs(
+        &self,
+        _actor: &ActorContext,
+        status: Option<&str>,
+        limit: i64,
+    ) -> DomainResult<Vec<AiTriageBriefRecord>> {
+        self.store()
+            .list_ai_triage_briefs(status, limit)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    pub async fn update_triage_brief_status(
+        &self,
+        actor: &ActorContext,
+        brief_id: &str,
+        status: &str,
+    ) -> DomainResult<bool> {
+        let normalized = status.trim().to_ascii_lowercase();
+        if !matches!(normalized.as_str(), "open" | "acknowledged" | "dismissed") {
+            return Err(DomainError::Validation(
+                "status must be 'open', 'acknowledged', or 'dismissed'".into(),
+            ));
+        }
+        let ok = self
+            .store()
+            .update_ai_triage_brief_status(brief_id, &normalized)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if ok {
+            self.record_agent_audit(
+                actor,
+                "ai.triage_brief.status",
+                "ai_triage_brief",
+                Some(brief_id.to_string()),
+                "ok",
+                json!({ "status": normalized }),
+            )
+            .await;
+        }
+        Ok(ok)
+    }
+
+    /// Executes a single strictly read-only, rate-limited autonomous triage pass for a high-signal
+    /// Main Bus or telemetry anomaly trigger, storing a structured `AiTriageBriefRecord`.
+    pub async fn run_autonomous_triage(
+        &self,
+        trigger_key: &str,
+        trigger_kind: &str,
+        severity: &str,
+        title: &str,
+        context_note: &str,
+    ) -> Option<AiTriageBriefRecord> {
+        let now = Utc::now();
+
+        // 1. Per-trigger cooldown guard (30 minutes)
+        if let Ok(Some(prev)) = self
+            .store()
+            .latest_triage_brief_for_trigger(trigger_key)
+            .await
+            && (now - prev.created_at) < ChronoDuration::minutes(TRIAGE_COOLDOWN_MINUTES)
+        {
+            return None;
+        }
+
+        // 2. Daily global triage budget guard (<= 24 briefs / 24h)
+        if let Ok(today_count) = self
+            .store()
+            .count_triage_briefs_since(now - ChronoDuration::hours(24))
+            .await
+            && today_count >= TRIAGE_MAX_DAILY_RUNS
+        {
+            return None;
+        }
+
+        let sys_actor = ActorContext::system("sentinel-autonomous-triage");
+
+        // 3. Strictly Read-Only Bounded Investigation (4 parallel read-only sources, zero mutations!)
+        let rag_query = format!("{title} {context_note}");
+        let (uptime_res, telemetry_res, loki_anom, rag_hits) = tokio::join!(
+            self.get_uptime_summary(&sys_actor),
+            self.telemetry_summary_json(&sys_actor),
+            self.query_loki_log_volume_anomalies(&sys_actor, Some(15), Some(5.0)),
+            self.semantic_search_knowledge(
+                sys_actor.actor_id,
+                &rag_query,
+                Some(vec!["runbook".into(), "infra".into()]),
+                None,
+                3
+            )
+        );
+
+        let mut findings: Vec<Value> = vec![json!({
+            "source": trigger_kind,
+            "label": "Trigger",
+            "detail": context_note,
+        })];
+        let mut recommended_actions: Vec<Value> = Vec::new();
+
+        if let Ok(up) = uptime_res {
+            let down_names: Vec<String> = up
+                .groups
+                .iter()
+                .flat_map(|g| g.monitors.iter())
+                .filter(|m| m.status != "up")
+                .map(|m| m.name.clone())
+                .collect();
+            findings.push(json!({
+                "source": "uptime",
+                "label": "Uptime Monitors",
+                "detail": if down_names.is_empty() {
+                    format!("{}/{} monitors UP", up.up, up.total)
+                } else {
+                    format!("{} degraded/down: {}", down_names.len(), down_names.join(", "))
+                },
+            }));
+            if !down_names.is_empty() {
+                recommended_actions.push(json!({
+                    "label": "Run full 5-layer infra diagnosis",
+                    "prompt": format!("Run diagnose_infrastructure and inspect recent logs for: {}", down_names.join(", ")),
+                }));
+            }
+        }
+
+        if let Ok(tel) = telemetry_res
+            && let Some(ups_arr) = tel.get("ups_units").and_then(Value::as_array)
+        {
+            for u in ups_arr {
+                let on_bat = u
+                    .get("on_battery")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let charge = u.get("battery_charge_pct").and_then(Value::as_f64);
+                if on_bat || charge.is_some_and(|c| c < 35.0) {
+                    findings.push(json!({
+                        "source": "prometheus_nut",
+                        "label": "UPS Power",
+                        "detail": format!(
+                            "{} status={} battery={}%",
+                            u.get("label").and_then(Value::as_str).unwrap_or("UPS"),
+                            u.get("status").and_then(Value::as_str).unwrap_or("unknown"),
+                            charge.map(|c| format!("{c:.0}")).unwrap_or_else(|| "?".into())
+                        ),
+                    }));
+                }
+            }
+        }
+
+        if loki_anom.ok && !loki_anom.anomalies.is_empty() {
+            for a in loki_anom.anomalies.iter().take(3) {
+                findings.push(json!({
+                    "source": "loki",
+                    "label": format!("Loki spike ({}/{})", a.host, a.unit),
+                    "detail": format!("{:.1}x volume ({:.0} lines in 15m vs {:.1} baseline)", a.spike_ratio, a.current_15m, a.baseline_15m_avg),
+                }));
+            }
+            recommended_actions.push(json!({
+                "label": "Inspect spiking Loki logs",
+                "prompt": format!("Query Loki logs for host={} unit={} over the last 30 minutes and summarize the root cause.", loki_anom.anomalies[0].host, loki_anom.anomalies[0].unit),
+            }));
+        }
+
+        if let Ok(rag_hits) = rag_hits
+            && !rag_hits.is_empty()
+        {
+            let refs: Vec<String> = rag_hits
+                .iter()
+                .map(|h| format!("{} ({}%)", h.title, h.relevance_pct))
+                .collect();
+            findings.push(json!({
+                "source": "runbook",
+                "label": "Runbook References",
+                "detail": refs.join(" · "),
+            }));
+        }
+
+        if recommended_actions.is_empty() {
+            recommended_actions.push(json!({
+                "label": "Investigate in Sentinel Chat",
+                "prompt": format!("Investigate this triage brief further: {title}. Context: {context_note}"),
+            }));
+        }
+
+        let summary = format!(
+            "{context_note} Correlated {} live telemetry/log/runbook signals automatically (read-only).",
+            findings.len()
+        );
+
+        let saved = self
+            .store()
+            .create_ai_triage_brief(NewAiTriageBrief {
+                trigger_key: trigger_key.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                severity: severity.to_string(),
+                title: title.to_string(),
+                summary: summary.clone(),
+                findings,
+                recommended_actions,
+                session_id: None,
+            })
+            .await
+            .ok()?;
+
+        // Dispatch push notification for critical severity briefs
+        if severity.eq_ignore_ascii_case("critical") {
+            let _ = self
+                .dispatch_household_push(&PushNotificationPayload {
+                    title: format!("Sentinel Triage · {title}"),
+                    body: summary,
+                    url: "/assistant".into(),
+                    tag: format!("sentinel-triage-{}", saved.id),
+                    badge_increment: 1,
+                    image: None,
+                    event_type: Some(format!("ai.triage.{trigger_kind}")),
+                    resource_id: None,
+                    actions: Vec::new(),
+                })
+                .await;
+        }
+
+        Some(saved)
+    }
+
+    /// Lightweight periodic poll for Prometheus NUT UPS anomalies and Loki >5x log spikes.
+    pub async fn run_scheduled_triage_poll(&self) {
+        let sys_actor = ActorContext::system("sentinel-triage-poller");
+
+        // 1. Check Prometheus / NUT UPS power status
+        if let Ok(tel) = self.telemetry_summary_json(&sys_actor).await
+            && let Some(ups_arr) = tel.get("ups_units").and_then(Value::as_array)
+        {
+            for u in ups_arr {
+                let on_bat = u
+                    .get("on_battery")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let charge = u.get("battery_charge_pct").and_then(Value::as_f64);
+                if on_bat || charge.is_some_and(|c| c < 35.0) {
+                    let label = u.get("label").and_then(Value::as_str).unwrap_or("UPS");
+                    let pct_txt = charge
+                        .map(|c| format!("{c:.0}%"))
+                        .unwrap_or_else(|| "unknown".into());
+                    let sev = if charge.is_some_and(|c| c < 35.0) {
+                        "critical"
+                    } else {
+                        "warning"
+                    };
+                    let _ = self
+                        .run_autonomous_triage(
+                            &format!("ups:{label}"),
+                            "ups_power",
+                            sev,
+                            &format!("{label} on battery ({pct_txt})"),
+                            &format!("UPS {label} reported on_battery={on_bat}, charge={pct_txt}."),
+                        )
+                        .await;
+                }
+            }
+        }
+
+        // 2. Check Loki log-volume >5x spikes
+        let loki = self
+            .query_loki_log_volume_anomalies(&sys_actor, Some(15), Some(5.0))
+            .await;
+        if loki.ok && !loki.anomalies.is_empty() {
+            let lead = &loki.anomalies[0];
+            let _ = self
+                .run_autonomous_triage(
+                    &format!("loki_spike:{}:{}", lead.host, lead.unit),
+                    "loki_spike",
+                    if lead.spike_ratio >= 10.0 {
+                        "critical"
+                    } else {
+                        "warning"
+                    },
+                    &format!("Log spike on {} / {}", lead.host, lead.unit),
+                    &loki.summary,
+                )
+                .await;
+        }
+    }
+}
+
+/// Deterministic SRE rule compiler for Uptime, UPS, and Loki event triggers on the Main Bus.
+fn compile_sre_deterministic_rule(prompt: &str, lower: &str) -> Option<AutomationDefinition> {
+    let is_uptime = lower.contains("uptime")
+        || lower.contains("monitor goes down")
+        || lower.contains("service goes down");
+    let is_ups =
+        lower.contains("ups") || lower.contains("on battery") || lower.contains("power outage");
+    let is_loki =
+        lower.contains("log spike") || lower.contains("crash loop") || lower.contains("loki");
+
+    if !is_uptime && !is_ups && !is_loki {
+        return None;
+    }
+
+    let (trigger_event, default_name) = if is_ups {
+        ("ups.on_battery", "UPS On Battery Alert")
+    } else if is_loki {
+        ("loki.log_spike", "Log Volume Spike Triage")
+    } else if lower.contains("recover") {
+        ("uptime.monitor.recovered", "Uptime Monitor Recovery Alert")
+    } else {
+        ("uptime.monitor.down", "Uptime Monitor Down Alert")
+    };
+
+    let wants_triage =
+        lower.contains("triage") || lower.contains("investigate") || lower.contains("diagnose");
+    let mut actions = vec![AutomationAction::InvokeCommand {
+        command_name: "system.notify".into(),
+        resource_id: None,
+        input: json!({
+            "title": default_name,
+            "body": format!("Triggered by {trigger_event}: {prompt}"),
+        }),
+    }];
+    if wants_triage {
+        actions.push(AutomationAction::InvokeCommand {
+            command_name: "system.run_triage".into(),
+            resource_id: None,
+            input: json!({
+                "trigger_event": trigger_event,
+                "prompt": prompt,
+            }),
+        });
+    }
+
+    Some(AutomationDefinition {
+        id: sentinel_core::AutomationId::new(),
+        name: default_name.into(),
+        description: Some(prompt.to_string()),
+        enabled: true,
+        triggers: vec![AutomationTrigger::Event {
+            event_type: trigger_event.into(),
+            resource_id: None,
+        }],
+        conditions: Vec::new(),
+        actions,
+        policy: ExecutionPolicy {
+            max_concurrency: 1,
+            cooldown_seconds: 900,
+            debounce_seconds: 15,
+            max_chain_depth: 2,
+            on_failure: FailurePolicy::Continue,
+        },
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai_guardrails::{ToolExecutionTier, tool_execution_tier};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn computes_unified_diff_and_applies_targeted_runbook_edits() {
+        let orig = "# Network\n\n## DNS\n- Primary: 10.0.0.1\n- Backup: 10.0.0.2\n";
+        let patched = apply_runbook_patch_edits(
+            orig,
+            &[RunbookPatchEdit {
+                find: "- Backup: 10.0.0.2".into(),
+                replace: "- Backup: 10.0.0.53".into(),
+            }],
+        )
+        .unwrap_or_default();
+        assert!(patched.contains("10.0.0.53"));
+
+        let diff = compute_unified_markdown_diff("01-network.md", orig, &patched);
+        assert!(!diff.unchanged);
+        assert_eq!(diff.added_lines, 1);
+        assert_eq!(diff.removed_lines, 1);
+        assert!(diff.unified_diff.contains("--- a/01-network.md"));
+        assert!(diff.unified_diff.contains("+++ b/01-network.md"));
+        assert!(
+            diff.unified_diff.contains("-- Backup: 10.0.0.2")
+                || diff.unified_diff.contains("- - Backup: 10.0.0.2")
+                || diff.unified_diff.contains("-- Backup")
+        );
+        assert!(diff.unified_diff.contains("+- Backup: 10.0.0.53"));
+    }
+
+    #[test]
+    fn parses_natural_timeline_windows() {
+        let now = DateTime::parse_from_rfc3339("2026-12-30T20:00:00Z")
+            .ok()
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+
+        let (s1, e1, _) = parse_timeline_window(Some("last 4 hours"), None, None, now);
+        assert_eq!((e1 - s1).num_hours(), 4);
+
+        let (s2, e2, _) = parse_timeline_window(Some("last 30 minutes"), None, None, now);
+        assert_eq!((e2 - s2).num_minutes(), 30);
+
+        let (s3, e3, _) = parse_timeline_window(Some("today 2pm-6pm"), None, None, now);
+        assert_eq!((e3 - s3).num_hours(), 4);
+    }
+
+    #[test]
+    fn detects_loki_volume_spikes_above_threshold() {
+        let mut curr = HashMap::new();
+        let mut base = HashMap::new();
+        curr.insert(
+            (
+                "host-a".into(),
+                "systemd_journal".into(),
+                "app.service".into(),
+            ),
+            250.0,
+        );
+        base.insert(
+            (
+                "host-a".into(),
+                "systemd_journal".into(),
+                "app.service".into(),
+            ),
+            20.0,
+        );
+        curr.insert(
+            (
+                "host-b".into(),
+                "systemd_journal".into(),
+                "cron.service".into(),
+            ),
+            15.0,
+        );
+        base.insert(
+            (
+                "host-b".into(),
+                "systemd_journal".into(),
+                "cron.service".into(),
+            ),
+            12.0,
+        );
+
+        let (anomalies, top) = evaluate_loki_volume_spikes(&curr, &base, 5.0);
+        assert_eq!(anomalies.len(), 1);
+        assert_eq!(anomalies[0].unit, "app.service");
+        assert!(anomalies[0].spike_ratio >= 12.0);
+        assert_eq!(top.len(), 2);
+    }
+
+    #[test]
+    fn classifies_two_tier_guardrails_and_default_persona() {
+        assert_eq!(
+            tool_execution_tier("query_loki_logs"),
+            Some(ToolExecutionTier::Tier0AutoRead)
+        );
+        assert_eq!(
+            tool_execution_tier("correlate_household_timeline"),
+            Some(ToolExecutionTier::Tier0AutoRead)
+        );
+        assert_eq!(
+            tool_execution_tier("draft_automation_rule"),
+            Some(ToolExecutionTier::Tier0AutoRead)
+        );
+        assert_eq!(
+            tool_execution_tier("control_lights"),
+            Some(ToolExecutionTier::Tier0AutoSafeHome)
+        );
+        assert_eq!(
+            tool_execution_tier("propose_runbook_patch"),
+            Some(ToolExecutionTier::Tier1RequireApproval)
+        );
+        assert_eq!(
+            tool_execution_tier("activate_automation_rule"),
+            Some(ToolExecutionTier::Tier1RequireApproval)
+        );
+
+        let admin = ActorContext::system("admin");
+        assert_eq!(AppService::default_persona_for_actor(&admin), "operator");
+
+        let mut member = ActorContext::system("member");
+        member.scopes = BTreeSet::from([PermissionScope::Observe, PermissionScope::Control]);
+        assert_eq!(AppService::default_persona_for_actor(&member), "household");
+    }
+}

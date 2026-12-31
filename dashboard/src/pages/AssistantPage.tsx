@@ -68,6 +68,8 @@ import {
     extractToolErrorMessage,
     isRealToolError,
 } from "../components/AssistantApprovalTray";
+import { AssistantTriageDrawer } from "../components/AssistantTriageDrawer";
+import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { AssistantUsageRing } from "../components/AssistantUsageRing";
 import { Badge, Button, HapticTapButton } from "../components/ui";
@@ -630,6 +632,14 @@ export function AssistantPage() {
         typeof navigator.mediaDevices?.getUserMedia === "function" &&
         typeof MediaRecorder !== "undefined";
     const speechSupported = mediaRecordSupported || Boolean(getSpeechRecognitionCtor());
+
+    const { data: actorPersona } = useQuery({
+        queryKey: ["ai-actor-persona"],
+        queryFn: () => aiKnowledgeApi.getPersona(),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const isHouseholdPersona = actorPersona?.persona === "household";
 
     const { data: aiConfig } = useQuery({
         queryKey: ["ai-config"],
@@ -1654,8 +1664,12 @@ export function AssistantPage() {
                         </button>
                     </div>
 
-                    {/* Right: Minimal Mobile Controls (Brain + New Chat), Full Pills on Desktop */}
+                    {/* Right: Minimal Mobile Controls (Triage + Brain + New Chat), Full Pills on Desktop */}
                     <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                        <AssistantTriageDrawer
+                            hiddenInHouseholdMode={isHouseholdPersona}
+                            onInvestigateInChat={(prompt) => void handleSend(prompt)}
+                        />
                         {messages.length > 0 && (
                             <button
                                 type="button"

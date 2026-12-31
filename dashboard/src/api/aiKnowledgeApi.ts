@@ -102,4 +102,74 @@ export const aiKnowledgeApi = {
         const qs = sampleQuery?.trim() ? `?q=${encodeURIComponent(sampleQuery.trim())}` : "";
         return apiFetch<SystemPromptPreviewResponse>(`/ai/knowledge/prompt-preview${qs}`);
     },
+
+    approvePendingAction: (actionId: string): Promise<Record<string, unknown>> =>
+        apiFetch<Record<string, unknown>>(`/ai/pending-actions/${encodeURIComponent(actionId)}/approve`, {
+            method: "POST",
+        }),
+
+    denyPendingAction: (
+        actionId: string,
+        reason?: string,
+    ): Promise<{ ok: boolean; id: string; status: string }> =>
+        apiFetch(`/ai/pending-actions/${encodeURIComponent(actionId)}/deny`, {
+            method: "POST",
+            body: JSON.stringify(reason ? { reason } : {}),
+        }),
+
+    listTriageBriefs: (
+        status?: "open" | "acknowledged" | "dismissed",
+    ): Promise<{ briefs: AiTriageBrief[]; open_count: number }> => {
+        const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+        return apiFetch(`/ai/triage-briefs${qs}`);
+    },
+
+    updateTriageBriefStatus: (
+        id: string,
+        status: "open" | "acknowledged" | "dismissed",
+    ): Promise<{ ok: boolean; id: string; status: string }> =>
+        apiFetch(`/ai/triage-briefs/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status }),
+        }),
+
+    getPersona: (): Promise<AiActorPersona> => apiFetch<AiActorPersona>("/ai/preferences"),
+
+    setPersona: (persona: "operator" | "household"): Promise<AiActorPersona> =>
+        apiFetch<AiActorPersona>("/ai/preferences", {
+            method: "PUT",
+            body: JSON.stringify({ persona }),
+        }),
 };
+
+export interface AiTriageFinding {
+    source?: string;
+    label?: string;
+    detail?: string;
+}
+
+export interface AiTriageRecommendedAction {
+    label?: string;
+    prompt?: string;
+}
+
+export interface AiTriageBrief {
+    id: string;
+    trigger_key: string;
+    trigger_kind: string;
+    severity: "critical" | "warning" | "info" | string;
+    title: string;
+    summary: string;
+    findings: AiTriageFinding[];
+    recommended_actions: AiTriageRecommendedAction[];
+    status: "open" | "acknowledged" | "dismissed" | string;
+    session_id: string | null;
+    created_at: string;
+}
+
+export interface AiActorPersona {
+    actor_id: string;
+    persona: "operator" | "household";
+    is_override: boolean;
+    default_persona: "operator" | "household";
+}

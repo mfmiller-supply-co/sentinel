@@ -607,6 +607,32 @@ impl RuntimeSupervisor {
                             }
                             _ => {}
                         }
+                        match app_prune
+                            .store()
+                            .prune_historical_tables_batched(14, ev_days.min(30), 30, 30, 7)
+                            .await
+                        {
+                            Ok(rep)
+                                if rep.telemetry_points_deleted > 0
+                                    || rep.domain_events_deleted > 0
+                                    || rep.house_observations_deleted > 0
+                                    || rep.triage_briefs_deleted > 0
+                                    || rep.expired_pending_actions_deleted > 0 =>
+                            {
+                                tracing::info!(
+                                    telemetry = rep.telemetry_points_deleted,
+                                    events = rep.domain_events_deleted,
+                                    observations = rep.house_observations_deleted,
+                                    triage = rep.triage_briefs_deleted,
+                                    pending = rep.expired_pending_actions_deleted,
+                                    "Pruned bounded historical batches"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Bounded historical retention prune failed");
+                            }
+                            _ => {}
+                        }
                         if let Err(err) = app_prune.store().database().checkpoint_wal().await {
                             tracing::warn!(error = %err, "SQLite WAL checkpoint failed");
                         }
@@ -671,6 +697,13 @@ impl RuntimeSupervisor {
         let cancel_circ = self.cancel.clone();
         self.tasks.spawn(async move {
             run_adaptive_and_briefing_loop(app_circ, cancel_circ).await;
+        });
+
+        // 10. Spawn Event-Driven Autonomous Triage Runner (strictly read-only, rate-limited)
+        let app_triage = self.app.clone();
+        let cancel_triage = self.cancel.clone();
+        self.tasks.spawn(async move {
+            run_autonomous_triage_loop(app_triage, cancel_triage).await;
         });
 
         Ok(())
@@ -1716,4 +1749,117 @@ async fn probe_dns_ms(host_port: &str) -> Option<f64> {
         Ok(Ok(mut addrs)) => addrs.next().map(|_| start.elapsed().as_secs_f64() * 1000.0),
         _ => None,
     }
+}
+
+/// Bounded, rate-limited event-driven autonomous triage runner subscribed to the Main Bus:
+/// reacts to uptime state transitions, quiet-hour priority smart detections, and periodic
+/// Prometheus/NUT UPS + Loki log-volume spike anomalies without ever executing mutations.
+async fn run_autonomous_triage_loop(app: AppService, cancel: CancellationToken) {
+    app.runtime()
+        .upsert_task(
+            "autonomous-triage",
+            "ai-agent",
+            TaskLifecycleState::Running,
+            vec!["event-bus".into(), "storage".into()],
+            None,
+            false,
+        )
+        .await;
+
+    let mut rx = app.runtime().subscribe_signals();
+    let mut poll_interval = tokio::time::interval(Duration::from_secs(600));
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // Wait briefly after startup so integrations & uptime monitors complete initial sync
+    tokio::select! {
+        _ = cancel.cancelled() => return,
+        _ = tokio::time::sleep(Duration::from_secs(45)) => {}
+    }
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = poll_interval.tick() => {
+                app.run_scheduled_triage_poll().await;
+            }
+            signal = rx.recv() => {
+                let Ok(sentinel_application::runtime_state::RuntimeSignal::Event { event, .. }) = signal else {
+                    continue;
+                };
+                let et = event.event_type.as_str();
+                match et {
+                    "uptime.monitor.down" | "uptime.monitor.recovered" => {
+                        let name = event
+                            .payload
+                            .get("name")
+                            .or_else(|| event.payload.get("monitor"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Monitor");
+                        let msg = event
+                            .payload
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("State transition detected");
+                        let is_down = et == "uptime.monitor.down";
+                        let sev = if is_down { "critical" } else { "info" };
+                        let title = if is_down {
+                            format!("{name} is down")
+                        } else {
+                            format!("{name} recovered")
+                        };
+                        let app_c = app.clone();
+                        let tkey = format!("uptime:{et}:{name}");
+                        let ctx = format!("{title}: {msg}");
+                        tokio::spawn(async move {
+                            let _ = app_c
+                                .run_autonomous_triage(&tkey, "uptime_transition", sev, &title, &ctx)
+                                .await;
+                        });
+                    }
+                    "person.detected" | "package.detected" => {
+                        // Only auto-triage camera detections during quiet hours (22:00–06:30 local)
+                        let hour = chrono::Local::now().hour();
+                        let is_quiet = !(7..22).contains(&hour);
+                        if is_quiet {
+                            let cam = event
+                                .payload
+                                .get("camera")
+                                .or_else(|| event.payload.get("resource_name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Exterior camera")
+                                .to_string();
+                            let kind_label = if et == "package.detected" { "Package" } else { "Person" };
+                            let title = format!("{kind_label} detected at {cam} (quiet hours)");
+                            let tkey = format!("camera:{et}:{cam}");
+                            let detail = format!("{kind_label} spotted by {cam} during quiet hours.");
+                            let app_c = app.clone();
+                            tokio::spawn(async move {
+                                let _ = app_c
+                                    .run_autonomous_triage(
+                                        &tkey,
+                                        "camera_priority",
+                                        "warning",
+                                        &title,
+                                        &detail,
+                                    )
+                                    .await;
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    app.runtime()
+        .upsert_task(
+            "autonomous-triage",
+            "ai-agent",
+            TaskLifecycleState::Stopped,
+            vec![],
+            None,
+            false,
+        )
+        .await;
 }

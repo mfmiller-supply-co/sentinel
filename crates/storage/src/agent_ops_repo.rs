@@ -1,0 +1,632 @@
+//! Storage repository for autonomous agent operations:
+//! - Tier-1 persisted pending approvals (`ai_pending_actions`) with expiry & audit linkage
+//! - Proactive event-driven triage briefs (`ai_triage_briefs`)
+//! - Per-actor assistant persona preferences (`ai_actor_preferences`)
+//! - Bounded WAL-friendly historical retention pruner across high-volume telemetry/event tables.
+
+use chrono::{DateTime, Duration, Utc};
+use diesel::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::pool::StorageResult;
+use crate::repositories::Store;
+use crate::schema::{ai_actor_preferences, ai_pending_actions, ai_triage_briefs};
+
+fn parse_dt(raw: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+// ── Persisted Tier-1 Pending Actions ─────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiPendingActionRecord {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub message_id: Option<String>,
+    pub trace_index: Option<i32>,
+    pub actor_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub preview: Value,
+    /// `"pending"` | `"approved"` | `"denied"` | `"expired"`
+    pub status: String,
+    pub expires_at: DateTime<Utc>,
+    pub decided_by: Option<String>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub execution_result: Option<Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAiPendingAction {
+    pub session_id: Option<String>,
+    pub message_id: Option<String>,
+    pub trace_index: Option<i32>,
+    pub actor_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub preview: Value,
+    pub ttl_seconds: i64,
+}
+
+#[derive(Debug, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_pending_actions)]
+struct AiPendingActionRow {
+    id: String,
+    session_id: Option<String>,
+    message_id: Option<String>,
+    trace_index: Option<i32>,
+    actor_id: String,
+    tool_name: String,
+    arguments_json: String,
+    preview_json: String,
+    status: String,
+    expires_at: String,
+    decided_by: Option<String>,
+    decided_at: Option<String>,
+    execution_result_json: Option<String>,
+    created_at: String,
+}
+
+impl From<AiPendingActionRow> for AiPendingActionRecord {
+    fn from(r: AiPendingActionRow) -> Self {
+        Self {
+            id: r.id,
+            session_id: r.session_id,
+            message_id: r.message_id,
+            trace_index: r.trace_index,
+            actor_id: r.actor_id,
+            tool_name: r.tool_name,
+            arguments: serde_json::from_str(&r.arguments_json).unwrap_or_else(|_| json!({})),
+            preview: serde_json::from_str(&r.preview_json).unwrap_or_else(|_| json!({})),
+            status: r.status,
+            expires_at: parse_dt(&r.expires_at),
+            decided_by: r.decided_by,
+            decided_at: r.decided_at.as_deref().map(parse_dt),
+            execution_result: r
+                .execution_result_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            created_at: parse_dt(&r.created_at),
+        }
+    }
+}
+
+// ── Event-Driven Autonomous Triage Briefs ────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTriageBriefRecord {
+    pub id: String,
+    pub trigger_key: String,
+    pub trigger_kind: String,
+    /// `"critical"` | `"warning"` | `"info"`
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    pub findings: Vec<Value>,
+    pub recommended_actions: Vec<Value>,
+    /// `"open"` | `"acknowledged"` | `"dismissed"`
+    pub status: String,
+    pub session_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAiTriageBrief {
+    pub trigger_key: String,
+    pub trigger_kind: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    pub findings: Vec<Value>,
+    pub recommended_actions: Vec<Value>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_triage_briefs)]
+struct AiTriageBriefRow {
+    id: String,
+    trigger_key: String,
+    trigger_kind: String,
+    severity: String,
+    title: String,
+    summary: String,
+    findings_json: String,
+    recommended_actions_json: String,
+    status: String,
+    session_id: Option<String>,
+    created_at: String,
+}
+
+impl From<AiTriageBriefRow> for AiTriageBriefRecord {
+    fn from(r: AiTriageBriefRow) -> Self {
+        Self {
+            id: r.id,
+            trigger_key: r.trigger_key,
+            trigger_kind: r.trigger_kind,
+            severity: r.severity,
+            title: r.title,
+            summary: r.summary,
+            findings: serde_json::from_str(&r.findings_json).unwrap_or_default(),
+            recommended_actions: serde_json::from_str(&r.recommended_actions_json)
+                .unwrap_or_default(),
+            status: r.status,
+            session_id: r.session_id,
+            created_at: parse_dt(&r.created_at),
+        }
+    }
+}
+
+// ── Per-Actor Assistant Persona Preferences ──────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiActorPreferenceRecord {
+    pub actor_id: String,
+    /// `"operator"` | `"household"`
+    pub persona: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_actor_preferences)]
+struct AiActorPreferenceRow {
+    actor_id: String,
+    persona: String,
+    updated_at: String,
+}
+
+impl From<AiActorPreferenceRow> for AiActorPreferenceRecord {
+    fn from(r: AiActorPreferenceRow) -> Self {
+        Self {
+            actor_id: r.actor_id,
+            persona: r.persona,
+            updated_at: parse_dt(&r.updated_at),
+        }
+    }
+}
+
+// ── Historical Retention Prune Report ────────────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RetentionPruneReport {
+    pub telemetry_points_deleted: usize,
+    pub domain_events_deleted: usize,
+    pub house_observations_deleted: usize,
+    pub triage_briefs_deleted: usize,
+    pub expired_pending_actions_deleted: usize,
+    pub wal_checkpointed: bool,
+}
+
+impl Store {
+    // ── Pending Actions CRUD ─────────────────────────────────────────────────
+
+    pub async fn create_ai_pending_action(
+        &self,
+        input: NewAiPendingAction,
+    ) -> StorageResult<AiPendingActionRecord> {
+        let now = Utc::now();
+        let ttl = input.ttl_seconds.clamp(60, 86_400);
+        let expires_at = now + Duration::seconds(ttl);
+        let id = format!("apa-{}", Uuid::now_v7());
+        let row = AiPendingActionRow {
+            id: id.clone(),
+            session_id: input.session_id.clone(),
+            message_id: input.message_id.clone(),
+            trace_index: input.trace_index,
+            actor_id: input.actor_id.clone(),
+            tool_name: input.tool_name.clone(),
+            arguments_json: serde_json::to_string(&input.arguments).unwrap_or_else(|_| "{}".into()),
+            preview_json: serde_json::to_string(&input.preview).unwrap_or_else(|_| "{}".into()),
+            status: "pending".into(),
+            expires_at: expires_at.to_rfc3339(),
+            decided_by: None,
+            decided_at: None,
+            execution_result_json: None,
+            created_at: now.to_rfc3339(),
+        };
+        self.db
+            .run(move |conn| {
+                diesel::insert_into(ai_pending_actions::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await?;
+        Ok(AiPendingActionRecord {
+            id,
+            session_id: input.session_id,
+            message_id: input.message_id,
+            trace_index: input.trace_index,
+            actor_id: input.actor_id,
+            tool_name: input.tool_name,
+            arguments: input.arguments,
+            preview: input.preview,
+            status: "pending".into(),
+            expires_at,
+            decided_by: None,
+            decided_at: None,
+            execution_result: None,
+            created_at: now,
+        })
+    }
+
+    pub async fn attach_pending_action_message(
+        &self,
+        action_id: &str,
+        session_id: &str,
+        message_id: &str,
+        trace_index: i32,
+    ) -> StorageResult<bool> {
+        let aid = action_id.to_string();
+        let sid = session_id.to_string();
+        let mid = message_id.to_string();
+        self.db
+            .run(move |conn| {
+                let updated = diesel::update(
+                    ai_pending_actions::table.filter(ai_pending_actions::id.eq(&aid)),
+                )
+                .set((
+                    ai_pending_actions::session_id.eq(Some(sid)),
+                    ai_pending_actions::message_id.eq(Some(mid)),
+                    ai_pending_actions::trace_index.eq(Some(trace_index)),
+                ))
+                .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
+    pub async fn get_ai_pending_action(
+        &self,
+        action_id: &str,
+    ) -> StorageResult<Option<AiPendingActionRecord>> {
+        let aid = action_id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiPendingActionRow> = ai_pending_actions::table
+                    .filter(ai_pending_actions::id.eq(&aid))
+                    .select(AiPendingActionRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiPendingActionRecord::from))
+            })
+            .await
+    }
+
+    pub async fn list_ai_pending_actions(
+        &self,
+        session_id: Option<&str>,
+        status_filter: Option<&str>,
+        limit: i64,
+    ) -> StorageResult<Vec<AiPendingActionRecord>> {
+        let sid = session_id.map(str::to_string);
+        let status = status_filter.map(str::to_string);
+        let cap = limit.clamp(1, 100);
+        let now_str = Utc::now().to_rfc3339();
+        self.db
+            .run(move |conn| {
+                // Mark expired pending actions cleanly before listing
+                let _ = diesel::update(
+                    ai_pending_actions::table
+                        .filter(ai_pending_actions::status.eq("pending"))
+                        .filter(ai_pending_actions::expires_at.lt(&now_str)),
+                )
+                .set(ai_pending_actions::status.eq("expired"))
+                .execute(conn);
+
+                let mut stmt = ai_pending_actions::table.into_boxed();
+                if let Some(ref s) = sid {
+                    stmt = stmt.filter(ai_pending_actions::session_id.eq(s));
+                }
+                if let Some(ref st) = status {
+                    stmt = stmt.filter(ai_pending_actions::status.eq(st));
+                }
+                let rows: Vec<AiPendingActionRow> = stmt
+                    .order(ai_pending_actions::created_at.desc())
+                    .limit(cap)
+                    .select(AiPendingActionRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiPendingActionRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn decide_ai_pending_action(
+        &self,
+        action_id: &str,
+        new_status: &str,
+        decided_by: &str,
+        execution_result: Option<&Value>,
+    ) -> StorageResult<bool> {
+        let aid = action_id.to_string();
+        let st = new_status.to_string();
+        let who = decided_by.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let exec_json = execution_result.and_then(|v| serde_json::to_string(v).ok());
+        self.db
+            .run(move |conn| {
+                let updated = diesel::update(
+                    ai_pending_actions::table.filter(ai_pending_actions::id.eq(&aid)),
+                )
+                .set((
+                    ai_pending_actions::status.eq(st),
+                    ai_pending_actions::decided_by.eq(Some(who)),
+                    ai_pending_actions::decided_at.eq(Some(now_str)),
+                    ai_pending_actions::execution_result_json.eq(exec_json),
+                ))
+                .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
+    // ── Autonomous Triage Briefs CRUD ────────────────────────────────────────
+
+    pub async fn create_ai_triage_brief(
+        &self,
+        input: NewAiTriageBrief,
+    ) -> StorageResult<AiTriageBriefRecord> {
+        let now = Utc::now();
+        let id = format!("atb-{}", Uuid::now_v7());
+        let row = AiTriageBriefRow {
+            id: id.clone(),
+            trigger_key: input.trigger_key.clone(),
+            trigger_kind: input.trigger_kind.clone(),
+            severity: input.severity.clone(),
+            title: input.title.clone(),
+            summary: input.summary.clone(),
+            findings_json: serde_json::to_string(&input.findings).unwrap_or_else(|_| "[]".into()),
+            recommended_actions_json: serde_json::to_string(&input.recommended_actions)
+                .unwrap_or_else(|_| "[]".into()),
+            status: "open".into(),
+            session_id: input.session_id.clone(),
+            created_at: now.to_rfc3339(),
+        };
+        self.db
+            .run(move |conn| {
+                diesel::insert_into(ai_triage_briefs::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await?;
+        Ok(AiTriageBriefRecord {
+            id,
+            trigger_key: input.trigger_key,
+            trigger_kind: input.trigger_kind,
+            severity: input.severity,
+            title: input.title,
+            summary: input.summary,
+            findings: input.findings,
+            recommended_actions: input.recommended_actions,
+            status: "open".into(),
+            session_id: input.session_id,
+            created_at: now,
+        })
+    }
+
+    pub async fn list_ai_triage_briefs(
+        &self,
+        status_filter: Option<&str>,
+        limit: i64,
+    ) -> StorageResult<Vec<AiTriageBriefRecord>> {
+        let st = status_filter.map(str::to_string);
+        let cap = limit.clamp(1, 100);
+        self.db
+            .run(move |conn| {
+                let mut stmt = ai_triage_briefs::table.into_boxed();
+                if let Some(ref s) = st {
+                    stmt = stmt.filter(ai_triage_briefs::status.eq(s));
+                }
+                let rows: Vec<AiTriageBriefRow> = stmt
+                    .order(ai_triage_briefs::created_at.desc())
+                    .limit(cap)
+                    .select(AiTriageBriefRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiTriageBriefRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn update_ai_triage_brief_status(
+        &self,
+        brief_id: &str,
+        status: &str,
+    ) -> StorageResult<bool> {
+        let bid = brief_id.to_string();
+        let st = status.to_string();
+        self.db
+            .run(move |conn| {
+                let updated =
+                    diesel::update(ai_triage_briefs::table.filter(ai_triage_briefs::id.eq(&bid)))
+                        .set(ai_triage_briefs::status.eq(st))
+                        .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
+    pub async fn latest_triage_brief_for_trigger(
+        &self,
+        trigger_key: &str,
+    ) -> StorageResult<Option<AiTriageBriefRecord>> {
+        let tk = trigger_key.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiTriageBriefRow> = ai_triage_briefs::table
+                    .filter(ai_triage_briefs::trigger_key.eq(&tk))
+                    .order(ai_triage_briefs::created_at.desc())
+                    .select(AiTriageBriefRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiTriageBriefRecord::from))
+            })
+            .await
+    }
+
+    pub async fn count_triage_briefs_since(&self, since: DateTime<Utc>) -> StorageResult<i64> {
+        let since_str = since.to_rfc3339();
+        self.db
+            .run(move |conn| {
+                let cnt: i64 = ai_triage_briefs::table
+                    .filter(ai_triage_briefs::created_at.ge(&since_str))
+                    .count()
+                    .get_result(conn)?;
+                Ok(cnt)
+            })
+            .await
+    }
+
+    // ── Per-Actor Assistant Persona Preferences ──────────────────────────────
+
+    pub async fn get_ai_actor_preference(
+        &self,
+        actor_id: &str,
+    ) -> StorageResult<Option<AiActorPreferenceRecord>> {
+        let aid = actor_id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiActorPreferenceRow> = ai_actor_preferences::table
+                    .filter(ai_actor_preferences::actor_id.eq(&aid))
+                    .select(AiActorPreferenceRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiActorPreferenceRecord::from))
+            })
+            .await
+    }
+
+    pub async fn upsert_ai_actor_preference(
+        &self,
+        actor_id: &str,
+        persona: &str,
+    ) -> StorageResult<AiActorPreferenceRecord> {
+        let now = Utc::now();
+        let aid = actor_id.to_string();
+        let p = if persona.eq_ignore_ascii_case("household") {
+            "household".to_string()
+        } else {
+            "operator".to_string()
+        };
+        let row = AiActorPreferenceRow {
+            actor_id: aid.clone(),
+            persona: p.clone(),
+            updated_at: now.to_rfc3339(),
+        };
+        let p_upd = p.clone();
+        let now_upd = now.to_rfc3339();
+        self.db
+            .run(move |conn| {
+                diesel::insert_into(ai_actor_preferences::table)
+                    .values(&row)
+                    .on_conflict(ai_actor_preferences::actor_id)
+                    .do_update()
+                    .set((
+                        ai_actor_preferences::persona.eq(&p_upd),
+                        ai_actor_preferences::updated_at.eq(&now_upd),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await?;
+        Ok(AiActorPreferenceRecord {
+            actor_id: aid,
+            persona: p,
+            updated_at: now,
+        })
+    }
+
+    // ── Bounded WAL-Friendly Historical Retention Pruner ─────────────────────
+
+    /// Deletes expired rows in bounded batches (`<= 10_000` per table per pass) so SQLite WAL
+    /// never suffers long write-lock stalls, then runs `PRAGMA wal_checkpoint(TRUNCATE)` & `PRAGMA optimize`.
+    pub async fn prune_historical_tables_batched(
+        &self,
+        telemetry_days: i64,
+        domain_events_days: i64,
+        house_obs_days: i64,
+        triage_days: i64,
+        pending_action_days: i64,
+    ) -> StorageResult<RetentionPruneReport> {
+        let now = Utc::now();
+        let tel_cutoff = (now - Duration::days(telemetry_days.max(1))).to_rfc3339();
+        let ev_cutoff = (now - Duration::days(domain_events_days.max(1))).to_rfc3339();
+        let obs_cutoff = (now - Duration::days(house_obs_days.max(1))).to_rfc3339();
+        let triage_cutoff = (now - Duration::days(triage_days.max(1))).to_rfc3339();
+        let pending_cutoff = (now - Duration::days(pending_action_days.max(1))).to_rfc3339();
+
+        self.db
+            .run(move |conn| {
+                let mut report = RetentionPruneReport::default();
+
+                // Delete in bounded 10k-row chunks (up to 5 chunks per table per maintenance cycle)
+                // so active dashboard writes stay sub-millisecond.
+                for _ in 0..5 {
+                    let deleted = diesel::sql_query(
+                        "DELETE FROM telemetry_points WHERE rowid IN (SELECT rowid FROM telemetry_points WHERE ts < ?1 LIMIT 10000)",
+                    )
+                    .bind::<diesel::sql_types::Text, _>(&tel_cutoff)
+                    .execute(conn)
+                    .unwrap_or(0);
+                    report.telemetry_points_deleted += deleted;
+                    if deleted < 10_000 {
+                        break;
+                    }
+                }
+
+                for _ in 0..5 {
+                    let deleted = diesel::sql_query(
+                        "DELETE FROM domain_events WHERE rowid IN (SELECT rowid FROM domain_events WHERE timestamp < ?1 LIMIT 10000)",
+                    )
+                    .bind::<diesel::sql_types::Text, _>(&ev_cutoff)
+                    .execute(conn)
+                    .unwrap_or(0);
+                    report.domain_events_deleted += deleted;
+                    if deleted < 10_000 {
+                        break;
+                    }
+                }
+
+                for _ in 0..5 {
+                    let deleted = diesel::sql_query(
+                        "DELETE FROM house_observations WHERE rowid IN (SELECT rowid FROM house_observations WHERE observed_at < ?1 LIMIT 10000)",
+                    )
+                    .bind::<diesel::sql_types::Text, _>(&obs_cutoff)
+                    .execute(conn)
+                    .unwrap_or(0);
+                    report.house_observations_deleted += deleted;
+                    if deleted < 10_000 {
+                        break;
+                    }
+                }
+
+                report.triage_briefs_deleted = diesel::sql_query(
+                    "DELETE FROM ai_triage_briefs WHERE created_at < ?1 AND status != 'open'",
+                )
+                .bind::<diesel::sql_types::Text, _>(&triage_cutoff)
+                .execute(conn)
+                .unwrap_or(0);
+
+                report.expired_pending_actions_deleted = diesel::sql_query(
+                    "DELETE FROM ai_pending_actions WHERE created_at < ?1 AND status != 'pending'",
+                )
+                .bind::<diesel::sql_types::Text, _>(&pending_cutoff)
+                .execute(conn)
+                .unwrap_or(0);
+
+                let cp_ok = diesel::sql_query("PRAGMA wal_checkpoint(TRUNCATE);")
+                    .execute(conn)
+                    .is_ok();
+                let _ = diesel::sql_query("PRAGMA optimize;").execute(conn);
+                report.wal_checkpointed = cp_ok;
+
+                Ok(report)
+            })
+            .await
+    }
+}

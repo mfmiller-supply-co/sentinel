@@ -19,6 +19,7 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type AiChatMessage, type AiToolTrace } from "../api/client";
+import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
@@ -90,9 +91,62 @@ function describeApprovalItem(trace: AiToolTrace): {
     ctaLabel: string;
     previewLabel: string | null;
     previewText: string | null;
+    previewKind: "diff" | "rule" | "code";
 } {
     const data = trace.result ?? {};
     const tool = typeof data.tool_name === "string" ? data.tool_name : trace.tool;
+
+    if (tool === "propose_runbook_patch") {
+        const slug = typeof data.slug === "string" && data.slug ? data.slug : "home";
+        const title = typeof data.title === "string" && data.title ? data.title : slug;
+        const rationale =
+            typeof data.rationale === "string" && data.rationale.trim()
+                ? data.rationale.trim()
+                : typeof data.filename === "string"
+                  ? data.filename
+                  : `${slug}.md`;
+        const diff =
+            typeof data.unified_diff === "string" && data.unified_diff.trim() ? data.unified_diff : null;
+        const added = typeof data.added_lines === "number" ? data.added_lines : 0;
+        const removed = typeof data.removed_lines === "number" ? data.removed_lines : 0;
+        return {
+            title: `Patch “${title}”`,
+            subtitle: rationale,
+            badge: `+${added} / -${removed}`,
+            ctaLabel: "Approve & Apply Patch",
+            previewLabel: diff ? "View Unified Diff" : null,
+            previewText: diff,
+            previewKind: "diff",
+        };
+    }
+
+    if (tool === "activate_automation_rule") {
+        const def = (data.definition ?? {}) as Record<string, unknown>;
+        const name = typeof def.name === "string" && def.name ? def.name : "Deterministic Rule";
+        const desc =
+            typeof def.description === "string" && def.description.trim()
+                ? def.description.trim()
+                : "Evaluates locally on Main Bus in <1 ms ($0 LLM)";
+        return {
+            title: `Activate “${name}”`,
+            subtitle: desc,
+            badge: "<1 ms · $0 LLM",
+            ctaLabel: "Approve & Activate",
+            previewLabel: "Preview Rule & Dry-Run",
+            previewText: JSON.stringify(
+                {
+                    triggers: def.triggers ?? [],
+                    conditions: def.conditions ?? [],
+                    actions: def.actions ?? [],
+                    policy: def.policy ?? {},
+                    dry_run: data.dry_run ?? null,
+                },
+                null,
+                2,
+            ),
+            previewKind: "rule",
+        };
+    }
 
     if (tool === "runbook_upsert") {
         const slug = typeof data.slug === "string" && data.slug ? data.slug : "home";
@@ -111,6 +165,7 @@ function describeApprovalItem(trace: AiToolTrace): {
             ctaLabel: "Approve & Save",
             previewLabel: bodyPreview ? "Preview Markdown" : null,
             previewText: bodyPreview,
+            previewKind: "code",
         };
     }
 
@@ -134,7 +189,33 @@ function describeApprovalItem(trace: AiToolTrace): {
         ctaLabel: "Approve & Run",
         previewLabel: hasArgs ? "Details" : null,
         previewText: hasArgs ? JSON.stringify(args, null, 2) : null,
+        previewKind: "code",
     };
+}
+
+function UnifiedDiffPreview({ diff }: { diff: string }) {
+    const lines = diff.split("\n");
+    return (
+        <div className="mt-1.5 max-h-48 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-2 font-mono text-[10.5px] leading-relaxed">
+            {lines.map((line, i) => {
+                const isAdd = line.startsWith("+") && !line.startsWith("+++");
+                const isDel = line.startsWith("-") && !line.startsWith("---");
+                const isHunk = line.startsWith("@@");
+                const cls = isAdd
+                    ? "bg-[var(--status-ok-bg)]/55 text-[var(--status-ok)]"
+                    : isDel
+                      ? "bg-[var(--status-err-bg)]/55 text-[var(--status-err)]"
+                      : isHunk
+                        ? "font-semibold text-[var(--accent)]"
+                        : "text-[var(--text-secondary)]";
+                return (
+                    <div key={i} className={`whitespace-pre px-1.5 ${cls}`}>
+                        {line || " "}
+                    </div>
+                );
+            })}
+        </div>
+    );
 }
 
 function ApprovalIcon({ tool, action }: { tool: string; action?: unknown }) {
@@ -195,15 +276,21 @@ export function AssistantApprovalTray({
     const executeOne = async (item: PendingApprovalItem) => {
         const key = `${item.messageId}:${item.traceIndex}`;
         const data = item.trace.result ?? {};
+        const pendingActionId =
+            typeof data.pending_action_id === "string" && data.pending_action_id
+                ? data.pending_action_id
+                : null;
         const toolName = typeof data.tool_name === "string" ? data.tool_name : item.trace.tool;
         const args = (data.arguments as Record<string, unknown> | undefined) ?? item.trace.arguments ?? {};
 
         setRunningKey(key);
         try {
-            const res = await api.executeAgentAction(toolName, args, {
-                messageId: item.messageId,
-                traceIndex: item.traceIndex,
-            });
+            const res = pendingActionId
+                ? await aiKnowledgeApi.approvePendingAction(pendingActionId)
+                : await api.executeAgentAction(toolName, args, {
+                      messageId: item.messageId,
+                      traceIndex: item.traceIndex,
+                  });
             if (res.error) {
                 hapticTap("error");
                 toast.err(String(res.error));
@@ -225,6 +312,30 @@ export function AssistantApprovalTray({
         }
     };
 
+    const denyAll = async () => {
+        if (isBusy) return;
+        const persistedIds = items
+            .map((item) => item.trace.result?.pending_action_id)
+            .filter((id): id is string => typeof id === "string" && id.length > 0);
+        if (persistedIds.length === 0) {
+            onSetMinimized(true);
+            return;
+        }
+        setRunningKey("deny");
+        try {
+            for (const id of persistedIds) {
+                await aiKnowledgeApi.denyPendingAction(id, "Denied from approval tray");
+            }
+            hapticTap("light");
+            toast.ok(persistedIds.length === 1 ? "Action denied" : `Denied ${persistedIds.length} actions`);
+            invalidateAfterApprove();
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not deny action");
+        } finally {
+            setRunningKey(null);
+        }
+    };
+
     const executeAll = async () => {
         if (isBusy) return;
         setRunningKey("all");
@@ -233,13 +344,19 @@ export function AssistantApprovalTray({
         try {
             for (const item of items) {
                 const data = item.trace.result ?? {};
+                const pendingActionId =
+                    typeof data.pending_action_id === "string" && data.pending_action_id
+                        ? data.pending_action_id
+                        : null;
                 const toolName = typeof data.tool_name === "string" ? data.tool_name : item.trace.tool;
                 const args =
                     (data.arguments as Record<string, unknown> | undefined) ?? item.trace.arguments ?? {};
-                const res = await api.executeAgentAction(toolName, args, {
-                    messageId: item.messageId,
-                    traceIndex: item.traceIndex,
-                });
+                const res = pendingActionId
+                    ? await aiKnowledgeApi.approvePendingAction(pendingActionId)
+                    : await api.executeAgentAction(toolName, args, {
+                          messageId: item.messageId,
+                          traceIndex: item.traceIndex,
+                      });
                 if (!res.error) {
                     okCount += 1;
                     if (typeof res.slug === "string") lastSlug = res.slug;
@@ -381,11 +498,14 @@ export function AssistantApprovalTray({
                                             )}
                                             <span>{isPreviewOpen ? "Hide preview" : desc.previewLabel}</span>
                                         </button>
-                                        {isPreviewOpen && (
-                                            <pre className="mt-1.5 max-h-40 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-                                                {desc.previewText}
-                                            </pre>
-                                        )}
+                                        {isPreviewOpen &&
+                                            (desc.previewKind === "diff" ? (
+                                                <UnifiedDiffPreview diff={desc.previewText} />
+                                            ) : (
+                                                <pre className="mt-1.5 max-h-44 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/85 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                                                    {desc.previewText}
+                                                </pre>
+                                            ))}
                                     </div>
                                 )}
                             </div>
@@ -395,14 +515,24 @@ export function AssistantApprovalTray({
 
                 {/* Bottom thumb-friendly action bar */}
                 <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/45 px-3.5 py-2">
-                    <HapticTapButton
-                        hapticStyle="light"
-                        disabled={isBusy}
-                        onClick={() => onSetMinimized(true)}
-                        className="inline-flex h-8 cursor-pointer items-center rounded-xl px-2.5 text-[12px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                    >
-                        Not now
-                    </HapticTapButton>
+                    <div className="flex items-center gap-1">
+                        <HapticTapButton
+                            hapticStyle="light"
+                            disabled={isBusy}
+                            onClick={() => void denyAll()}
+                            className="inline-flex h-8 cursor-pointer items-center rounded-xl px-2.5 text-[12px] font-medium text-[var(--status-err)] transition hover:bg-[var(--status-err-bg)]/45 disabled:opacity-50"
+                        >
+                            {runningKey === "deny" ? "Denying…" : "Deny"}
+                        </HapticTapButton>
+                        <HapticTapButton
+                            hapticStyle="light"
+                            disabled={isBusy}
+                            onClick={() => onSetMinimized(true)}
+                            className="inline-flex h-8 cursor-pointer items-center rounded-xl px-2 text-[12px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                            Later
+                        </HapticTapButton>
+                    </div>
                     <HapticTapButton
                         hapticStyle="medium"
                         disabled={isBusy}

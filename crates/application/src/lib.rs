@@ -1,3 +1,4 @@
+pub mod agent_ops;
 pub mod ai_agent;
 pub mod ai_guardrails;
 pub mod ai_memory;
@@ -26,6 +27,11 @@ pub mod uptime;
 pub mod vision_recognition;
 pub mod watchdog;
 
+pub use agent_ops::{
+    ActorPersonaResponse, DenyPendingActionRequest, LokiVolumeAnomaliesResult,
+    LokiVolumeStreamAnomaly, RunbookPatchEdit, TimelineEventItem, TimelineSynthesisResult,
+    UnifiedDiffSummary, UpdateActorPersonaRequest, UpdateTriageBriefStatusRequest,
+};
 pub use ai_agent::{
     AI_CONFIG_PREF_KEY, AgentChatTurnResponse, AiConfigView, AiProviderTestResult,
     AudioTranscriptionResult, CompileNaturalLanguageAutomationRequest, CompiledAutomationResponse,
@@ -33,7 +39,9 @@ pub use ai_agent::{
     ProactiveInsightCounts, ProactiveInsightsResponse, UpdateAiConfigRequest,
     strip_markdown_for_speech,
 };
-pub use ai_guardrails::{GroundingAuditReport, ToolRiskClass, TurnExecutionGuard};
+pub use ai_guardrails::{
+    GroundingAuditReport, ToolExecutionTier, ToolRiskClass, TurnExecutionGuard, tool_execution_tier,
+};
 pub use ai_memory::{
     AgentStreamEvent, AiModelProfileView, SaveAiMemoryRequest, SaveAiModelProfileRequest,
 };

@@ -2510,6 +2510,43 @@ impl AppService {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "query_loki_logs" => {
+                let host = args.get("host").and_then(Value::as_str);
+                let unit = args.get("unit").and_then(Value::as_str);
+                let level = args.get("level").and_then(Value::as_str);
+                let search = args.get("search").and_then(Value::as_str);
+                let since_mins = args
+                    .get("since_mins")
+                    .or_else(|| args.get("since"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(60);
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+                let res = self
+                    .query_infra_logs(actor, host, unit, level, search, since_mins, limit)
+                    .await;
+                serde_json::to_value(res).unwrap_or_else(|e| json!({ "error": e.to_string() }))
+            }
+            "loki_log_volume_anomalies" => {
+                let window_mins = args.get("window_mins").and_then(Value::as_u64);
+                let spike_threshold = args.get("spike_threshold").and_then(Value::as_f64);
+                let res = self
+                    .query_loki_log_volume_anomalies(actor, window_mins, spike_threshold)
+                    .await;
+                serde_json::to_value(res).unwrap_or_else(|e| json!({ "error": e.to_string() }))
+            }
+            "propose_runbook_patch" => {
+                self.ai_propose_runbook_patch(actor, args, explicit_approval)
+                    .await
+            }
+            "correlate_household_timeline" => {
+                let res = self.correlate_household_timeline(actor, args).await;
+                serde_json::to_value(res).unwrap_or_else(|e| json!({ "error": e.to_string() }))
+            }
+            "draft_automation_rule" => self.ai_draft_automation_rule(actor, args).await,
+            "activate_automation_rule" => {
+                self.ai_activate_automation_rule(actor, args, explicit_approval)
+                    .await
+            }
             other => {
                 if let Some(ext_res) = self
                     .execute_extended_agent_tool(

@@ -1103,6 +1103,49 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    ai_pending_actions (id) {
+        id -> Text,
+        session_id -> Nullable<Text>,
+        message_id -> Nullable<Text>,
+        trace_index -> Nullable<Integer>,
+        actor_id -> Text,
+        tool_name -> Text,
+        arguments_json -> Text,
+        preview_json -> Text,
+        status -> Text,
+        expires_at -> Text,
+        decided_by -> Nullable<Text>,
+        decided_at -> Nullable<Text>,
+        execution_result_json -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_triage_briefs (id) {
+        id -> Text,
+        trigger_key -> Text,
+        trigger_kind -> Text,
+        severity -> Text,
+        title -> Text,
+        summary -> Text,
+        findings_json -> Text,
+        recommended_actions_json -> Text,
+        status -> Text,
+        session_id -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    ai_actor_preferences (actor_id) {
+        actor_id -> Text,
+        persona -> Text,
+        updated_at -> Text,
+    }
+}
+
 diesel::joinable!(uptime_checks -> uptime_monitors (monitor_id));
 diesel::joinable!(ai_chat_summaries -> ai_chat_sessions (session_id));
 
@@ -1172,4 +1215,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     uptime_checks,
     ai_vector_chunks,
     ai_chat_summaries,
+    ai_pending_actions,
+    ai_triage_briefs,
+    ai_actor_preferences,
 );

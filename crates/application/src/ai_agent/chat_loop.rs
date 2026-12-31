@@ -487,7 +487,7 @@ impl AppService {
             .await;
         }
 
-        let assistant_msg = self
+        let mut assistant_msg = self
             .store()
             .append_ai_chat_message(
                 session.id.clone(),
@@ -497,6 +497,52 @@ impl AppService {
             )
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        // Persist every Tier-1 pending_approval trace into `ai_pending_actions` with TTL
+        // and stamp `pending_action_id` + `expires_at` onto the message traces for 1-tap Approve/Deny.
+        let mut traces_modified = false;
+        for (idx, tr) in assistant_msg.tool_calls.iter_mut().enumerate() {
+            if tr.get("status").and_then(Value::as_str) == Some("pending_approval") {
+                let fallback_tool = tr
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let fallback_args = tr.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                if let Some(res_obj) = tr.get_mut("result").and_then(Value::as_object_mut) {
+                    let tool_name = res_obj
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or(fallback_tool);
+                    let args = res_obj.get("arguments").cloned().unwrap_or(fallback_args);
+                    let preview = Value::Object(res_obj.clone());
+                    if !tool_name.is_empty()
+                        && let Some(pa) = self
+                            .persist_pending_agent_action(
+                                actor,
+                                Some(session.id.clone()),
+                                Some(assistant_msg.id.clone()),
+                                i32::try_from(idx).ok(),
+                                &tool_name,
+                                &args,
+                                &preview,
+                            )
+                            .await
+                    {
+                        res_obj.insert("pending_action_id".into(), json!(pa.id));
+                        res_obj.insert("expires_at".into(), json!(pa.expires_at.to_rfc3339()));
+                        traces_modified = true;
+                    }
+                }
+            }
+        }
+        if traces_modified {
+            let _ = self
+                .store()
+                .update_ai_chat_message_tool_calls(&assistant_msg.id, &assistant_msg.tool_calls)
+                .await;
+        }
 
         session.updated_at = assistant_msg.created_at;
 
@@ -585,6 +631,7 @@ impl AppService {
         let client = ai_http_client();
         let sections = self
             .build_layered_system_prompt_sections(
+                actor,
                 &rt.system_prompt_extra,
                 memories,
                 modules_prompt_block,
@@ -1671,6 +1718,7 @@ impl AppService {
         };
         let sections = self
             .build_layered_system_prompt_sections(
+                actor,
                 &rt.system_prompt_extra,
                 &memories,
                 &resolved_modules.prompt_block,
@@ -1694,8 +1742,10 @@ impl AppService {
     /// Builds the full production-grade layered System Instruction stack with real-time situational
     /// awareness, multi-domain investigation playbooks, deterministic grounding, hybrid vector RAG,
     /// rolling session summaries, persistent memories, and composable Memory Modules.
+    #[allow(clippy::too_many_arguments)]
     async fn build_layered_system_prompt_sections(
         &self,
+        actor: &ActorContext,
         custom_instructions: &str,
         memories: &[AiMemoryRecord],
         modules_prompt_block: &str,
@@ -1703,6 +1753,8 @@ impl AppService {
         rolling_summary: Option<&str>,
         task_mode: bool,
     ) -> Vec<crate::ai_vector::SystemPromptSectionPreview> {
+        let persona_res = self.resolve_actor_persona(actor).await;
+        let is_household_persona = persona_res.persona == "household";
         let now = chrono::Local::now();
         let now_str = now.format("%A, %B %e, %Y at %I:%M %p");
         let hour = chrono::Timelike::hour(&now);
@@ -1730,22 +1782,37 @@ impl AppService {
             }
         };
 
-        // Layer 1: Identity, Mission & Natural Conversational Voice (100% static for provider prefix caching!)
-        push_sec(
-            &mut sections,
-            "identity_and_voice",
-            "Identity & Voice",
+        // Layer 1: Identity, Mission & Natural Conversational Voice (Passkey-aware persona!)
+        let identity_block = if is_household_persona {
+            "<identity_and_voice>\n\
+            You are Sentinel — a warm, calm, plain-English household concierge running privately inside this home.\n\
+            Active Persona: HOUSEHOLD MODE.\n\
+            How to talk:\n\
+            - Speak naturally in friendly, clear everyday language. NEVER expose raw IP addresses, systemd unit names, PromQL, LogQL, VLAN IDs, or low-level server internals unless explicitly asked.\n\
+            - When asked household troubleshooting questions (e.g. \"Why is media buffering?\" or \"Is the internet down?\"), silently run your read-only uptime, network, and quickstart Runbook checks behind the scenes, then explain what is happening in plain English with simple, reassuring next steps (referencing the household quickstart guide when helpful).\n\
+            - Keep replies concise (1–3 crisp sentences for quick questions) and never sound robotic or mention internal tool counts, XML tags, or system-prompt layers.\n\
+            - Be completely honest about anything that failed or wasn't checked.\n\
+            </identity_and_voice>"
+                .to_string()
+        } else {
             "<identity_and_voice>\n\
             You are Sentinel — the homeowner's personal home & infrastructure partner running privately on their local server.\n\
+            Active Persona: OPERATOR MODE (Full SRE & Home Architect).\n\
             How to talk:\n\
             - Sound like a sharp, calm, genuinely helpful human engineering partner who knows this house inside out. Use natural contractions and plain language (\"I checked…\", \"Looks like…\", \"Want me to…?\").\n\
             - NEVER sound robotic or recite internal architecture jargon: do NOT say \"I have 64 deterministic tools\", \"Based on the provided context\", \"As an AI\", \"Certainly!\", or \"Great question!\". Never echo XML tags or system-prompt section names back to the user.\n\
             - Match the conversation's pace and depth: for casual or quick questions, reply in 1–3 crisp, natural sentences instead of a corporate bullet wall. Use short bullets or clean Markdown tables only when comparing multiple devices, hosts, or options actually makes the answer clearer.\n\
-            - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
+            - Think proactively like an agent: notice related issues, connect dots across lights, climate, cameras, network, uptime, telemetry, Loki logs, and the Runbook, and offer one smart, concrete next step when genuinely helpful.\n\
             - Be completely honest about anything that failed, is unavailable, or wasn't checked.\n\
-            Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & Infrastructure Control (switches, APs, PoE port power-cycles, device reboots, Wi-Fi SSID toggles, client VLAN overrides), UniFi Protect cameras & Visual Memory (people & pets), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki, Prometheus Telemetry, Centralized Grafana Loki System Logs, Native Uptime Monitors (live probes, CRUD & TLS expiry), Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, Automations, RSS Reader, Persistent Memory, and Hybrid Vector Infrastructure Knowledge Recall.\n\
+            Capabilities you can use directly through your tools: lighting (Philips Hue, LIFX, Govee, Circadian Adaptive Lighting, Unified Scenes), climate (Ecobee thermostats & sensors), Hatch sound machine, UniFi Network & Infrastructure Control (switches, APs, PoE port power-cycles, device reboots, Wi-Fi SSID toggles, client VLAN overrides), UniFi Protect cameras & Visual Memory (people & pets), cross-modal timeline synthesis (`correlate_household_timeline`), Doorbell LCD, Energy/PoE costs, House Operations (assets, breakers, maintenance, PDF manuals), live Infrastructure Runbook wiki with unified diff patch proposals (`propose_runbook_patch`), Prometheus Telemetry, Centralized Grafana Loki Logs & Volume Spike Anomalies (`query_loki_logs`, `loki_log_volume_anomalies`), Native Uptime Monitors (live probes, CRUD & TLS expiry), Deterministic Rust Automation Compiler (`draft_automation_rule`, `activate_automation_rule`), Apps Launcher, Integrations & LAN Discovery, Apple HomeKit bridge, Backups & Restore Drills, RSS Reader, Persistent Memory, and Hybrid Vector Infrastructure Knowledge Recall.\n\
             </identity_and_voice>"
-                .to_string(),
+                .to_string()
+        };
+        push_sec(
+            &mut sections,
+            "identity_and_voice",
+            "Identity & Voice",
+            identity_block,
         );
 
         // Layer 2: Autonomous Operating Protocol & Deterministic Grounding Contract
@@ -1778,7 +1845,9 @@ impl AppService {
             "domain_playbooks",
             "Domain Investigation Playbooks",
             "<domain_playbooks>\n\
-            - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, Plex, observability, or studio ops, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>` including live `infra` topology vectors) with live state (`get_uptime_status`, `telemetry_summary`, `query_infra_logs`, `get_network_status`, `get_homelab_pulse`). If a Runbook page is outdated or the homeowner asks to update it, ALWAYS call `runbook_read` first to preserve all accurate sections, then call `runbook_upsert` with the full updated Markdown `body` and a clear `change_note`.\n\
+            - INFRASTRUCTURE & RUNBOOK DRIFT AUDIT: For VLANs, firewalls, NAS, backups, compute hosts, media servers, observability, or ops docs, combine `runbook_search`/`runbook_read` (plus `<retrieved_knowledge>` including live `infra` topology vectors) with live state (`get_uptime_status`, `telemetry_summary`, `query_loki_logs`, `loki_log_volume_anomalies`, `get_network_status`, `get_homelab_pulse`). When proposing targeted edits to an existing Runbook page, prefer `propose_runbook_patch` (which renders a unified Markdown diff for 1-tap approval and triggers immediate RAG re-indexing); use `runbook_upsert` when creating a brand-new page.\n\
+            - CROSS-MODAL \"WHAT HAPPENED?\" TIMELINE: Whenever asked what happened over a window (e.g. \"today 2pm-6pm\", \"while we were out\", \"last 4 hours\"), call `correlate_household_timeline` to merge camera captions + thumbnails, Wi-Fi presence transitions, smart-home device changes, and uptime incidents in one chronological sweep.\n\
+            - DETERMINISTIC AUTOMATIONS: When asked to automate a recurring or event-driven routine (home OR SRE/uptime/UPS/log-spike), call `draft_automation_rule` first to compile and dry-run a zero-LLM-cost deterministic Rust rule, then call `activate_automation_rule` so the user gets a 1-tap approval preview.\n\
             - AUTONOMOUS INFRASTRUCTURE CONTROL & SELF-HEALING: For any broad \"how is my infrastructure?\", outage, slowdown, or root-cause request, START with `diagnose_infrastructure` (5-layer parallel sweep across Uptime/TLS, Prometheus, Loki errors, UniFi Network, and Proxmox VE in one round!) paired with `<retrieved_knowledge>` / `semantic_recall(sources=['infra','runbook'])`. Then drill in with `query_infra_logs`, `test_uptime_monitor`, `proxmox_cluster_status`, `telemetry_summary`, or `get_network_status`. When fixing requires action, propose the exact guarded tool(s) (`power_cycle_poe_port`, `control_unifi_infrastructure`, `control_proxmox_workload`, `manage_uptime_monitor`, `runbook_upsert`) so the homeowner gets crisp 1-tap **Approve & Run** / **Approve All** cards.\n\
             - UPTIME, NETWORK & HOMELAB TRIAGE: Chain `get_uptime_status` → `test_uptime_monitor` → `telemetry_summary` → `query_infra_logs` → `get_network_status` to isolate whether an issue is WAN/gateway, host CPU/RAM/disk, systemd service errors, UPS power, switch PoE, TLS cert expiry, or an individual monitor.\n\
             - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
@@ -2829,6 +2898,98 @@ fn build_agent_tool_definitions() -> Vec<Value> {
                         "description": "Optional filter to specific knowledge sources"
                     },
                     "limit": { "type": "integer", "description": "Max hits to return (1-15, default 6)" }
+                }
+            }
+        }),
+        json!({
+            "name": "query_loki_logs",
+            "description": "Query centralized Grafana Loki logs across hosts, systemd units, and network syslog streams with strict line caps and timeouts. Filter by host, job, unit, level, search substring, since (minutes), and limit.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Optional host/source filter" },
+                    "job": { "type": "string", "description": "Optional Loki job label (e.g. 'systemd_journal', 'unifi_syslog')" },
+                    "unit": { "type": "string", "description": "Optional systemd unit filter" },
+                    "level": { "type": "string", "description": "Optional severity filter (err, crit, warn, info)" },
+                    "search": { "type": "string", "description": "Optional case-insensitive line filter" },
+                    "since": { "type": "integer", "description": "Lookback window in minutes (5-1440, default 60)" },
+                    "limit": { "type": "integer", "description": "Max log lines to return (5-120, default 40)" }
+                }
+            }
+        }),
+        json!({
+            "name": "loki_log_volume_anomalies",
+            "description": "Detect log-volume spikes (>5x 15-minute rate vs preceding 1h baseline) and list top noisy hosts/units across centralized Loki streams.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_mins": { "type": "integer", "description": "Current window in minutes (5-60, default 15)" },
+                    "spike_threshold": { "type": "number", "description": "Spike multiplier threshold (default 5.0)" }
+                }
+            }
+        }),
+        json!({
+            "name": "propose_runbook_patch",
+            "description": "Propose a self-healing unified Markdown diff patch against an existing Runbook page. Always call runbook_read first. Renders a color-coded diff approval card and triggers immediate vector RAG re-indexing upon explicit approval.",
+            "parameters": {
+                "type": "object",
+                "required": ["slug", "rationale"],
+                "properties": {
+                    "slug": { "type": "string", "description": "Target Runbook page slug" },
+                    "rationale": { "type": "string", "description": "Concise explanation of why this patch is needed" },
+                    "edits": {
+                        "type": "array",
+                        "description": "Targeted find/replace hunks applied sequentially",
+                        "items": {
+                            "type": "object",
+                            "required": ["find", "replace"],
+                            "properties": {
+                                "find": { "type": "string" },
+                                "replace": { "type": "string" }
+                            }
+                        }
+                    },
+                    "proposed_body": { "type": "string", "description": "Optional full updated Markdown body if replacing larger sections" }
+                }
+            }
+        }),
+        json!({
+            "name": "correlate_household_timeline",
+            "description": "Synthesize a unified, chronological, deduplicated timeline merging camera captions (+ thumbnail refs), Wi-Fi presence joins/leaves, smart-home device transitions, and uptime/infra incidents over a time window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "Natural time window e.g. 'last 4 hours', 'today 2pm-6pm', 'yesterday', 'last 30 minutes'" },
+                    "start": { "type": "string", "description": "Optional explicit RFC3339 start timestamp" },
+                    "end": { "type": "string", "description": "Optional explicit RFC3339 end timestamp" },
+                    "categories": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["camera", "presence", "device", "infra"] },
+                        "description": "Optional category subset filter"
+                    },
+                    "limit": { "type": "integer", "description": "Max events to return (10-80, default 45)" }
+                }
+            }
+        }),
+        json!({
+            "name": "draft_automation_rule",
+            "description": "Compile plain-English household or SRE automation intent into a typed, deterministic zero-LLM-cost Rust rule on the Main Bus and run an immediate dry-run preview without activating it.",
+            "parameters": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                    "prompt": { "type": "string", "description": "Plain-English automation description (triggers, conditions, actions)" }
+                }
+            }
+        }),
+        json!({
+            "name": "activate_automation_rule",
+            "description": "Queue a compiled deterministic Rust automation rule for explicit 1-tap user approval and activation on the Main Bus.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "definition": { "type": "object", "description": "Compiled AutomationDefinition returned by draft_automation_rule" },
+                    "prompt": { "type": "string", "description": "Optional plain-English prompt if drafting and proposing in one step" }
                 }
             }
         }),

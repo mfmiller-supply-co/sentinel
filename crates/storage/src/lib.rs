@@ -1,3 +1,4 @@
+pub mod agent_ops_repo;
 pub mod ai_repo;
 pub mod crypto;
 pub mod fts_repo;
@@ -12,6 +13,10 @@ pub mod stats_repo;
 pub mod uptime_repo;
 pub mod vector_repo;
 
+pub use agent_ops_repo::{
+    AiActorPreferenceRecord, AiPendingActionRecord, AiTriageBriefRecord, NewAiPendingAction,
+    NewAiTriageBrief, RetentionPruneReport,
+};
 pub use ai_repo::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
     AiModelProfileRecord, ArticleHighlight, ArticleNoteRecord, CameraEventCaptionRecord,

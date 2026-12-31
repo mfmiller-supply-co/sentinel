@@ -432,6 +432,74 @@ impl AppService {
         request: &CommandRequest,
     ) -> DomainResult<(bool, Option<Value>, Value)> {
         match desc.name.as_str() {
+            "system.notify" => {
+                let title = request
+                    .input
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Sentinel Automation Alert")
+                    .to_string();
+                let body = request
+                    .input
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("An automated rule triggered.")
+                    .to_string();
+                let url = request
+                    .input
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("/assistant")
+                    .to_string();
+                let delivered = self
+                    .dispatch_household_push(&crate::pwa_service::PushNotificationPayload {
+                        title: title.clone(),
+                        body: body.clone(),
+                        url,
+                        tag: format!("sentinel-auto-{}", Utc::now().timestamp()),
+                        badge_increment: 1,
+                        image: None,
+                        event_type: Some("automation.notify".into()),
+                        resource_id: None,
+                        actions: Vec::new(),
+                    })
+                    .await;
+                Ok((
+                    true,
+                    None,
+                    json!({ "ok": true, "title": title, "delivered": delivered }),
+                ))
+            }
+            "system.run_triage" => {
+                let trigger_event = request
+                    .input
+                    .get("trigger_event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("automation.rule");
+                let prompt = request
+                    .input
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Automated triage requested by deterministic rule");
+                let brief = self
+                    .run_autonomous_triage(
+                        &format!("rule:{trigger_event}"),
+                        trigger_event,
+                        "warning",
+                        &format!("Rule Triage · {trigger_event}"),
+                        prompt,
+                    )
+                    .await;
+                Ok((
+                    true,
+                    None,
+                    json!({
+                        "ok": true,
+                        "brief_id": brief.as_ref().map(|b| b.id.as_str()),
+                        "cooldown_skipped": brief.is_none(),
+                    }),
+                ))
+            }
             "integration.sync" => {
                 let id_str = request
                     .input
@@ -1876,6 +1944,43 @@ pub(super) fn build_canonical_command_registry() -> BTreeMap<String, CommandDesc
             requires_confirmation: false,
             idempotent: true,
             default_timeout_ms: 5000,
+        },
+        CommandDescriptor {
+            name: "system.notify".into(),
+            title: "Send Household Notification".into(),
+            description: "Dispatch a Sentinel push notification from a deterministic automation rule.".into(),
+            required_scope: PermissionScope::Control,
+            required_capability: None,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "url": { "type": "string" }
+                }
+            }),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: false,
+            default_timeout_ms: 8000,
+        },
+        CommandDescriptor {
+            name: "system.run_triage".into(),
+            title: "Trigger Read-Only Triage Brief".into(),
+            description: "Trigger a bounded, rate-limited read-only autonomous triage brief from a deterministic rule.".into(),
+            required_scope: PermissionScope::Observe,
+            required_capability: None,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "trigger_event": { "type": "string" },
+                    "prompt": { "type": "string" }
+                }
+            }),
+            output_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            idempotent: true,
+            default_timeout_ms: 15000,
         },
     ];
     list.into_iter().map(|d| (d.name.clone(), d)).collect()

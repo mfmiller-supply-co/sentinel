@@ -27,7 +27,35 @@ pub enum ToolRiskClass {
     GuardedHighImpact,
 }
 
-/// Canonical allowlist and deterministic risk classification for all 34 Sentinel AI tools.
+/// Formal two-tier execution policy for every Sentinel AI tool:
+/// - **Tier 0 (`AutoRead` / `AutoSafeHome`):** Executes autonomously without interrupting the user.
+/// - **Tier 1 (`RequireApproval`):** Persisted in `ai_pending_actions`, requires explicit signed-in
+///   Approve/Deny, and writes an immutable `audit_records` entry on every decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolExecutionTier {
+    Tier0AutoRead,
+    Tier0AutoSafeHome,
+    Tier1RequireApproval,
+}
+
+impl ToolRiskClass {
+    #[must_use]
+    pub const fn execution_tier(self) -> ToolExecutionTier {
+        match self {
+            Self::ReadOnly => ToolExecutionTier::Tier0AutoRead,
+            Self::SafeReversibleMutation => ToolExecutionTier::Tier0AutoSafeHome,
+            Self::GuardedHighImpact => ToolExecutionTier::Tier1RequireApproval,
+        }
+    }
+}
+
+#[must_use]
+pub fn tool_execution_tier(name: &str) -> Option<ToolExecutionTier> {
+    classify_tool(name).map(ToolRiskClass::execution_tier)
+}
+
+/// Canonical allowlist and deterministic risk classification for all Sentinel AI tools.
 #[must_use]
 pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
     match name {
@@ -68,8 +96,12 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "get_uptime_status"
         | "test_uptime_monitor"
         | "query_infra_logs"
+        | "query_loki_logs"
+        | "loki_log_volume_anomalies"
         | "diagnose_infrastructure"
         | "proxmox_cluster_status"
+        | "correlate_household_timeline"
+        | "draft_automation_rule"
         | "semantic_recall" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──
@@ -98,10 +130,12 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "send_doorbell_message"
         | "toggle_automation"
         | "create_automation_recipe"
+        | "activate_automation_rule"
         | "send_household_push"
         | "create_guest_wifi_pass"
         | "control_device_display"
         | "runbook_upsert"
+        | "propose_runbook_patch"
         | "runbook_delete"
         | "save_upload_to_runbook"
         | "power_cycle_poe_port"

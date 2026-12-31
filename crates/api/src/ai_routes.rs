@@ -18,7 +18,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
@@ -81,6 +81,21 @@ pub fn ai_router() -> Router<ApiState> {
         )
         .route("/ai/chat/uploads/{upload_id}", get(get_chat_upload))
         .route("/ai/chat/execute-action", post(post_execute_agent_action))
+        .route("/ai/pending-actions", get(list_pending_agent_actions_api))
+        .route(
+            "/ai/pending-actions/{id}/approve",
+            post(approve_pending_agent_action_api),
+        )
+        .route(
+            "/ai/pending-actions/{id}/deny",
+            post(deny_pending_agent_action_api),
+        )
+        .route("/ai/triage-briefs", get(list_triage_briefs_api))
+        .route("/ai/triage-briefs/{id}", patch(patch_triage_brief_api))
+        .route(
+            "/ai/preferences",
+            get(get_ai_actor_preferences_api).put(put_ai_actor_preferences_api),
+        )
         .route("/ai/transcribe", post(post_transcribe_audio))
         .route("/ai/knowledge/stats", get(get_ai_knowledge_stats))
         .route("/ai/usage", get(get_ai_usage))
@@ -1230,4 +1245,130 @@ async fn get_ai_knowledge_prompt_preview(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(json!(preview)))
+}
+
+// ── Persisted Pending Actions, Autonomous Triage Briefs & Actor Persona ──────
+
+#[derive(Debug, Deserialize)]
+struct PendingActionsQuery {
+    session_id: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_pending_agent_actions_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<PendingActionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let actions = state
+        .app
+        .list_pending_agent_actions(
+            &actor,
+            q.session_id.as_deref(),
+            q.status.as_deref(),
+            q.limit.unwrap_or(25),
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "actions": actions })))
+}
+
+async fn approve_pending_agent_action_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .approve_pending_agent_action(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+async fn deny_pending_agent_action_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    body: Option<Json<sentinel_application::DenyPendingActionRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let reason = body.and_then(|b| b.0.reason);
+    let out = state
+        .app
+        .deny_pending_agent_action(&actor, &id, reason)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct TriageBriefsQuery {
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_triage_briefs_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<TriageBriefsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let briefs = state
+        .app
+        .list_triage_briefs(&actor, q.status.as_deref(), q.limit.unwrap_or(20))
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    let open_count = briefs.iter().filter(|b| b.status == "open").count();
+    Ok(Json(json!({ "briefs": briefs, "open_count": open_count })))
+}
+
+async fn patch_triage_brief_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(req): Json<sentinel_application::UpdateTriageBriefStatusRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let updated = state
+        .app
+        .update_triage_brief_status(&actor, &id, &req.status)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?;
+    if !updated {
+        return Err(ApiError::not_found("triage brief not found", corr));
+    }
+    Ok(Json(json!({ "ok": true, "id": id, "status": req.status })))
+}
+
+async fn get_ai_actor_preferences_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<sentinel_application::ActorPersonaResponse>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    Ok(Json(state.app.resolve_actor_persona(&actor).await))
+}
+
+async fn put_ai_actor_preferences_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(req): Json<sentinel_application::UpdateActorPersonaRequest>,
+) -> Result<Json<sentinel_application::ActorPersonaResponse>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let _ = state
+        .app
+        .set_actor_persona(&actor, &req.persona)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(state.app.resolve_actor_persona(&actor).await))
 }

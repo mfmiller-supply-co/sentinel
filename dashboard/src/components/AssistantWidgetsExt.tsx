@@ -1232,6 +1232,207 @@ function ProxmoxClusterWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function TimelineSynthesisWidget({ data }: { data: Record<string, unknown> }) {
+    const [catFilter, setCatFilter] = useState<string>("all");
+    const events = Array.isArray(data.events) ? (data.events as Array<Record<string, unknown>>) : [];
+    const windowLabel = typeof data.window_label === "string" ? data.window_label : "Timeline";
+    const summary = typeof data.summary === "string" ? data.summary : "";
+    const filtered =
+        catFilter === "all" ? events : events.filter((e) => String(e.category ?? "") === catFilter);
+
+    const categories = ["all", "camera", "presence", "device", "infra"];
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Household Timeline · {windowLabel}</span>
+                    </div>
+                    {summary && <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{summary}</p>}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                    {categories.map((cat) => (
+                        <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setCatFilter(cat)}
+                            className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize transition ${
+                                catFilter === cat
+                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                    : "bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {cat}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
+            {filtered.length === 0 ? (
+                <div className="rounded-xl bg-[var(--bg-canvas)]/70 px-3 py-2.5 text-[11.5px] text-[var(--text-muted)]">
+                    No matching events in this window.
+                </div>
+            ) : (
+                <div className="max-h-72 divide-y divide-[var(--border-subtle)]/60 overflow-y-auto rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55">
+                    {filtered.slice(0, 30).map((ev, idx) => {
+                        const tsRaw = typeof ev.timestamp === "string" ? ev.timestamp : "";
+                        const timeText = tsRaw
+                            ? new Date(tsRaw).toLocaleTimeString([], {
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                              })
+                            : "";
+                        const thumb =
+                            typeof ev.thumbnail_url === "string" && ev.thumbnail_url
+                                ? ev.thumbnail_url
+                                : null;
+                        const cat = String(ev.category ?? "device");
+                        return (
+                            <div key={idx} className="flex items-start gap-2.5 px-3 py-2">
+                                {thumb && (
+                                    <img
+                                        src={thumb}
+                                        alt={String(ev.title ?? "Camera snapshot")}
+                                        loading="lazy"
+                                        className="h-11 w-16 shrink-0 rounded-lg border border-[var(--border-subtle)] object-cover"
+                                    />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                            {String(ev.title ?? "Event")}
+                                        </span>
+                                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                            {timeText}
+                                        </span>
+                                    </div>
+                                    <p className="mt-0.5 line-clamp-2 text-[11.5px] text-[var(--text-secondary)]">
+                                        {String(ev.detail ?? "")}
+                                    </p>
+                                    <span className="mt-1 inline-block rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-[var(--text-muted)]">
+                                        {cat}
+                                    </span>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function LokiAnomalyWidget({ data }: { data: Record<string, unknown> }) {
+    const anomalies = Array.isArray(data.anomalies) ? (data.anomalies as Array<Record<string, unknown>>) : [];
+    const topStreams = Array.isArray(data.top_streams)
+        ? (data.top_streams as Array<Record<string, unknown>>)
+        : [];
+    const rows = anomalies.length > 0 ? anomalies : topStreams.slice(0, 6);
+    const summary = typeof data.summary === "string" ? data.summary : "Loki log volume check";
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Loki Volume Anomalies</span>
+                </span>
+                <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                        anomalies.length > 0
+                            ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                            : "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                    }`}
+                >
+                    {anomalies.length > 0 ? `${anomalies.length} spike(s)` : "Normal"}
+                </span>
+            </div>
+            <p className="text-[11.5px] text-[var(--text-secondary)]">{summary}</p>
+            {rows.length > 0 && (
+                <div className="space-y-1.5">
+                    {rows.slice(0, 6).map((row, idx) => {
+                        const isSpike = row.is_spike === true;
+                        const ratio = typeof row.spike_ratio === "number" ? row.spike_ratio : 1;
+                        const curr = typeof row.current_15m === "number" ? row.current_15m : 0;
+                        const base = typeof row.baseline_15m_avg === "number" ? row.baseline_15m_avg : 0;
+                        return (
+                            <div
+                                key={idx}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/65 px-2.5 py-1.5 text-[11.5px]"
+                            >
+                                <div className="min-w-0">
+                                    <div className="truncate font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                                        {String(row.host ?? "host")} /{" "}
+                                        {String(row.unit ?? row.job ?? "stream")}
+                                    </div>
+                                    <div className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                        {Math.round(curr)} lines (15m) · baseline {base.toFixed(1)}
+                                    </div>
+                                </div>
+                                <span
+                                    className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${
+                                        isSpike
+                                            ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                                            : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                                    }`}
+                                >
+                                    {ratio.toFixed(1)}×
+                                </span>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function DraftAutomationRuleWidget({ data }: { data: Record<string, unknown> }) {
+    const def = (data.definition ?? {}) as Record<string, unknown>;
+    const name = typeof def.name === "string" ? def.name : "Compiled Automation";
+    const explanation = typeof data.explanation === "string" ? data.explanation : "";
+    const triggers = Array.isArray(def.triggers) ? def.triggers : [];
+    const conditions = Array.isArray(def.conditions) ? def.conditions : [];
+    const actions = Array.isArray(def.actions) ? def.actions : [];
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Rule Preview: {name}</span>
+                </span>
+                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                    &lt;1 ms · $0 LLM
+                </span>
+            </div>
+            {explanation && <p className="text-[11.5px] text-[var(--text-secondary)]">{explanation}</p>}
+            <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+                <div className="rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                    <div className="text-[var(--text-muted)]">Triggers</div>
+                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                        {triggers.length}
+                    </div>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                    <div className="text-[var(--text-muted)]">Conditions</div>
+                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                        {conditions.length}
+                    </div>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+                    <div className="text-[var(--text-muted)]">Actions</div>
+                    <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                        {actions.length}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 function GuardedActionWidget({
     trace,
     messageId,
@@ -1469,7 +1670,14 @@ export function renderExtendedToolWidget(
         case "test_uptime_monitor":
             return <UptimeProbeWidget key={`uprobe-${idx}`} data={r} />;
         case "query_infra_logs":
+        case "query_loki_logs":
             return <InfraLogsWidget key={`logs-${idx}`} data={r} />;
+        case "loki_log_volume_anomalies":
+            return <LokiAnomalyWidget key={`loki-anom-${idx}`} data={r} />;
+        case "correlate_household_timeline":
+            return <TimelineSynthesisWidget key={`tl-${idx}`} data={r} />;
+        case "draft_automation_rule":
+            return <DraftAutomationRuleWidget key={`draft-rule-${idx}`} data={r} />;
         case "get_uptime_status": {
             const up = typeof r.up === "number" ? r.up : 0;
             const tot = typeof r.total === "number" ? r.total : 0;
