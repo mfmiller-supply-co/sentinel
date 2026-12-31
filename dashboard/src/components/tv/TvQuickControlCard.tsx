@@ -140,6 +140,12 @@ export function TvQuickControlCard() {
                         </select>
                     )}
                     <a
+                        href="/tv"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                        TV App
+                    </a>
+                    <a
                         href={`/tv/${encodeURIComponent(activeRoom.room_slug)}`}
                         target="_blank"
                         rel="noreferrer"

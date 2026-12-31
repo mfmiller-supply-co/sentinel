@@ -3978,6 +3978,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tv-dsp",
  "tv-protocol",
  "utoipa",
  "uuid",

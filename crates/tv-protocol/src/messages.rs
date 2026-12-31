@@ -10,6 +10,7 @@ use crate::domain::{
     DetectedProgram, DspTelemetrySnapshot, FingerprintDelta, ShowProfileConfig, TvDriverKind,
     TvPlaybackState,
 };
+use crate::model::{TvClassifierModel, TvFeatureVector};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct TranscriptEntities {
@@ -97,6 +98,8 @@ pub enum NodeToCoreMessage {
         matched_fingerprint_id: Option<String>,
         #[serde(default)]
         detected_program: Option<DetectedProgram>,
+        #[serde(default)]
+        features: Option<TvFeatureVector>,
         timestamp: DateTime<Utc>,
     },
     FingerprintLearned {
@@ -137,6 +140,7 @@ pub enum NodeToCoreMessage {
 /// Messages sent from Sentinel Core -> `sentinel-tv-node` over `/api/v1/tv/ws`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum CoreToNodeMessage {
     Welcome {
         node_id: String,
@@ -152,7 +156,12 @@ pub enum CoreToNodeMessage {
         dormant_reason: Option<String>,
         #[serde(default)]
         snoozed_until: Option<DateTime<Utc>>,
+        #[serde(default)]
+        classifier_model: Option<TvClassifierModel>,
         max_commercial_secs: u64,
+    },
+    ModelSync {
+        model: TvClassifierModel,
     },
     ProfileSync {
         #[serde(default)]

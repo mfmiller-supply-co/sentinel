@@ -14,153 +14,121 @@ export function SportsGamecastLayout({ game, ticker, fallbackTitle }: SportsGame
     const awayPct = 100 - homePct;
 
     return (
-        <div className="flex h-full flex-col gap-6 px-10 py-8 tabular-nums">
-            <header
-                className="flex items-end justify-between border-b pb-5"
-                style={{ borderColor: "var(--tv-border)" }}
-            >
-                <div className="space-y-1.5">
-                    <p
-                        className="font-mono text-sm font-semibold tracking-[0.2em] uppercase"
-                        style={{ color: "var(--tv-copper)" }}
-                    >
-                        {game ? `${game.league} · LIVE GAMECAST` : "LIVE SPORTS INTERMISSION"}
-                    </p>
+        <div className="flex h-full flex-col justify-between gap-8 px-14 pt-12 pb-4 tabular-nums">
+            <header className="flex items-baseline justify-between gap-6">
+                <div>
                     <h1 className="text-5xl font-semibold tracking-tight" style={{ color: "var(--tv-ink)" }}>
                         {game ? `${game.away_team} at ${game.home_team}` : fallbackTitle}
                     </h1>
+                    <p className="mt-2 text-2xl" style={{ color: "var(--tv-ink-secondary)" }}>
+                        {[game?.league, game?.broadcast].filter(Boolean).join("  ·  ") || "Live Game"}
+                    </p>
                 </div>
-                <div className="flex items-center gap-4">
-                    {game?.broadcast && (
-                        <span
-                            className="rounded-lg border px-4 py-2 font-mono text-base font-medium"
-                            style={{
-                                borderColor: "var(--tv-border-strong)",
-                                backgroundColor: "var(--tv-surface-subtle)",
-                                color: "var(--tv-ink-secondary)",
-                            }}
-                        >
-                            {game.broadcast}
-                        </span>
-                    )}
-                    <span
-                        className="rounded-lg border px-4 py-2 font-mono text-lg font-semibold"
-                        style={{
-                            borderColor: "var(--tv-accent-border)",
-                            backgroundColor: "var(--tv-accent-soft)",
-                            color: "var(--tv-accent)",
-                        }}
-                    >
-                        {game?.status ?? "Standing By"}
-                    </span>
-                </div>
+                <span
+                    className="rounded-full px-6 py-2.5 text-2xl font-semibold"
+                    style={{
+                        backgroundColor: "var(--tv-accent-soft)",
+                        color: "var(--tv-accent)",
+                    }}
+                >
+                    {game?.status ?? "Live"}
+                </span>
             </header>
 
-            <section className="sentinel-tv-card grid grid-cols-1 items-center gap-8 p-8 lg:grid-cols-3">
-                <div className="flex items-baseline justify-between lg:flex-col lg:items-start lg:gap-2">
-                    <span className="font-mono text-lg uppercase" style={{ color: "var(--tv-ink-muted)" }}>
-                        AWAY · {game?.away_abbr ?? "AWY"}
-                    </span>
-                    <span className="text-4xl font-semibold" style={{ color: "var(--tv-ink)" }}>
-                        {game?.away_team ?? "Away Team"}
-                    </span>
-                    <span className="font-mono text-7xl font-bold" style={{ color: "var(--tv-ink)" }}>
-                        {game?.away_score ?? "—"}
-                    </span>
+            <section className="sentinel-tv-card flex flex-col gap-8 p-10">
+                <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-3">
+                    <div className="flex items-baseline justify-between lg:flex-col lg:items-start lg:gap-1">
+                        <span className="text-2xl font-medium" style={{ color: "var(--tv-ink-secondary)" }}>
+                            {game?.away_team ?? "Away"}
+                        </span>
+                        <span
+                            className="text-8xl font-semibold tracking-tight"
+                            style={{ color: "var(--tv-ink)" }}
+                        >
+                            {game?.away_score ?? "—"}
+                        </span>
+                    </div>
+
+                    <div className="flex flex-col items-center gap-5 text-center">
+                        <div className="text-3xl font-medium" style={{ color: "var(--tv-ink-secondary)" }}>
+                            {game?.clock
+                                ? `${game.period ?? ""}  ·  ${game.clock}`
+                                : (game?.status ?? "In Progress")}
+                        </div>
+
+                        <div className="w-full space-y-2.5">
+                            <div
+                                className="flex justify-between text-lg"
+                                style={{ color: "var(--tv-ink-secondary)" }}
+                            >
+                                <span>
+                                    {game?.away_abbr ?? "AWY"} {awayPct}%
+                                </span>
+                                <span style={{ color: "var(--tv-ink-muted)" }}>Win probability</span>
+                                <span>
+                                    {game?.home_abbr ?? "HME"} {homePct}%
+                                </span>
+                            </div>
+                            <div
+                                className="flex h-2.5 w-full overflow-hidden rounded-full"
+                                style={{ backgroundColor: "var(--tv-surface-subtle)" }}
+                            >
+                                <div
+                                    style={{
+                                        width: `${awayPct}%`,
+                                        backgroundColor: "var(--tv-accent-secondary)",
+                                    }}
+                                />
+                                <div
+                                    style={{
+                                        width: `${homePct}%`,
+                                        backgroundColor: "var(--tv-accent)",
+                                    }}
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex items-baseline justify-between lg:flex-col lg:items-end lg:gap-1">
+                        <span className="text-2xl font-medium" style={{ color: "var(--tv-ink-secondary)" }}>
+                            {game?.home_team ?? "Home"}
+                        </span>
+                        <span
+                            className="text-8xl font-semibold tracking-tight"
+                            style={{ color: "var(--tv-ink)" }}
+                        >
+                            {game?.home_score ?? "—"}
+                        </span>
+                    </div>
                 </div>
 
-                <div className="flex flex-col items-center gap-4 text-center">
+                {game?.summary && (
                     <div
-                        className="rounded-xl border px-6 py-3 font-mono text-3xl font-bold tracking-tight"
-                        style={{
-                            borderColor: "var(--tv-border-strong)",
-                            backgroundColor: "var(--tv-surface-subtle)",
-                            color: "var(--tv-copper)",
-                        }}
+                        className="border-t pt-6 text-2xl font-normal leading-relaxed"
+                        style={{ borderColor: "var(--tv-border)", color: "var(--tv-ink-secondary)" }}
                     >
-                        {game?.clock ? `${game.clock} · ${game.period ?? ""}` : (game?.status ?? "LIVE")}
+                        {game.summary}
                     </div>
-
-                    <div className="w-full space-y-2">
-                        <div
-                            className="flex justify-between font-mono text-sm"
-                            style={{ color: "var(--tv-ink-secondary)" }}
-                        >
-                            <span>
-                                {game?.away_abbr ?? "AWY"} {awayPct}%
-                            </span>
-                            <span>WIN PROBABILITY</span>
-                            <span>
-                                {homePct}% {game?.home_abbr ?? "HME"}
-                            </span>
-                        </div>
-                        <div
-                            className="flex h-3.5 w-full overflow-hidden rounded-full"
-                            style={{ backgroundColor: "var(--tv-surface-subtle)" }}
-                        >
-                            <div
-                                style={{
-                                    width: `${awayPct}%`,
-                                    backgroundColor: "var(--tv-copper)",
-                                }}
-                            />
-                            <div
-                                style={{
-                                    width: `${homePct}%`,
-                                    backgroundColor: "var(--tv-accent)",
-                                }}
-                            />
-                        </div>
-                    </div>
-                </div>
-
-                <div className="flex items-baseline justify-between lg:flex-col lg:items-end lg:gap-2">
-                    <span className="font-mono text-lg uppercase" style={{ color: "var(--tv-ink-muted)" }}>
-                        HOME · {game?.home_abbr ?? "HME"}
-                    </span>
-                    <span className="text-4xl font-semibold" style={{ color: "var(--tv-ink)" }}>
-                        {game?.home_team ?? "Home Team"}
-                    </span>
-                    <span className="font-mono text-7xl font-bold" style={{ color: "var(--tv-accent)" }}>
-                        {game?.home_score ?? "—"}
-                    </span>
-                </div>
+                )}
             </section>
 
-            {game?.summary && (
-                <section className="sentinel-tv-card-subtle px-7 py-5">
-                    <p
-                        className="mb-1 font-mono text-xs font-semibold tracking-[0.2em] uppercase"
-                        style={{ color: "var(--tv-copper)" }}
-                    >
-                        LATEST DRIVE / SCORING SUMMARY
-                    </p>
-                    <p className="text-2xl leading-snug" style={{ color: "var(--tv-ink)" }}>
-                        {game.summary}
-                    </p>
-                </section>
-            )}
-
-            <section className="sentinel-tv-card flex flex-1 flex-col gap-4 p-6">
-                <p
-                    className="font-mono text-sm font-semibold tracking-[0.2em] uppercase"
-                    style={{ color: "var(--tv-ink-muted)" }}
-                >
-                    AROUND THE LEAGUES
-                </p>
+            <section className="space-y-4">
+                <h2 className="text-xl font-medium" style={{ color: "var(--tv-ink-muted)" }}>
+                    Other Games
+                </h2>
                 <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                     {ticker.length === 0 ? (
-                        <p className="col-span-full text-xl" style={{ color: "var(--tv-ink-secondary)" }}>
-                            No additional games in progress right now.
+                        <p className="col-span-full text-xl" style={{ color: "var(--tv-ink-muted)" }}>
+                            No other games live right now.
                         </p>
                     ) : (
-                        ticker.slice(0, 8).map((item) => (
+                        ticker.slice(0, 4).map((item) => (
                             <div
                                 key={`${item.league}-${item.event_id}`}
-                                className="sentinel-tv-card-subtle p-4"
+                                className="sentinel-tv-card-subtle px-6 py-5"
                             >
-                                <div className="flex items-center justify-between font-mono text-xs uppercase">
-                                    <span style={{ color: "var(--tv-copper)" }}>{item.league}</span>
+                                <div className="flex items-center justify-between text-base">
+                                    <span style={{ color: "var(--tv-ink-muted)" }}>{item.league}</span>
                                     <span
                                         style={{
                                             color: item.is_live ? "var(--tv-accent)" : "var(--tv-ink-muted)",
@@ -170,7 +138,7 @@ export function SportsGamecastLayout({ game, ticker, fallbackTitle }: SportsGame
                                     </span>
                                 </div>
                                 <div
-                                    className="mt-2 font-mono text-2xl font-bold"
+                                    className="mt-2 text-2xl font-semibold"
                                     style={{ color: "var(--tv-ink)" }}
                                 >
                                     {item.label}

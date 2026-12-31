@@ -1,9 +1,13 @@
 //! SQLite WAL repository for `sentinel-tv` split by responsibility:
 //! - `nodes`: `tv_nodes` & `tv_show_profiles`
 //! - `fingerprints`: `tv_ad_fingerprints` (LRU-bounded) & `tv_events` (14-day retention)
+//! - `training`: `tv_classifier_models` & `tv_feedback_samples` (90-day retention)
 
 mod fingerprints;
 mod nodes;
+mod training;
+
+pub use training::{TvClassifierModelRecord, TvFeedbackSampleRecord};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,9 @@ pub const MAX_TV_AD_FINGERPRINTS: usize = 512;
 
 /// Default bounded retention window for `tv_events` rows (14 days).
 pub const TV_EVENTS_RETENTION_DAYS: i64 = 14;
+
+/// Bounded retention window for `tv_feedback_samples` rows (90 days).
+pub const TV_FEEDBACK_RETENTION_DAYS: i64 = 90;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TvNodeRecord {

@@ -1,27 +1,33 @@
 /*
- * Sentinel TV — 10-Foot 4K60 Broadcast Studio Semantic Tokens
- * Aligned with M.F. Miller Supply Co. Dark Studio Palette ("Oiled Charcoal, Field Pine & Heritage Brass").
- * Zero backdrop-filter on static surfaces; WCAG 2.2 AA contrast at 12 ft on 65" 4K displays.
+ * Sentinel TV — Clean 10-Foot 4K60 Living-Room Canvas Tokens
+ * Calm, editorial, tvOS-inspired dark surfaces + live ambient aurora & particle tokens.
+ * Zero backdrop-filter on static cards; WCAG 2.2 AA contrast at 12 ft on 65" 4K displays.
  */
 .sentinel-tv-studio {
-    --tv-bg: #080a09;
-    --tv-surface: #0f1210;
-    --tv-surface-subtle: #151a17;
-    --tv-ink: #ede9df;
-    --tv-ink-secondary: #9fa39b;
-    --tv-ink-muted: #7f857b;
-    --tv-accent: #74a988;
-    --tv-accent-fill: #1b4330;
-    --tv-accent-ink: #f2eee5;
-    --tv-accent-soft: rgba(39, 94, 67, 0.24);
-    --tv-accent-border: rgba(116, 169, 136, 0.4);
-    --tv-copper: #cf9754;
-    --tv-copper-soft: rgba(207, 151, 84, 0.14);
-    --tv-copper-border: rgba(207, 151, 84, 0.36);
-    --tv-danger: #cc726c;
-    --tv-danger-soft: rgba(204, 114, 108, 0.16);
-    --tv-border: rgba(237, 233, 223, 0.09);
-    --tv-border-strong: rgba(237, 233, 223, 0.18);
+    --tv-bg: #080a0f;
+    --tv-surface: rgba(18, 21, 28, 0.86);
+    --tv-surface-subtle: rgba(27, 31, 41, 0.82);
+    --tv-row-highlight: rgba(255, 255, 255, 0.045);
+    --tv-ink: #f5f5f7;
+    --tv-ink-secondary: #adb3c2;
+    --tv-ink-muted: #767d8e;
+    --tv-accent: #34d399;
+    --tv-accent-soft: rgba(52, 211, 153, 0.16);
+    --tv-accent-border: rgba(52, 211, 153, 0.42);
+    --tv-accent-secondary: #60a5fa;
+    --tv-warm: #f59e0b;
+    --tv-warm-soft: rgba(245, 158, 11, 0.16);
+    --tv-danger: #f87171;
+    --tv-danger-soft: rgba(248, 113, 113, 0.16);
+    --tv-danger-border: rgba(248, 113, 113, 0.42);
+    --tv-border: rgba(255, 255, 255, 0.08);
+    --tv-border-strong: rgba(255, 255, 255, 0.15);
+
+    /* Default ambient aurora & drifting particle RGB triplets */
+    --tv-aurora-1: 36, 99, 82;
+    --tv-aurora-2: 34, 62, 118;
+    --tv-aurora-3: 84, 58, 118;
+    --tv-particle-rgb: 226, 236, 245;
 
     background-color: var(--tv-bg);
     color: var(--tv-ink);
@@ -29,14 +35,35 @@
     font-variant-numeric: tabular-nums;
 }
 
+.sentinel-tv-studio[data-tv-mood="golf"] {
+    --tv-aurora-1: 22, 108, 78;
+    --tv-aurora-2: 24, 72, 92;
+    --tv-aurora-3: 118, 86, 42;
+    --tv-particle-rgb: 215, 244, 230;
+}
+
+.sentinel-tv-studio[data-tv-mood="sports"] {
+    --tv-aurora-1: 32, 74, 148;
+    --tv-aurora-2: 22, 104, 88;
+    --tv-aurora-3: 68, 48, 128;
+    --tv-particle-rgb: 214, 232, 255;
+}
+
+.sentinel-tv-studio[data-tv-mood="ambient"] {
+    --tv-aurora-1: 58, 52, 122;
+    --tv-aurora-2: 26, 78, 96;
+    --tv-aurora-3: 122, 74, 52;
+    --tv-particle-rgb: 242, 234, 224;
+}
+
 .sentinel-tv-card {
     background-color: var(--tv-surface);
     border: 1px solid var(--tv-border);
-    border-radius: 16px;
+    border-radius: 24px;
 }
 
 .sentinel-tv-card-subtle {
     background-color: var(--tv-surface-subtle);
     border: 1px solid var(--tv-border);
-    border-radius: 12px;
+    border-radius: 18px;
 }

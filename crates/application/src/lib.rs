@@ -135,8 +135,8 @@ pub use telemetry_obs::{
 pub use tv::{
     GolfLeaderboardView, GolfPlayerRow, LeagueTickerItem, SaveTvShowProfileRequest,
     SportsFeedEngine, SportsGameView, TvCameraMotionCard, TvCanvasPayload, TvCanvasWeatherSummary,
-    TvOrchestrator, TvRoomSummary, parse_espn_golf_leaderboard, parse_espn_team_scoreboard,
-    resolve_program_and_profile,
+    TvOrchestrator, TvRoomSummary, TvSignalWeightView, TvSwitchActivityItem, TvTrainingSummary,
+    parse_espn_golf_leaderboard, parse_espn_team_scoreboard, resolve_program_and_profile,
 };
 pub use uptime::{
     CreateUptimeMonitorRequest, CreateUptimeMonitorResponse, PublicStatusGroup, PublicStatusItem,

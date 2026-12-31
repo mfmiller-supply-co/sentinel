@@ -4,11 +4,15 @@
 //! - Pure-Rust `ebur128` short-term LUFS/LRA + 150-400 ms silence-drop + Mel-band spectral flux detector
 //! - Zero-ping-pong commercial hysteresis state machine with hard `max_commercial_secs` failsafe
 
+pub mod classifier;
 pub mod fingerprint;
 pub mod metrics;
 pub mod ring_buffer;
 pub mod state_machine;
 
+pub use classifier::{
+    apply_feedback_update, normalized_signal_importance, predict_commercial_probability,
+};
 pub use fingerprint::{
     ConstellationConfig, ConstellationFingerprinter, FingerprintMatch, FingerprintStore,
 };

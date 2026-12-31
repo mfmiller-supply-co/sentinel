@@ -10,36 +10,26 @@ function formatDuration(totalSecs: number): string {
     const safe = Math.max(0, Math.floor(totalSecs));
     const mins = Math.floor(safe / 60);
     const secs = safe % 60;
-    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 export function TvStatusStrip({ canvas, elapsedSecs, streamConnected }: TvStatusStripProps) {
-    const programLabel = canvas.detected_program
-        ? [canvas.detected_program.league, canvas.detected_program.title].filter(Boolean).join(" · ")
-        : canvas.active_profile_name;
+    const programLabel = canvas.detected_program?.title ?? canvas.active_profile_name;
 
     const statusText = canvas.dormant_reason
-        ? `BYPASS ARMED (${canvas.dormant_reason.replaceAll("_", " ").toUpperCase()})`
-        : [
-              canvas.audio_armed ? "HDMI 1 AUDIO ARMED" : "HDMI 1 STANDBY",
-              canvas.auto_return_ready ? "AUTO-RETURN READY" : "MANUAL HOLD",
-              formatDuration(elapsedSecs),
-          ].join(" · ");
+        ? "Auto-return paused"
+        : canvas.auto_return_ready
+          ? `Returning automatically when your show resumes · ${formatDuration(elapsedSecs)}`
+          : `Commercial break · ${formatDuration(elapsedSecs)}`;
 
     return (
-        <footer
-            className="flex items-center justify-between gap-6 border-t px-10 py-5"
-            style={{
-                borderColor: "var(--tv-border)",
-                backgroundColor: "var(--tv-surface)",
-            }}
-        >
-            <div className="flex items-center gap-4">
+        <footer className="flex items-center justify-between gap-6 px-14 py-6">
+            <div className="flex items-center gap-3">
                 <span
-                    className="inline-block h-3 w-3 rounded-full"
+                    className="inline-block h-2.5 w-2.5 rounded-full"
                     style={{
                         backgroundColor: canvas.dormant_reason
-                            ? "var(--tv-copper)"
+                            ? "var(--tv-warm)"
                             : streamConnected
                               ? "var(--tv-accent)"
                               : "var(--tv-ink-muted)",
@@ -47,30 +37,19 @@ export function TvStatusStrip({ canvas, elapsedSecs, streamConnected }: TvStatus
                     aria-hidden="true"
                 />
                 <span
-                    className="font-mono text-lg font-semibold tracking-wider uppercase tabular-nums"
+                    className="text-lg font-normal tabular-nums"
                     style={{ color: "var(--tv-ink-secondary)" }}
                 >
                     {statusText}
                 </span>
             </div>
 
-            <div className="flex items-center gap-4">
-                <span
-                    className="rounded-full border px-4 py-1.5 text-base font-medium"
-                    style={{
-                        borderColor: "var(--tv-copper-border)",
-                        backgroundColor: "var(--tv-copper-soft)",
-                        color: "var(--tv-copper)",
-                    }}
-                >
+            <div className="flex items-center gap-3 text-lg" style={{ color: "var(--tv-ink-muted)" }}>
+                <span className="font-medium" style={{ color: "var(--tv-ink-secondary)" }}>
                     {programLabel}
                 </span>
-                <span
-                    className="font-mono text-sm tracking-widest uppercase"
-                    style={{ color: "var(--tv-ink-muted)" }}
-                >
-                    {canvas.display_name}
-                </span>
+                <span aria-hidden="true">·</span>
+                <span>{canvas.display_name}</span>
             </div>
         </footer>
     );

@@ -5,8 +5,8 @@ use chrono::Utc;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tv_protocol::{
-    AdFingerprintRecord, CoreToNodeMessage, DEFAULT_MAX_COMMERCIAL_SECS, FingerprintDelta,
-    NodeToCoreMessage, TvPlaybackState,
+    AdFingerprintRecord, CoreToNodeMessage, DEFAULT_MAX_COMMERCIAL_SECS, DetectedProgram,
+    FingerprintDelta, NodeToCoreMessage, TvPlaybackState,
 };
 use uuid::Uuid;
 
@@ -126,12 +126,15 @@ impl AppService {
                     revision: self.tv.current_fingerprint_revision(),
                 };
 
+                let classifier_model = self.get_or_default_tv_model(&slug).await.ok();
+
                 let _ = sender.try_send(CoreToNodeMessage::Welcome {
                     node_id: node_id.clone(),
                     room_slug: slug.clone(),
                     active_profile,
                     profiles,
                     fingerprint_delta: delta,
+                    classifier_model,
                     dormant,
                     dormant_reason,
                     snoozed_until,
@@ -200,26 +203,43 @@ impl AppService {
                 confidence,
                 matched_fingerprint_id,
                 detected_program,
+                features,
                 timestamp,
             } => {
                 let slug = room_slug.trim().to_ascii_lowercase();
                 if let Some(ref fp_id) = matched_fingerprint_id {
                     let _ = self.store.record_tv_fingerprint_hit(fp_id).await;
                 }
-                {
+                let duration_secs: Option<i64> = {
                     let mut guard = self.tv.sessions.write().await;
                     let sess = guard.entry(slug.clone()).or_default();
                     if to == TvPlaybackState::CommercialActive {
                         sess.commercial_started_at.get_or_insert(timestamp);
+                        None
                     } else if matches!(
                         to,
                         TvPlaybackState::ProgramActive | TvPlaybackState::Dormant
                     ) {
-                        sess.commercial_started_at = None;
+                        sess.commercial_started_at
+                            .take()
+                            .map(|started| (timestamp - started).num_seconds().max(0))
+                    } else {
+                        None
                     }
-                }
+                };
 
                 let existing = self.store.get_tv_node_by_slug(&slug).await.ok().flatten();
+                let program_title =
+                    detected_program
+                        .as_ref()
+                        .map(|p| p.title.clone())
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|e| e.detected_program_json.as_deref())
+                                .and_then(|raw| serde_json::from_str::<DetectedProgram>(raw).ok())
+                                .map(|p| p.title)
+                        });
                 let prog_json = detected_program
                     .as_ref()
                     .and_then(|p| serde_json::to_string(p).ok())
@@ -266,6 +286,9 @@ impl AppService {
                     "confidence": confidence,
                     "matched_fingerprint_id": matched_fingerprint_id,
                     "active_profile_id": active_profile_id,
+                    "program_title": program_title,
+                    "duration_secs": duration_secs,
+                    "features": features,
                 });
                 let _ = self
                     .store

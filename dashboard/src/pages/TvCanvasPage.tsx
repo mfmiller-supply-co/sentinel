@@ -4,6 +4,7 @@ import { tvApi, type TvCanvasPayload } from "../api/tvApi";
 import { CalmAmbientHouseLayout } from "../components/tv/CalmAmbientHouseLayout";
 import { GolfLeaderboardLayout } from "../components/tv/GolfLeaderboardLayout";
 import { SportsGamecastLayout } from "../components/tv/SportsGamecastLayout";
+import { TvAmbientBackdrop, type TvAmbientMood } from "../components/tv/TvAmbientBackdrop";
 import { TvStatusStrip } from "../components/tv/TvStatusStrip";
 import { Button } from "../components/ui";
 
@@ -130,10 +131,23 @@ export function TvCanvasPage({ roomSlug }: TvCanvasPageProps) {
     };
 
     const fallbackTitle = activeCanvas.detected_program?.title ?? activeCanvas.active_profile_name;
+    const mood: TvAmbientMood =
+        activeCanvas.layout === "golf_leaderboard"
+            ? "golf"
+            : activeCanvas.layout === "sports_gamecast" ||
+                activeCanvas.layout === "multi_league_ticker" ||
+                activeCanvas.layout === "highlights_and_stats"
+              ? "sports"
+              : "ambient";
 
     return (
-        <div className="sentinel-tv-studio flex h-full w-full flex-col overflow-hidden">
-            <main className="min-h-0 flex-1 overflow-hidden">
+        <div
+            data-tv-mood={mood}
+            className="sentinel-tv-studio relative flex h-full w-full flex-col overflow-hidden"
+        >
+            <TvAmbientBackdrop mood={mood} />
+
+            <main className="relative z-10 min-h-0 flex-1 overflow-hidden">
                 {activeCanvas.layout === "golf_leaderboard" ? (
                     <GolfLeaderboardLayout
                         leaderboard={activeCanvas.golf_leaderboard}
@@ -157,11 +171,13 @@ export function TvCanvasPage({ roomSlug }: TvCanvasPageProps) {
                 )}
             </main>
 
-            <TvStatusStrip
-                canvas={activeCanvas}
-                elapsedSecs={elapsedSecs}
-                streamConnected={streamConnected}
-            />
+            <div className="relative z-10">
+                <TvStatusStrip
+                    canvas={activeCanvas}
+                    elapsedSecs={elapsedSecs}
+                    streamConnected={streamConnected}
+                />
+            </div>
         </div>
     );
 }

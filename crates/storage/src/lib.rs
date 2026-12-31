@@ -51,8 +51,9 @@ pub use stats_repo::{
     LightingStats, NetworkStats, RankedEntity, SecurityStats, WrappedHighlight, WrappedSummary,
 };
 pub use tv_repo::{
-    MAX_TV_AD_FINGERPRINTS, TV_EVENTS_RETENTION_DAYS, TvAdFingerprintRecord, TvEventRecord,
-    TvNodeRecord, TvShowProfileRecord, pack_hashes_blob, unpack_hashes_blob,
+    MAX_TV_AD_FINGERPRINTS, TV_EVENTS_RETENTION_DAYS, TvAdFingerprintRecord,
+    TvClassifierModelRecord, TvEventRecord, TvFeedbackSampleRecord, TvNodeRecord,
+    TvShowProfileRecord, pack_hashes_blob, unpack_hashes_blob,
 };
 pub use uptime_repo::{NewUptimeCheck, UptimeCheckRecord, UptimeMonitorRecord, UptimeWindowStats};
 pub use vector_repo::{

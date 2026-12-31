@@ -124,6 +124,12 @@ impl CommercialStateMachine {
         self.cfg.max_commercial_secs = secs.max(15);
     }
 
+    pub fn set_thresholds(&mut self, enter_threshold: f64, exit_threshold: f64) {
+        self.cfg.enter_score_threshold = enter_threshold.clamp(0.50, 0.85);
+        self.cfg.exit_score_threshold =
+            exit_threshold.clamp(0.25, self.cfg.enter_score_threshold - 0.14);
+    }
+
     /// Enters or exits `Dormant` bypass mode (Plex/Infuse movie night, manual snooze, or bypass profile).
     pub fn set_dormant(
         &mut self,

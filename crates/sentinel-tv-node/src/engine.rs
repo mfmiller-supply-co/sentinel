@@ -10,12 +10,13 @@ use tracing::warn;
 use tv_dsp::{
     AudioTransitionDetector, CommercialStateMachine, ConstellationFingerprinter, FingerprintStore,
     PcmRingBuffer, StateMachineConfig, StateMachineEvent, StateMachineInput,
+    predict_commercial_probability,
 };
 use tv_hw::{AudioSource, StreamerRemote, TvController};
 use tv_protocol::{
     ActionMode, AdFingerprintRecord, CoreToNodeMessage, DspTelemetrySnapshot, IntermissionLayout,
     NodeToCoreMessage, ProfileMatchRules, ShowProfileConfig, TV_AUDIO_SAMPLE_RATE_HZ,
-    TranscribeResponse, TvOverrideAction, TvPlaybackState,
+    TranscribeResponse, TvClassifierModel, TvFeatureVector, TvOverrideAction, TvPlaybackState,
 };
 
 use crate::config::NodeConfig;
@@ -43,6 +44,8 @@ pub struct TvNodeEngine {
     auto_skip_cooldown_secs: f64,
     last_verbal_cue_score: f64,
     verbal_cue_ttl_secs: f64,
+    classifier_model: Option<TvClassifierModel>,
+    last_features: TvFeatureVector,
     last_infer_dispatch: Instant,
     http_client: reqwest::Client,
 }
@@ -94,6 +97,8 @@ impl TvNodeEngine {
             auto_skip_cooldown_secs: 0.0,
             last_verbal_cue_score: 0.0,
             verbal_cue_ttl_secs: 0.0,
+            classifier_model: None,
+            last_features: TvFeatureVector::default(),
             last_infer_dispatch: Instant::now(),
             http_client,
         })
@@ -149,9 +154,25 @@ impl TvNodeEngine {
             }
         }
 
+        let fp_conf = matched_fp.as_ref().map(|m| m.confidence).unwrap_or(0.0);
+        let features = metrics.to_feature_vector(self.last_verbal_cue_score, fp_conf);
+        self.last_features = features;
+
+        // Once the user has rated >= 3 switches, blend the room's trained logistic model
+        // with the physics detector so precision improves continuously without cold-start drift.
+        let effective_score = if let Some(ref model) = self.classifier_model
+            && model.total_rated() >= 3
+        {
+            let learned = predict_commercial_probability(model, &features);
+            let weight = ((model.total_rated() as f64) / 12.0).clamp(0.25, 0.85);
+            metrics.commercial_score * (1.0 - weight) + learned * weight
+        } else {
+            metrics.commercial_score
+        };
+
         let sm_event = self.state_machine.step(&StateMachineInput {
             dt_secs,
-            commercial_score: metrics.commercial_score,
+            commercial_score: effective_score,
             matched_fingerprint_id: matched_fp.as_ref().map(|m| m.fingerprint_id.clone()),
             verbal_cue_score: self.last_verbal_cue_score,
         });
@@ -168,6 +189,7 @@ impl TvNodeEngine {
                     confidence: ev.confidence,
                     matched_fingerprint_id: ev.matched_fingerprint_id.clone(),
                     detected_program: None,
+                    features: Some(features),
                     timestamp: Utc::now(),
                 });
             }
@@ -326,11 +348,17 @@ impl TvNodeEngine {
                 fingerprint_delta,
                 dormant,
                 dormant_reason,
+                classifier_model,
                 max_commercial_secs,
                 ..
             } => {
                 self.state_machine
                     .set_max_commercial_secs(max_commercial_secs);
+                if let Some(model) = classifier_model {
+                    self.state_machine
+                        .set_thresholds(model.enter_threshold, model.exit_threshold);
+                    self.classifier_model = Some(model);
+                }
                 self.fingerprints.apply_delta(&fingerprint_delta);
                 if let Some(prof) = active_profile {
                     self.set_active_profile(prof);
@@ -338,6 +366,11 @@ impl TvNodeEngine {
                 if let Some(ev) = self.state_machine.set_dormant(dormant, dormant_reason) {
                     self.apply_transition_actions(&ev).await;
                 }
+            }
+            CoreToNodeMessage::ModelSync { model } => {
+                self.state_machine
+                    .set_thresholds(model.enter_threshold, model.exit_threshold);
+                self.classifier_model = Some(model);
             }
             CoreToNodeMessage::ProfileSync { active_profile, .. } => {
                 if let Some(prof) = active_profile {

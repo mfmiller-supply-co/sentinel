@@ -49,8 +49,8 @@ flowchart LR
 ### Pure-Rust Workspace Crates
 | Crate | Responsibility | Key Files |
 | :--- | :--- | :--- |
-| `crates/tv-protocol` | Shared WS & HTTP wire contracts, domain enums, profile & fingerprint schemas | `src/domain.rs`, `src/messages.rs` |
-| `crates/tv-dsp` | 15s `16 kHz` PCM ring buffer, `rustfft` constellation fingerprinter, pure-Rust `ebur128` + silence-drop + Mel flux detector, hysteresis state machine | `src/ring_buffer.rs`, `src/fingerprint.rs`, `src/metrics.rs`, `src/state_machine.rs` |
+| `crates/tv-protocol` | Shared WS & HTTP wire contracts, domain enums, profile, fingerprint, and online classifier schemas | `src/domain.rs`, `src/messages.rs`, `src/model.rs` |
+| `crates/tv-dsp` | 15s `16 kHz` PCM ring buffer, `rustfft` constellation fingerprinter, pure-Rust `ebur128` + silence-drop + Mel flux detector, online L2 logistic classifier, hysteresis state machine | `src/ring_buffer.rs`, `src/fingerprint.rs`, `src/metrics.rs`, `src/classifier.rs`, `src/state_machine.rs` |
 | `crates/tv-hw` | Trait-based hardware drivers testable on macOS & CI: `CpalAudioSource`, `WavReplaySource`, `LinuxCecController`, `SamsungWsController`, `CompositeTvController`, `BluerHidRemote`, `CecRemoteFallback`, mocks | `src/audio.rs`, `src/cec.rs`, `src/samsung.rs`, `src/ble_hid.rs`, `src/remote.rs`, `src/tv.rs` |
 | `crates/sentinel-tv-infer` | LAN `axum` inference microservice (`POST /v1/transcribe`, `GET /health`), `--features whisper` (`whisper-rs`) & `--features onnx` (`ort`), verbal cue + entity analyzer | `src/lib.rs`, `src/analyzer.rs`, `src/main.rs` |
 | `crates/sentinel-tv-node` | Thin Pi 4 static binary orchestrating audio capture, DSP, LAN inference, hardware actuation, and authenticated WS sync | `src/config.rs`, `src/engine.rs`, `src/ws_link.rs`, `src/main.rs`, `tests/wav_replay_e2e.rs` |
@@ -58,12 +58,12 @@ flowchart LR
 ### Sentinel Core & Dashboard Integration
 | Layer | Location | Responsibility |
 | :--- | :--- | :--- |
-| SQLite Migration | `crates/storage/migrations/2026-12-30-000020_sentinel_tv/` | `tv_nodes`, `tv_show_profiles`, `tv_ad_fingerprints` (LRU cap 512), `tv_events` (14-day retention) |
-| Storage Repo | `crates/storage/src/tv_repo/{mod,nodes,fingerprints}.rs` | Async `spawn_blocking` Diesel queries + little-endian hash BLOB packing + retention pruning in `prune_retention` |
-| Orchestrator & Sports | `crates/application/src/tv/{mod,types,hub,profiles,sync,canvas}.rs` + `sports/{mod,parser,resolver}.rs` | Node WS registry, cross-TV fingerprint delta fan-out, Plex/Infuse movie-night `Dormant` bypass, Main Bus events, `$0` ESPN cached scoreboards & PGA leaderboards |
-| API & Pre-Warmed SSE | `crates/api/src/tv_routes/{mod,ws,rest,canvas}.rs` | `/api/v1/tv/ws`, REST management/overrides, LAN-open / external-Passkey `/canvas` + SSE `/canvas/stream` |
+| SQLite Migrations | `crates/storage/migrations/2026-12-30-000020_sentinel_tv/` & `2026-12-31-000021_sentinel_tv_training/` | `tv_nodes`, `tv_show_profiles`, `tv_ad_fingerprints` (LRU cap 512), `tv_events` (14-day retention), `tv_classifier_models`, `tv_feedback_samples` (90-day retention) |
+| Storage Repo | `crates/storage/src/tv_repo/{mod,nodes,fingerprints,training}.rs` | Async `spawn_blocking` Diesel queries + little-endian hash BLOB packing + retention pruning in `prune_retention` |
+| Orchestrator & Sports | `crates/application/src/tv/{mod,types,hub,profiles,sync,canvas,training}.rs` + `sports/{mod,parser,resolver}.rs` | Node WS registry, cross-TV fingerprint delta fan-out, Plex/Infuse movie-night `Dormant` bypass, online 👍/👎 model training & live `ModelSync`, Main Bus events, `$0` ESPN cached scoreboards & PGA leaderboards |
+| API & Pre-Warmed SSE | `crates/api/src/tv_routes/{mod,ws,rest,canvas,training}.rs` | `/api/v1/tv/ws`, REST management/overrides, switch history & 👍/👎 feedback training endpoints, LAN-open / external-Passkey `/canvas` + SSE `/canvas/stream` |
 | AI Guardrails & Tools | `crates/application/src/ai_guardrails.rs`, `ai_tools_ext.rs` | `get_tv_status` (`Tier0AutoRead`), `set_tv_profile`, `control_tv_intermission`, `mark_tv_commercial` (`Tier0AutoSafeHome`) |
-| 4K60 Kiosk & Mobile UI | `dashboard/src/pages/TvCanvasPage.tsx`, `dashboard/src/components/tv/*`, `dashboard/src/api/tvApi.ts`, `dashboard/src/theme/tvCanvas.css` | Continuously pre-warmed `/tv/:room` 10-foot dark studio canvas + 1-tap `TvQuickControlCard` on `/` and `/overview` |
+| 4K60 Kiosk & Standalone `/tv` PWA | `dashboard/src/pages/{TvCanvasPage,TvCompanionAppPage}.tsx`, `dashboard/src/components/tv/*`, `dashboard/public/tv-manifest.webmanifest`, `dashboard/src/theme/tvCanvas.css` | Continuously pre-warmed `/tv/:room` living-room canvas with animated aurora/particles backdrop + installable standalone `/tv` PWA companion app with live switch history, 👍/👎 training, and precision stats + `TvQuickControlCard` |
 | Deployment Units | `deploy/sentinel-tv/` | `sentinel-tv-node.service`, `sentinel-tv-kiosk.service`, `sentinel-tv-infer.service`, `node.example.toml`, `README.md` |
 
 ---
@@ -99,6 +99,10 @@ flowchart LR
 | `POST /api/v1/tv/rooms/{slug}/mark-commercial` | Session / Bearer (`Control`) | Learn trailing `2–15s` (default `5s`) as shared ad fingerprint |
 | `POST /api/v1/tv/rooms/{slug}/false-positive` | Session / Bearer (`Control`) | Return to TV, remove bad fingerprint if matched, log false positive |
 | `GET /api/v1/tv/events` | Session / Bearer (`Observe`) | Recent room transitions and training events (14-day retention) |
+| `GET /api/v1/tv/activity` | Session / Bearer (`Observe`) | Human-readable switch/skip timeline joined with 👍/👎 ratings for `/tv` PWA |
+| `GET /api/v1/tv/training?room={slug}` | Session / Bearer (`Observe`) | Per-room precision %, ad time saved today, model weights, and signal importance |
+| `POST /api/v1/tv/events/{id}/feedback` | Session / Bearer (`Control`) | Apply 👍 (`thumbs_up`) or 👎 (`thumbs_down`) online L2 logistic update & live `ModelSync` |
+| `POST /api/v1/tv/training/reset` | Session / Bearer (`Control`) | Reset room classifier weights back to physics baseline & push `ModelSync` |
 | `GET /api/v1/tv/rooms/{slug}/canvas` | Open on LAN/Tailscale; Passkey externally | Zero-IP-leak snapshot for `/tv/:room` |
 | `GET /api/v1/tv/rooms/{slug}/canvas/stream` | Open on LAN/Tailscale; Passkey externally | Persistent SSE stream keeping `/tv/:room` continuously pre-warmed |
 

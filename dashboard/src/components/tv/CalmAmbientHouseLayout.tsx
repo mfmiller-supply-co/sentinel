@@ -29,98 +29,79 @@ export function CalmAmbientHouseLayout({
     });
 
     return (
-        <div className="grid h-full grid-cols-1 items-center gap-10 px-14 py-12 tabular-nums lg:grid-cols-12">
-            <section className="flex flex-col gap-6 lg:col-span-7">
-                <span
-                    className="w-fit rounded-full border px-4 py-1.5 font-mono text-sm font-semibold tracking-[0.18em] uppercase"
-                    style={{
-                        borderColor: "var(--tv-accent-border)",
-                        backgroundColor: "var(--tv-accent-soft)",
-                        color: "var(--tv-accent)",
-                    }}
-                >
-                    {householdStatus}
-                </span>
-
+        <div className="grid h-full grid-cols-1 items-center gap-12 px-16 py-12 tabular-nums lg:grid-cols-12">
+            <section className="flex flex-col gap-5 lg:col-span-7">
                 <div
-                    className="font-mono text-8xl font-semibold tracking-tight lg:text-9xl"
+                    className="text-8xl font-light tracking-tight lg:text-9xl"
                     style={{ color: "var(--tv-ink)" }}
                 >
                     {timeText}
                 </div>
                 <p className="text-3xl font-normal" style={{ color: "var(--tv-ink-secondary)" }}>
-                    {dateText} · {roomName}
+                    {dateText}
                 </p>
 
-                {weather && (
-                    <div className="sentinel-tv-card mt-4 flex items-center justify-between px-8 py-6">
-                        <div>
-                            <p
-                                className="font-mono text-sm tracking-[0.18em] uppercase"
-                                style={{ color: "var(--tv-copper)" }}
-                            >
-                                {weather.location_label ?? "LOCAL WEATHER"}
-                            </p>
-                            <p className="mt-1 text-3xl font-medium" style={{ color: "var(--tv-ink)" }}>
-                                {weather.condition}
-                            </p>
-                        </div>
-                        <div className="text-right">
-                            <div className="font-mono text-6xl font-bold" style={{ color: "var(--tv-ink)" }}>
-                                {Math.round(weather.temp_f)}°
-                            </div>
+                <div className="mt-4 flex flex-wrap items-center gap-6 text-2xl">
+                    {weather && (
+                        <div className="flex items-center gap-3" style={{ color: "var(--tv-ink)" }}>
+                            <span className="text-4xl font-semibold">{Math.round(weather.temp_f)}°</span>
+                            <span style={{ color: "var(--tv-ink-secondary)" }}>{weather.condition}</span>
                             {weather.high_f !== null && weather.low_f !== null && (
-                                <div
-                                    className="font-mono text-lg"
-                                    style={{ color: "var(--tv-ink-secondary)" }}
-                                >
+                                <span className="text-xl" style={{ color: "var(--tv-ink-muted)" }}>
                                     H {Math.round(weather.high_f)}° · L {Math.round(weather.low_f)}°
-                                </div>
+                                </span>
                             )}
                         </div>
-                    </div>
-                )}
+                    )}
+                </div>
+
+                <div
+                    className="mt-2 flex items-center gap-3 text-xl"
+                    style={{ color: "var(--tv-ink-muted)" }}
+                >
+                    <span
+                        className="inline-block h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: "var(--tv-accent)" }}
+                        aria-hidden="true"
+                    />
+                    <span>{householdStatus}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{roomName}</span>
+                </div>
             </section>
 
             <aside className="lg:col-span-5">
                 {recentMotion ? (
                     <div className="sentinel-tv-card overflow-hidden">
-                        <div className="flex items-center justify-between px-6 py-4">
-                            <span
-                                className="font-mono text-sm font-semibold tracking-[0.18em] uppercase"
-                                style={{ color: "var(--tv-copper)" }}
-                            >
-                                {recentMotion.camera_name}
-                            </span>
-                            <span className="font-mono text-sm" style={{ color: "var(--tv-ink-muted)" }}>
+                        <img
+                            src={recentMotion.thumbnail_url}
+                            alt={`${recentMotion.camera_name} — ${recentMotion.event_label}`}
+                            className="aspect-video w-full object-cover"
+                        />
+                        <div className="flex items-center justify-between px-7 py-5">
+                            <div>
+                                <div className="text-2xl font-medium" style={{ color: "var(--tv-ink)" }}>
+                                    {recentMotion.camera_name}
+                                </div>
+                                <div className="mt-0.5 text-lg" style={{ color: "var(--tv-ink-secondary)" }}>
+                                    {recentMotion.event_label}
+                                </div>
+                            </div>
+                            <span className="text-lg" style={{ color: "var(--tv-ink-muted)" }}>
                                 {new Date(recentMotion.occurred_at).toLocaleTimeString([], {
                                     hour: "numeric",
                                     minute: "2-digit",
                                 })}
                             </span>
                         </div>
-                        <img
-                            src={recentMotion.thumbnail_url}
-                            alt={`${recentMotion.camera_name} — ${recentMotion.event_label}`}
-                            className="aspect-video w-full object-cover"
-                        />
-                        <div className="px-6 py-4 text-xl font-medium" style={{ color: "var(--tv-ink)" }}>
-                            {recentMotion.event_label}
-                        </div>
                     </div>
                 ) : (
-                    <div className="sentinel-tv-card flex flex-col gap-3 p-8">
-                        <p
-                            className="font-mono text-sm font-semibold tracking-[0.18em] uppercase"
-                            style={{ color: "var(--tv-copper)" }}
-                        >
-                            ENTRYWAY CAMERAS
-                        </p>
+                    <div className="sentinel-tv-card flex flex-col gap-2 p-9">
                         <p className="text-2xl font-medium" style={{ color: "var(--tv-ink)" }}>
-                            Quiet across Front Door &amp; Driveway
+                            Everything is quiet outside
                         </p>
-                        <p className="text-lg" style={{ color: "var(--tv-ink-secondary)" }}>
-                            No exterior motion recorded in the last 30 minutes.
+                        <p className="text-xl" style={{ color: "var(--tv-ink-secondary)" }}>
+                            No activity at the front door or driveway in the past 30 minutes.
                         </p>
                     </div>
                 )}

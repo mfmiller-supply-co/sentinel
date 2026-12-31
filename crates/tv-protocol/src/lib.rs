@@ -2,6 +2,7 @@
 
 pub mod domain;
 pub mod messages;
+pub mod model;
 
 pub use domain::{
     ActionMode, AdFingerprintRecord, DetectedProgram, DspTelemetrySnapshot, FingerprintDelta,
@@ -11,6 +12,7 @@ pub use messages::{
     CoreToNodeMessage, InferHealthResponse, NodeToCoreMessage, TranscribeRequest,
     TranscribeResponse, TranscriptEntities, TvOverrideAction,
 };
+pub use model::{TvClassifierModel, TvFeatureVector, TvFeedbackVerdict};
 
 /// Canonical 16 kHz mono PCM sample rate shared across node DSP and inference.
 pub const TV_AUDIO_SAMPLE_RATE_HZ: u32 = 16_000;

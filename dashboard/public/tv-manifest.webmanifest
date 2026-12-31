@@ -1,0 +1,50 @@
+{
+    "id": "/tv",
+    "name": "Sentinel TV",
+    "short_name": "Sentinel TV",
+    "description": "Live TV commercial switcher, switch history, and 👍/👎 precision training companion.",
+    "start_url": "/tv?source=pwa",
+    "scope": "/tv",
+    "display": "standalone",
+    "display_override": ["standalone", "minimal-ui"],
+    "orientation": "portrait-primary",
+    "background_color": "#080a0f",
+    "theme_color": "#080a0f",
+    "categories": ["entertainment", "utilities"],
+    "prefer_related_applications": false,
+    "launch_handler": {
+        "client_mode": ["focus-existing", "auto"]
+    },
+    "icons": [
+        {
+            "src": "/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "/icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "/icon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml",
+            "purpose": "any"
+        }
+    ]
+}

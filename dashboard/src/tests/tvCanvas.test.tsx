@@ -104,10 +104,10 @@ describe("Sentinel TV 10-Foot 4K Intermission Layouts", () => {
             </>,
         );
 
-        expect(screen.getByText("The Masters Tournament")).toBeInTheDocument();
+        expect(screen.getAllByText("The Masters Tournament").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText("Scottie Scheffler").length).toBeGreaterThanOrEqual(1);
-        expect(screen.getByText("Projected Cut: +2")).toBeInTheDocument();
-        expect(screen.getByText("HDMI 1 AUDIO ARMED · AUTO-RETURN READY · 00:42")).toBeInTheDocument();
+        expect(screen.getByText(/Projected Cut: \+2/)).toBeInTheDocument();
+        expect(screen.getByText("Returning automatically when your show resumes · 0:42")).toBeInTheDocument();
     });
 
     it("renders sports gamecast matchup scoreboard, win probability, and ticker", () => {

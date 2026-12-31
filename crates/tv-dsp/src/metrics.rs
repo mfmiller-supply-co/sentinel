@@ -52,6 +52,43 @@ pub struct FrameMetrics {
     pub commercial_score: f64,
 }
 
+impl FrameMetrics {
+    /// Projects instantaneous DSP metrics + optional verbal/fingerprint cues into the
+    /// canonical 8-D normalized feature vector used by `tv_dsp::classifier`.
+    #[must_use]
+    pub fn to_feature_vector(
+        &self,
+        verbal_cue_score: f64,
+        fingerprint_confidence: f64,
+    ) -> tv_protocol::TvFeatureVector {
+        let silence_drop_cue = if self.recent_silence_drop_ms > 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let loudness_jump_norm = ((self.loudness_jump_db - 0.8) / 5.5).clamp(0.0, 1.0);
+        let spectral_flux_norm = (self.spectral_flux / 0.85).clamp(0.0, 1.0);
+        let compression_cue =
+            if self.short_term_lufs > -16.0 && self.lra_lu < 4.5 && self.rms_db > -22.0 {
+                1.0
+            } else {
+                0.0
+            };
+        let rms_norm = ((self.rms_db + 50.0) / 40.0).clamp(0.0, 1.0);
+        let lra_tightness = (1.0 - (self.lra_lu / 14.0)).clamp(0.0, 1.0);
+        tv_protocol::TvFeatureVector {
+            silence_drop_cue,
+            loudness_jump_norm,
+            spectral_flux_norm,
+            compression_cue,
+            verbal_cue_score: verbal_cue_score.clamp(0.0, 1.0),
+            fingerprint_confidence: fingerprint_confidence.clamp(0.0, 1.0),
+            rms_norm,
+            lra_tightness,
+        }
+    }
+}
+
 pub struct AudioTransitionDetector {
     cfg: TransitionDetectorConfig,
     ebu: EbuR128,

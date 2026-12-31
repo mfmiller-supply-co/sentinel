@@ -1242,6 +1242,34 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    tv_classifier_models (room_slug) {
+        room_slug -> Text,
+        version -> BigInt,
+        weights_json -> Text,
+        bias -> Double,
+        enter_threshold -> Double,
+        exit_threshold -> Double,
+        true_positives -> BigInt,
+        false_positives -> BigInt,
+        false_negatives -> BigInt,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    tv_feedback_samples (id) {
+        id -> Text,
+        event_id -> Nullable<Text>,
+        room_slug -> Text,
+        verdict -> Text,
+        features_json -> Text,
+        program_title -> Nullable<Text>,
+        duration_secs -> Nullable<BigInt>,
+        created_at -> Text,
+    }
+}
+
 diesel::joinable!(uptime_checks -> uptime_monitors (monitor_id));
 diesel::joinable!(ai_chat_summaries -> ai_chat_sessions (session_id));
 
@@ -1320,4 +1348,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     tv_show_profiles,
     tv_ad_fingerprints,
     tv_events,
+    tv_classifier_models,
+    tv_feedback_samples,
 );

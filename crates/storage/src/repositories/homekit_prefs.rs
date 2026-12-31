@@ -328,6 +328,8 @@ impl Store {
         let obs_cutoff = fmt_dt(Utc::now() - chrono::Duration::days(90));
         let tv_events_cutoff =
             fmt_dt(Utc::now() - chrono::Duration::days(crate::tv_repo::TV_EVENTS_RETENTION_DAYS));
+        let tv_feedback_cutoff =
+            fmt_dt(Utc::now() - chrono::Duration::days(crate::tv_repo::TV_FEEDBACK_RETENTION_DAYS));
         let now = Utc::now();
         self.db
             .run(move |conn| {
@@ -354,6 +356,10 @@ impl Store {
                     crate::schema::tv_events::table
                         .filter(crate::schema::tv_events::created_at.lt(&tv_events_cutoff)),
                 )
+                .execute(conn);
+                let _ = diesel::delete(crate::schema::tv_feedback_samples::table.filter(
+                    crate::schema::tv_feedback_samples::created_at.lt(&tv_feedback_cutoff),
+                ))
                 .execute(conn);
                 // Roll `raw` (>7d) -> `5m`, `5m` (>90d) -> `1h`, and prune `1h` (>365d)
                 // so long-term telemetry persists compactly in `telemetry_points`.

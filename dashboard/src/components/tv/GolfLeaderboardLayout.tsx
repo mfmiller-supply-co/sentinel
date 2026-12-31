@@ -8,67 +8,46 @@ interface GolfLeaderboardLayoutProps {
 export function GolfLeaderboardLayout({ leaderboard, fallbackTitle }: GolfLeaderboardLayoutProps) {
     const players = leaderboard?.players ?? [];
     const featured = players.filter((p) => p.featured).slice(0, 3);
+    const metaParts = [leaderboard?.round, leaderboard?.status ?? "Live", leaderboard?.cut_line].filter(
+        Boolean,
+    );
 
     return (
-        <div className="flex h-full flex-col gap-6 px-10 py-8">
-            <header
-                className="flex items-end justify-between gap-6 border-b pb-5"
-                style={{ borderColor: "var(--tv-border)" }}
-            >
-                <div className="space-y-1.5">
-                    <p
-                        className="font-mono text-sm font-semibold tracking-[0.2em] uppercase"
-                        style={{ color: "var(--tv-copper)" }}
-                    >
-                        PGA TOUR · LIVE LEADERBOARD
-                    </p>
+        <div className="flex h-full flex-col gap-8 px-14 pt-12 pb-4">
+            <header className="flex items-baseline justify-between gap-6">
+                <div>
                     <h1 className="text-5xl font-semibold tracking-tight" style={{ color: "var(--tv-ink)" }}>
                         {leaderboard?.tournament ?? fallbackTitle}
                     </h1>
+                    <p className="mt-2 text-2xl font-normal" style={{ color: "var(--tv-ink-secondary)" }}>
+                        {metaParts.join("  ·  ")}
+                    </p>
                 </div>
-                <div className="flex items-center gap-4">
-                    {leaderboard?.cut_line && (
-                        <span
-                            className="rounded-lg border px-4 py-2 font-mono text-base font-medium tabular-nums"
-                            style={{
-                                borderColor: "var(--tv-border-strong)",
-                                backgroundColor: "var(--tv-surface-subtle)",
-                                color: "var(--tv-ink-secondary)",
-                            }}
-                        >
-                            {leaderboard.cut_line}
-                        </span>
-                    )}
+                <span
+                    className="inline-flex items-center gap-2.5 rounded-full px-5 py-2 text-lg font-medium"
+                    style={{
+                        backgroundColor: "var(--tv-accent-soft)",
+                        color: "var(--tv-accent)",
+                    }}
+                >
                     <span
-                        className="rounded-lg border px-4 py-2 font-mono text-base font-semibold tracking-wider uppercase"
-                        style={{
-                            borderColor: "var(--tv-accent-border)",
-                            backgroundColor: "var(--tv-accent-soft)",
-                            color: "var(--tv-accent)",
-                        }}
-                    >
-                        {[leaderboard?.round, leaderboard?.status ?? "Live"].filter(Boolean).join(" · ")}
-                    </span>
-                </div>
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: "var(--tv-accent)" }}
+                    />
+                    Live
+                </span>
             </header>
 
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12">
-                <section className="sentinel-tv-card flex flex-col overflow-hidden lg:col-span-9">
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-8 lg:grid-cols-12">
+                <section className="sentinel-tv-card flex flex-col overflow-hidden p-3 lg:col-span-8">
                     <table className="w-full border-collapse text-left tabular-nums">
                         <thead>
-                            <tr
-                                className="border-b font-mono text-sm tracking-widest uppercase"
-                                style={{
-                                    borderColor: "var(--tv-border-strong)",
-                                    color: "var(--tv-ink-muted)",
-                                    backgroundColor: "var(--tv-surface-subtle)",
-                                }}
-                            >
-                                <th className="px-6 py-4 font-semibold">POS</th>
-                                <th className="px-6 py-4 font-semibold">PLAYER</th>
-                                <th className="px-6 py-4 text-right font-semibold">SCORE</th>
-                                <th className="px-6 py-4 text-right font-semibold">THRU</th>
-                                <th className="px-6 py-4 text-right font-semibold">TODAY</th>
+                            <tr className="text-base font-medium" style={{ color: "var(--tv-ink-muted)" }}>
+                                <th className="px-6 py-4 font-medium">Pos</th>
+                                <th className="px-6 py-4 font-medium">Player</th>
+                                <th className="px-6 py-4 text-right font-medium">Total</th>
+                                <th className="px-6 py-4 text-right font-medium">Thru</th>
+                                <th className="px-6 py-4 text-right font-medium">Today</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -76,37 +55,39 @@ export function GolfLeaderboardLayout({ leaderboard, fallbackTitle }: GolfLeader
                                 <tr>
                                     <td
                                         colSpan={5}
-                                        className="px-6 py-16 text-center text-2xl"
+                                        className="px-6 py-20 text-center text-2xl"
                                         style={{ color: "var(--tv-ink-secondary)" }}
                                     >
-                                        Awaiting live PGA Tour leaderboard update…
+                                        Updating leaderboard…
                                     </td>
                                 </tr>
                             ) : (
-                                players.slice(0, 15).map((row, idx) => (
+                                players.slice(0, 12).map((row, idx) => (
                                     <tr
                                         key={`${row.position}-${row.player}`}
-                                        className="border-b last:border-b-0"
                                         style={{
-                                            borderColor: "var(--tv-border)",
                                             backgroundColor:
-                                                idx === 0 ? "var(--tv-accent-soft)" : "transparent",
+                                                idx === 0
+                                                    ? "var(--tv-accent-soft)"
+                                                    : idx % 2 === 1
+                                                      ? "var(--tv-row-highlight)"
+                                                      : "transparent",
                                         }}
                                     >
                                         <td
-                                            className="px-6 py-3 font-mono text-xl font-semibold"
+                                            className="rounded-l-xl px-6 py-3.5 text-xl font-medium"
                                             style={{ color: "var(--tv-ink-secondary)" }}
                                         >
                                             {row.position}
                                         </td>
                                         <td
-                                            className="px-6 py-3 text-2xl font-medium"
+                                            className="px-6 py-3.5 text-2xl font-medium"
                                             style={{ color: "var(--tv-ink)" }}
                                         >
                                             {row.player}
                                         </td>
                                         <td
-                                            className="px-6 py-3 text-right font-mono text-2xl font-bold"
+                                            className="px-6 py-3.5 text-right text-2xl font-semibold"
                                             style={{
                                                 color: row.score.startsWith("-")
                                                     ? "var(--tv-accent)"
@@ -116,13 +97,13 @@ export function GolfLeaderboardLayout({ leaderboard, fallbackTitle }: GolfLeader
                                             {row.score}
                                         </td>
                                         <td
-                                            className="px-6 py-3 text-right font-mono text-xl"
+                                            className="px-6 py-3.5 text-right text-xl"
                                             style={{ color: "var(--tv-ink-secondary)" }}
                                         >
                                             {row.thru}
                                         </td>
                                         <td
-                                            className="px-6 py-3 text-right font-mono text-xl"
+                                            className="rounded-r-xl px-6 py-3.5 text-right text-xl"
                                             style={{ color: "var(--tv-ink-secondary)" }}
                                         >
                                             {row.today}
@@ -134,41 +115,38 @@ export function GolfLeaderboardLayout({ leaderboard, fallbackTitle }: GolfLeader
                     </table>
                 </section>
 
-                <aside className="flex flex-col gap-5 lg:col-span-3">
-                    <div className="sentinel-tv-card flex flex-1 flex-col gap-4 p-6">
-                        <p
-                            className="font-mono text-sm font-semibold tracking-[0.18em] uppercase"
-                            style={{ color: "var(--tv-copper)" }}
-                        >
-                            FEATURED LEADERS
-                        </p>
+                <aside className="flex flex-col gap-5 lg:col-span-4">
+                    <div className="sentinel-tv-card flex flex-1 flex-col gap-5 p-7">
+                        <h2 className="text-xl font-medium" style={{ color: "var(--tv-ink-secondary)" }}>
+                            Top of the Board
+                        </h2>
                         <div className="space-y-4">
                             {featured.length === 0 ? (
-                                <p className="text-lg" style={{ color: "var(--tv-ink-muted)" }}>
-                                    Featured pairings appear when the round is underway.
+                                <p className="text-xl" style={{ color: "var(--tv-ink-muted)" }}>
+                                    Leaders will appear once the round begins.
                                 </p>
                             ) : (
                                 featured.map((p) => (
                                     <div
                                         key={p.player}
-                                        className="sentinel-tv-card-subtle flex items-center justify-between px-5 py-4"
+                                        className="sentinel-tv-card-subtle flex items-center justify-between px-6 py-5"
                                     >
                                         <div>
-                                            <div
-                                                className="font-mono text-sm"
-                                                style={{ color: "var(--tv-ink-muted)" }}
-                                            >
-                                                POS {p.position} · THRU {p.thru}
-                                            </div>
                                             <div
                                                 className="text-2xl font-semibold"
                                                 style={{ color: "var(--tv-ink)" }}
                                             >
                                                 {p.player}
                                             </div>
+                                            <div
+                                                className="mt-1 text-lg"
+                                                style={{ color: "var(--tv-ink-muted)" }}
+                                            >
+                                                {p.position} · Thru {p.thru} · Today {p.today}
+                                            </div>
                                         </div>
                                         <div
-                                            className="font-mono text-3xl font-bold"
+                                            className="text-4xl font-semibold"
                                             style={{ color: "var(--tv-accent)" }}
                                         >
                                             {p.score}

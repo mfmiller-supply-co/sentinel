@@ -147,6 +147,53 @@ export interface CanvasFetchResult {
     data: TvCanvasPayload | null;
 }
 
+export type TvFeedbackVerdict = "thumbs_up" | "thumbs_down" | "missed_ad";
+
+export interface TvClassifierModel {
+    room_slug: string;
+    version: number;
+    weights: number[];
+    bias: number;
+    enter_threshold: number;
+    exit_threshold: number;
+    true_positives: number;
+    false_positives: number;
+    false_negatives: number;
+    updated_at: string;
+}
+
+export interface TvSwitchActivityItem {
+    event_id: string;
+    room_slug: string;
+    room_name: string;
+    event_type: string;
+    program_title: string | null;
+    action_label: string;
+    reason: string;
+    confidence: number;
+    duration_secs: number | null;
+    verdict: TvFeedbackVerdict | null;
+    rateable: boolean;
+    occurred_at: string;
+}
+
+export interface TvSignalWeightView {
+    label: string;
+    importance_pct: number;
+    weight: number;
+}
+
+export interface TvTrainingSummary {
+    room_slug: string;
+    model: TvClassifierModel;
+    precision_pct: number | null;
+    total_rated: number;
+    learned_fingerprints_count: number;
+    ad_seconds_saved_today: number;
+    switches_today: number;
+    signals: TvSignalWeightView[];
+}
+
 export const tvApi = {
     listRooms: (): Promise<TvRoomSummary[]> => apiFetch<TvRoomSummary[]>("/api/v1/tv/rooms"),
 
@@ -206,4 +253,27 @@ export const tvApi = {
 
     canvasStreamUrl: (roomSlug: string): string =>
         `/api/v1/tv/rooms/${encodeURIComponent(roomSlug)}/canvas/stream`,
+
+    listActivity: (roomSlug?: string, limit = 40): Promise<TvSwitchActivityItem[]> => {
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (roomSlug) {
+            params.set("room", roomSlug);
+        }
+        return apiFetch<TvSwitchActivityItem[]>(`/api/v1/tv/activity?${params.toString()}`);
+    },
+
+    getTrainingSummary: (roomSlug: string): Promise<TvTrainingSummary> =>
+        apiFetch<TvTrainingSummary>(`/api/v1/tv/training?room=${encodeURIComponent(roomSlug)}`),
+
+    rateSwitchEvent: (eventId: string, verdict: TvFeedbackVerdict): Promise<TvTrainingSummary> =>
+        apiFetch<TvTrainingSummary>(`/api/v1/tv/events/${encodeURIComponent(eventId)}/feedback`, {
+            method: "POST",
+            body: JSON.stringify({ verdict }),
+        }),
+
+    resetTrainingModel: (roomSlug: string): Promise<TvTrainingSummary> =>
+        apiFetch<TvTrainingSummary>("/api/v1/tv/training/reset", {
+            method: "POST",
+            body: JSON.stringify({ room_slug: roomSlug }),
+        }),
 };
