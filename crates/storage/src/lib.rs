@@ -16,8 +16,8 @@ pub mod vector_repo;
 
 pub use agent_ops_repo::{
     AiActorPreferenceRecord, AiPendingActionRecord, AiRunbookPatchRevisionRecord,
-    AiTriageBriefRecord, NewAiPendingAction, NewAiRunbookPatchRevision, NewAiTriageBrief,
-    RetentionPruneReport,
+    AiScheduledTimerRecord, AiTriageBriefRecord, NewAiPendingAction, NewAiRunbookPatchRevision,
+    NewAiScheduledTimer, NewAiTriageBrief, RetentionPruneReport,
 };
 pub use ai_repo::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,

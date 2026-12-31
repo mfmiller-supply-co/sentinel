@@ -728,6 +728,12 @@ impl AppService {
                 }
             }
 
+            "schedule_timer" => self.ai_schedule_one_shot_timer(actor, args).await,
+
+            "list_timers" => self.ai_list_one_shot_timers(args).await,
+
+            "cancel_timer" => self.ai_cancel_one_shot_timer(actor, args).await,
+
             "create_automation_recipe" => {
                 let rule_name = args
                     .get("name")
@@ -745,17 +751,21 @@ impl AppService {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let command_name = args
+                let raw_command_name = args
                     .get("command_name")
                     .and_then(Value::as_str)
                     .unwrap_or("switch.set_state")
-                    .trim()
-                    .to_string();
-                let target_rid = self.resolve_resource_arg(args, None).await;
-                let cmd_input = args
+                    .trim();
+                let raw_cmd_input = args
                     .get("command_input")
                     .cloned()
                     .unwrap_or_else(|| json!({ "on": false }));
+                let (command_name, cmd_input) =
+                    crate::agent_ops::normalize_canonical_automation_command(
+                        raw_command_name,
+                        raw_cmd_input,
+                    );
+                let target_rid = self.resolve_resource_arg(args, None).await;
 
                 if rule_name.is_empty() || (schedule_expr.is_none() && event_type.is_none()) {
                     return Some(json!({
@@ -1792,10 +1802,8 @@ impl AppService {
                         "summary": format!("Learn last {seconds}s in '{room}' as a shared commercial fingerprint"),
                     }));
                 }
-                let action = tv_protocol::TvOverrideAction::MarkLastSecondsAsCommercial {
-                    seconds,
-                    label,
-                };
+                let action =
+                    tv_protocol::TvOverrideAction::MarkLastSecondsAsCommercial { seconds, label };
                 match self.trigger_tv_override(actor, room, action).await {
                     Ok(res) => json!({ "ok": true, "result": res }),
                     Err(e) => json!({ "error": e.to_string() }),
@@ -1900,19 +1908,66 @@ pub fn extended_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "schedule_timer",
+            "description": "Schedule a clean ONE-TIME countdown timer (5 seconds to 24 hours) that executes a safe home action ONCE and stops — never repeats. Runs immediately without an approval prompt and displays a live countdown widget with +5m / Run Now / Cancel. ALWAYS use this (NOT create_automation_recipe) for requests like 'turn off Master lights in 10 minutes', 'dim family room in 15 mins', 'turn off Hatch in 45 minutes', or 'remind me in 5 minutes'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "minutes": { "type": "number", "description": "Countdown duration in minutes (e.g. 10 for a 10-minute timer)." },
+                    "duration_seconds": { "type": "integer", "description": "Countdown duration in seconds (5–86400). Optional if 'minutes' is provided." },
+                    "label": { "type": "string", "description": "Short human-friendly title shown on the timer card, e.g. 'Master lights off'." },
+                    "action_tool": {
+                        "type": "string",
+                        "enum": ["control_lights", "control_hatch", "control_appliance", "set_thermostat", "activate_unified_scene", "activate_hue_scene", "reminder"],
+                        "description": "Safe home tool to execute once when the countdown hits zero (defaults to 'control_lights' when target/query/power/on is given, or 'reminder' if message is given)."
+                    },
+                    "action_args": {
+                        "type": "object",
+                        "description": "Arguments passed to action_tool when it fires, e.g. {\"query\": \"Master\", \"on\": false} for control_lights."
+                    },
+                    "query": { "type": "string", "description": "Shorthand light/room/device target name (e.g. 'Master', 'Bedroom', 'Family Room')." },
+                    "on": { "type": "boolean", "description": "Shorthand power state for control_lights (false = turn off, true = turn on)." },
+                    "brightness": { "type": "integer", "description": "Optional shorthand brightness 0–100 for control_lights." },
+                    "kelvin": { "type": "integer", "description": "Optional shorthand color temperature in Kelvin for control_lights." },
+                    "message": { "type": "string", "description": "Reminder message when action_tool is 'reminder'." }
+                }
+            }
+        }),
+        json!({
+            "name": "list_timers",
+            "description": "List active one-time countdown timers (and optionally recently completed/cancelled timers).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "include_finished": { "type": "boolean", "description": "Include recently completed/cancelled timers (default false)." }
+                }
+            }
+        }),
+        json!({
+            "name": "cancel_timer",
+            "description": "Cancel an active one-time countdown timer by timer_id or matching label/room query.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "timer_id": { "type": "string" },
+                    "query": { "type": "string", "description": "Optional label/room match if timer_id is unknown (e.g. 'Master')." }
+                }
+            }
+        }),
+        json!({
             "name": "create_automation_recipe",
-            "description": "Create a new scheduled or event-driven Sentinel automation rule (always asks homeowner to tap Approve & Run).",
+            "description": "Create a RECURRING scheduled or event-driven Sentinel automation rule (always asks homeowner to tap Approve & Run). NEVER use for one-time timers like 'turn off lights in 10 minutes' — use schedule_timer instead. Valid canonical commands: 'switch.set_state' ({on: bool}), 'light.set_brightness' ({brightness: 0-100}), 'light.set_color_temp' ({color_temp_k: 2000-6500}), 'light.set_color' ({hue, saturation}), 'climate.set_target_temperature'.",
             "parameters": {
                 "type": "object",
                 "required": ["name"],
                 "properties": {
                     "name": { "type": "string" },
                     "description": { "type": "string" },
-                    "schedule_expression": { "type": "string", "description": "e.g. 'daily:23:00' or 'every:3600s'" },
+                    "schedule_expression": { "type": "string", "description": "Recurring schedule ONLY, e.g. 'daily:23:00' or 'every:3600s'" },
                     "trigger_event_type": { "type": "string", "description": "e.g. 'motion.detected' or 'doorbell.ring'" },
                     "resource_id": { "type": "string" },
                     "resource_name": { "type": "string" },
-                    "command_name": { "type": "string", "description": "e.g. 'switch.set_state'" },
+                    "command_name": { "type": "string", "description": "Canonical command: 'switch.set_state' (for power on/off), 'light.set_brightness', 'light.set_color_temp', 'light.set_color', 'climate.set_target_temperature'." },
                     "command_input": { "type": "object" }
                 }
             }

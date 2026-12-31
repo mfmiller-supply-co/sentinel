@@ -1167,6 +1167,22 @@ diesel::table! {
 }
 
 diesel::table! {
+    ai_scheduled_timers (id) {
+        id -> Text,
+        actor_id -> Text,
+        label -> Text,
+        action_tool -> Text,
+        action_args_json -> Text,
+        duration_secs -> Integer,
+        fire_at -> Text,
+        status -> Text,
+        result_summary -> Nullable<Text>,
+        fired_at -> Nullable<Text>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
     tv_nodes (id) {
         id -> Text,
         room_slug -> Text,
@@ -1299,6 +1315,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_triage_briefs,
     ai_actor_preferences,
     ai_runbook_patch_revisions,
+    ai_scheduled_timers,
     tv_nodes,
     tv_show_profiles,
     tv_ad_fingerprints,

@@ -8,6 +8,7 @@
 //! 7. Passkey-aware assistant persona resolution (`operator` vs `household`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime, TimeZone, Utc};
@@ -22,8 +23,8 @@ use sentinel_core::{
 };
 use sentinel_storage::{
     AiActorPreferenceRecord, AiPendingActionRecord, AiRunbookPatchRevisionRecord,
-    AiTriageBriefRecord, AuditRecord, NewAiPendingAction, NewAiRunbookPatchRevision,
-    NewAiTriageBrief,
+    AiScheduledTimerRecord, AiTriageBriefRecord, AuditRecord, NewAiPendingAction,
+    NewAiRunbookPatchRevision, NewAiScheduledTimer, NewAiTriageBrief,
 };
 
 use crate::AppService;
@@ -2419,6 +2420,650 @@ fn compile_sre_deterministic_rule(prompt: &str, lower: &str) -> Option<Automatio
     })
 }
 
+// ── 8. Canonical Automation Command Normalization & One-Shot Timers ──────────
+
+/// Normalizes common LLM command aliases (`light.set_state`, `light.turn_off`,
+/// `climate.set_target_temp`, `camera.play_tts`) into Sentinel's canonical command names.
+#[must_use]
+pub fn normalize_canonical_automation_command(
+    raw_command: &str,
+    mut input: Value,
+) -> (String, Value) {
+    let cmd = raw_command.trim();
+    match cmd {
+        "climate.set_target_temp" => ("climate.set_target_temperature".to_string(), input),
+        "camera.play_tts" => ("camera.speak".to_string(), input),
+        "light.turn_off" | "switch.turn_off" => {
+            let mut obj = input.as_object().cloned().unwrap_or_default();
+            obj.insert("on".into(), json!(false));
+            ("switch.set_state".to_string(), Value::Object(obj))
+        }
+        "light.turn_on" | "switch.turn_on" => {
+            let mut obj = input.as_object().cloned().unwrap_or_default();
+            obj.insert("on".into(), json!(true));
+            ("switch.set_state".to_string(), Value::Object(obj))
+        }
+        "light.set_state" => {
+            let canonical = if input.get("hue").is_some()
+                || input.get("x").is_some()
+                || input.get("r").is_some()
+                || input.get("hex").is_some()
+            {
+                "light.set_color"
+            } else if input.get("color_temp_k").is_some()
+                || input.get("kelvin").is_some()
+                || input.get("mirek").is_some()
+            {
+                if let Some(obj) = input.as_object_mut()
+                    && let Some(k) = obj.remove("kelvin")
+                {
+                    obj.entry("color_temp_k").or_insert(k);
+                }
+                "light.set_color_temp"
+            } else if input.get("brightness").is_some() {
+                "light.set_brightness"
+            } else {
+                "switch.set_state"
+            };
+            if canonical != "switch.set_state"
+                && let Some(obj) = input.as_object_mut()
+            {
+                obj.remove("on");
+            }
+            (canonical.to_string(), input)
+        }
+        other => (other.to_string(), input),
+    }
+}
+
+const ALLOWED_TIMER_TOOLS: &[&str] = &[
+    "control_lights",
+    "control_hatch",
+    "control_appliance",
+    "set_thermostat",
+    "activate_unified_scene",
+    "activate_hue_scene",
+    "reminder",
+];
+
+fn parse_timer_duration_secs(args: &Value) -> Option<i32> {
+    if let Some(secs) = args
+        .get("duration_seconds")
+        .or_else(|| args.get("seconds"))
+        .and_then(Value::as_f64)
+        && secs.is_finite()
+        && secs > 0.0
+    {
+        return Some((secs.round() as i64).clamp(5, 86_400) as i32);
+    }
+    if let Some(mins) = args
+        .get("minutes")
+        .or_else(|| args.get("duration_minutes"))
+        .and_then(Value::as_f64)
+        && mins.is_finite()
+        && mins > 0.0
+    {
+        return Some(((mins * 60.0).round() as i64).clamp(5, 86_400) as i32);
+    }
+    if let Some(hours) = args.get("hours").and_then(Value::as_f64)
+        && hours.is_finite()
+        && hours > 0.0
+    {
+        return Some(((hours * 3600.0).round() as i64).clamp(5, 86_400) as i32);
+    }
+    None
+}
+
+fn format_timer_duration_human(secs: i32) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs % 3600 == 0 {
+        let h = secs / 3600;
+        if h == 1 {
+            "1 hour".to_string()
+        } else {
+            format!("{h} hours")
+        }
+    } else if secs % 60 == 0 {
+        let m = secs / 60;
+        if m == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{m} minutes")
+        }
+    } else {
+        let m = secs / 60;
+        let s = secs % 60;
+        format!("{m}m {s}s")
+    }
+}
+
+fn build_timer_action_spec(args: &Value) -> Result<(String, Value, String), String> {
+    let explicit_tool = args
+        .get("action_tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut action_args = args
+        .get("action_args")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    // Support direct shorthand args so fast models never fail on a simple "turn off Master lights in 10m".
+    for key in [
+        "query",
+        "room",
+        "resource_name",
+        "resource_id",
+        "resource_ids",
+        "target",
+        "on",
+        "power",
+        "brightness",
+        "kelvin",
+        "color_temp_k",
+        "scene",
+        "scene_name",
+        "message",
+        "title",
+    ] {
+        if !action_args.contains_key(key)
+            && let Some(val) = args.get(key)
+            && !val.is_null()
+        {
+            action_args.insert(key.to_string(), val.clone());
+        }
+    }
+
+    // Normalize common shorthand aliases inside action_args
+    if !action_args.contains_key("query")
+        && let Some(t) = action_args.remove("target")
+    {
+        action_args.insert("query".into(), t);
+    }
+    if !action_args.contains_key("on")
+        && let Some(p) = action_args.remove("power")
+    {
+        if let Some(b) = p.as_bool() {
+            action_args.insert("on".into(), json!(b));
+        } else if let Some(s) = p.as_str() {
+            let lower = s.trim().to_ascii_lowercase();
+            if lower == "off" || lower == "false" {
+                action_args.insert("on".into(), json!(false));
+            } else if lower == "on" || lower == "true" {
+                action_args.insert("on".into(), json!(true));
+            }
+        }
+    }
+    if !action_args.contains_key("kelvin")
+        && let Some(k) = action_args.remove("color_temp_k")
+    {
+        action_args.insert("kelvin".into(), k);
+    }
+
+    let tool = if let Some(t) = explicit_tool {
+        t.to_string()
+    } else if action_args.contains_key("scene") || action_args.contains_key("scene_name") {
+        "activate_unified_scene".to_string()
+    } else if action_args.contains_key("message")
+        && !action_args.contains_key("query")
+        && !action_args.contains_key("on")
+    {
+        "reminder".to_string()
+    } else {
+        "control_lights".to_string()
+    };
+
+    if !ALLOWED_TIMER_TOOLS.contains(&tool.as_str()) {
+        return Err(format!(
+            "Timer action '{tool}' is not allowed for one-shot timers. Allowed: {}.",
+            ALLOWED_TIMER_TOOLS.join(", ")
+        ));
+    }
+
+    if tool == "control_lights"
+        && !action_args.contains_key("on")
+        && !action_args.contains_key("brightness")
+        && !action_args.contains_key("kelvin")
+    {
+        action_args.insert("on".into(), json!(false));
+    }
+
+    let action_val = Value::Object(action_args.clone());
+    if tool != "reminder"
+        && let Err(msg) = crate::ai_guardrails::validate_tool_arguments(&tool, &action_val)
+    {
+        return Err(msg);
+    }
+
+    let label = args
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if tool == "control_lights" {
+                let target = action_args
+                    .get("query")
+                    .or_else(|| action_args.get("room"))
+                    .or_else(|| action_args.get("resource_name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Lights");
+                let verb = if let Some(b) = action_args.get("brightness").and_then(Value::as_u64) {
+                    format!("{b}%")
+                } else if action_args.get("on").and_then(Value::as_bool) == Some(true) {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                };
+                format!("{target} lights → {verb}")
+            } else if tool == "reminder" {
+                action_args
+                    .get("message")
+                    .or_else(|| action_args.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Timer reminder")
+                    .to_string()
+            } else {
+                tool.replace('_', " ")
+            }
+        });
+
+    Ok((tool, action_val, label))
+}
+
+fn serialize_timer_json(t: &AiScheduledTimerRecord) -> Value {
+    let remaining_secs = if t.status == "scheduled" {
+        (t.fire_at - Utc::now()).num_seconds().max(0)
+    } else {
+        0
+    };
+    json!({
+        "id": t.id,
+        "label": t.label,
+        "action_tool": t.action_tool,
+        "action_args": t.action_args,
+        "duration_secs": t.duration_secs,
+        "remaining_secs": remaining_secs,
+        "fire_at": t.fire_at.to_rfc3339(),
+        "fire_at_local": t.fire_at.with_timezone(&Local).format("%-I:%M %p").to_string(),
+        "status": t.status,
+        "result_summary": t.result_summary,
+        "fired_at": t.fired_at.map(|dt| dt.to_rfc3339()),
+        "created_at": t.created_at.to_rfc3339(),
+    })
+}
+
+impl AppService {
+    pub async fn ai_schedule_one_shot_timer(&self, actor: &ActorContext, args: &Value) -> Value {
+        let Some(duration_secs) = parse_timer_duration_secs(args) else {
+            return json!({
+                "error": "Provide a timer duration via 'minutes' (e.g. 10) or 'duration_seconds' (5–86400)."
+            });
+        };
+
+        let (action_tool, action_args, label) = match build_timer_action_spec(args) {
+            Ok(spec) => spec,
+            Err(err) => return json!({ "error": err }),
+        };
+
+        match self
+            .store()
+            .create_ai_scheduled_timer(NewAiScheduledTimer {
+                actor_id: actor.actor_id.to_string(),
+                label: label.clone(),
+                action_tool: action_tool.clone(),
+                action_args: action_args.clone(),
+                duration_secs,
+            })
+            .await
+        {
+            Ok(rec) => {
+                self.record_agent_audit(
+                    actor,
+                    "ai.timer.scheduled",
+                    "ai_scheduled_timer",
+                    Some(rec.id.clone()),
+                    "scheduled",
+                    json!({
+                        "label": rec.label,
+                        "action_tool": rec.action_tool,
+                        "duration_secs": rec.duration_secs,
+                        "fire_at": rec.fire_at.to_rfc3339(),
+                    }),
+                )
+                .await;
+                let human_dur = format_timer_duration_human(rec.duration_secs);
+                let fire_local = rec
+                    .fire_at
+                    .with_timezone(&Local)
+                    .format("%-I:%M %p")
+                    .to_string();
+                json!({
+                    "ok": true,
+                    "one_shot": true,
+                    "timer": serialize_timer_json(&rec),
+                    "summary": format!("Set {human_dur} one-time timer: {label} (fires at {fire_local})"),
+                })
+            }
+            Err(e) => json!({ "error": format!("Could not schedule timer: {e}") }),
+        }
+    }
+
+    pub async fn ai_list_one_shot_timers(&self, args: &Value) -> Value {
+        let include_finished = args
+            .get("include_finished")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        match self
+            .store()
+            .list_ai_scheduled_timers(include_finished, 20)
+            .await
+        {
+            Ok(list) => {
+                let active_count = list.iter().filter(|t| t.status == "scheduled").count();
+                let timers: Vec<Value> = list.iter().map(serialize_timer_json).collect();
+                json!({
+                    "ok": true,
+                    "active_count": active_count,
+                    "timers": timers,
+                })
+            }
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    pub async fn ai_cancel_one_shot_timer(&self, actor: &ActorContext, args: &Value) -> Value {
+        let timer_id = args
+            .get("timer_id")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let target = if let Some(id) = timer_id {
+            self.store().get_ai_scheduled_timer(id).await.ok().flatten()
+        } else {
+            let q = args
+                .get("query")
+                .or_else(|| args.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let active = self
+                .store()
+                .list_ai_scheduled_timers(false, 20)
+                .await
+                .unwrap_or_default();
+            if q.is_empty() {
+                active.into_iter().next()
+            } else {
+                active
+                    .into_iter()
+                    .find(|t| t.label.to_ascii_lowercase().contains(&q))
+            }
+        };
+
+        let Some(mut rec) = target else {
+            return json!({ "error": "No matching active timer found." });
+        };
+
+        match self.cancel_scheduled_timer_by_id(actor, &rec.id).await {
+            Ok(Some(updated)) => {
+                rec = updated;
+                json!({
+                    "ok": true,
+                    "timer": serialize_timer_json(&rec),
+                    "summary": format!("Cancelled timer: {}", rec.label),
+                })
+            }
+            Ok(None) => json!({ "error": "Timer is no longer active." }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
+    }
+
+    pub async fn list_scheduled_timers_api(
+        &self,
+        include_finished: bool,
+    ) -> DomainResult<Vec<Value>> {
+        let list = self
+            .store()
+            .list_ai_scheduled_timers(include_finished, 25)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        Ok(list.iter().map(serialize_timer_json).collect())
+    }
+
+    pub async fn cancel_scheduled_timer_by_id(
+        &self,
+        actor: &ActorContext,
+        id: &str,
+    ) -> DomainResult<Option<AiScheduledTimerRecord>> {
+        let Some(rec) = self
+            .store()
+            .get_ai_scheduled_timer(id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if rec.status != "scheduled" {
+            return Ok(Some(rec));
+        }
+        let _ = self
+            .store()
+            .finish_ai_scheduled_timer(
+                &rec.id,
+                "cancelled",
+                Some(format!("Cancelled by {}", actor.label)),
+            )
+            .await;
+        self.record_agent_audit(
+            actor,
+            "ai.timer.cancelled",
+            "ai_scheduled_timer",
+            Some(rec.id.clone()),
+            "cancelled",
+            json!({ "label": rec.label }),
+        )
+        .await;
+        self.store()
+            .get_ai_scheduled_timer(&rec.id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    pub async fn extend_scheduled_timer_by_id(
+        &self,
+        actor: &ActorContext,
+        id: &str,
+        add_seconds: i32,
+    ) -> DomainResult<Option<AiScheduledTimerRecord>> {
+        let updated = self
+            .store()
+            .extend_ai_scheduled_timer(id, add_seconds)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if let Some(ref rec) = updated {
+            self.record_agent_audit(
+                actor,
+                "ai.timer.extended",
+                "ai_scheduled_timer",
+                Some(rec.id.clone()),
+                "scheduled",
+                json!({
+                    "label": rec.label,
+                    "add_seconds": add_seconds,
+                    "fire_at": rec.fire_at.to_rfc3339(),
+                }),
+            )
+            .await;
+        }
+        Ok(updated)
+    }
+
+    pub async fn run_scheduled_timer_now(
+        &self,
+        actor: &ActorContext,
+        id: &str,
+    ) -> DomainResult<Option<AiScheduledTimerRecord>> {
+        let Some(rec) = self
+            .store()
+            .get_ai_scheduled_timer(id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if rec.status != "scheduled" {
+            return Ok(Some(rec));
+        }
+        let claimed = self
+            .store()
+            .claim_ai_scheduled_timer(&rec.id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if !claimed {
+            return self
+                .store()
+                .get_ai_scheduled_timer(&rec.id)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()));
+        }
+        self.execute_claimed_timer(actor, &rec).await;
+        self.store()
+            .get_ai_scheduled_timer(&rec.id)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
+    async fn execute_claimed_timer(&self, actor: &ActorContext, timer: &AiScheduledTimerRecord) {
+        let (status, summary) = if timer.action_tool == "reminder" {
+            let msg = timer
+                .action_args
+                .get("message")
+                .or_else(|| timer.action_args.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or(&timer.label);
+            let _ = self
+                .dispatch_household_push(&PushNotificationPayload {
+                    title: format!("Sentinel Timer · {}", timer.label),
+                    body: msg.to_string(),
+                    url: "/assistant".into(),
+                    tag: format!("sentinel-timer-{}", timer.id),
+                    badge_increment: 1,
+                    image: None,
+                    event_type: Some("ai.timer.reminder".into()),
+                    resource_id: None,
+                    actions: Vec::new(),
+                })
+                .await;
+            ("completed", format!("Reminder sent: {msg}"))
+        } else if ALLOWED_TIMER_TOOLS.contains(&timer.action_tool.as_str()) {
+            let out = self
+                .execute_agent_tool(
+                    actor,
+                    "timer",
+                    &timer.action_tool,
+                    &timer.action_args,
+                    true,
+                    true,
+                    Some(&timer.label),
+                    &None,
+                )
+                .await;
+            let err = out
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            if let Some(err_msg) = err {
+                ("failed", err_msg)
+            } else {
+                let ok_summary = out
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Completed {}", timer.label));
+                ("completed", ok_summary)
+            }
+        } else {
+            (
+                "failed",
+                format!("Disallowed timer action '{}'", timer.action_tool),
+            )
+        };
+
+        let _ = self
+            .store()
+            .finish_ai_scheduled_timer(&timer.id, status, Some(summary.clone()))
+            .await;
+
+        self.record_agent_audit(
+            actor,
+            "ai.timer.fired",
+            "ai_scheduled_timer",
+            Some(timer.id.clone()),
+            status,
+            json!({
+                "label": timer.label,
+                "action_tool": timer.action_tool,
+                "summary": summary,
+            }),
+        )
+        .await;
+    }
+
+    /// Lightweight background runner for one-shot countdown timers (`ai_scheduled_timers`).
+    /// Fires each timer ONCE when `fire_at <= now` and marks it completed cleanly.
+    pub fn spawn_timer_scheduler(app: Arc<AppService>) {
+        tokio::spawn(async move {
+            let sys_actor = ActorContext::system("sentinel-timer-runner");
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let now = Utc::now();
+                let Ok(due) = app.store().list_due_ai_scheduled_timers(now).await else {
+                    continue;
+                };
+                for timer in due {
+                    // Never fire a stale timer missed by > 60m after extended downtime
+                    if (now - timer.fire_at).num_minutes() > 60 {
+                        let _ = app
+                            .store()
+                            .finish_ai_scheduled_timer(
+                                &timer.id,
+                                "expired",
+                                Some(
+                                    "Skipped after extended downtime (>60m past fire time)".into(),
+                                ),
+                            )
+                            .await;
+                        continue;
+                    }
+                    if app
+                        .store()
+                        .claim_ai_scheduled_timer(&timer.id)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        let app_c = app.clone();
+                        let actor_c = sys_actor.clone();
+                        tokio::spawn(async move {
+                            app_c.execute_claimed_timer(&actor_c, &timer).await;
+                        });
+                    }
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2546,6 +3191,45 @@ mod tests {
         let mut member = ActorContext::system("member");
         member.scopes = BTreeSet::from([PermissionScope::Observe, PermissionScope::Control]);
         assert_eq!(AppService::default_persona_for_actor(&member), "household");
+    }
+
+    #[test]
+    fn normalizes_llm_light_commands_and_builds_safe_one_shot_timers() {
+        let (cmd, input) =
+            normalize_canonical_automation_command("light.set_state", json!({ "on": false }));
+        assert_eq!(cmd, "switch.set_state");
+        assert_eq!(input["on"], json!(false));
+
+        let (cmd_bri, input_bri) = normalize_canonical_automation_command(
+            "light.set_state",
+            json!({ "on": true, "brightness": 35 }),
+        );
+        assert_eq!(cmd_bri, "light.set_brightness");
+        assert!(input_bri.get("on").is_none());
+        assert_eq!(input_bri["brightness"], json!(35));
+
+        assert_eq!(
+            tool_execution_tier("schedule_timer"),
+            Some(ToolExecutionTier::Tier0AutoSafeHome)
+        );
+        assert_eq!(
+            tool_execution_tier("list_timers"),
+            Some(ToolExecutionTier::Tier0AutoRead)
+        );
+
+        let args = json!({ "minutes": 10, "target": "Master", "power": "off" });
+        assert_eq!(parse_timer_duration_secs(&args), Some(600));
+        let Ok((tool, action_args, label)) = build_timer_action_spec(&args) else {
+            panic!("expected valid timer spec");
+        };
+        assert_eq!(tool, "control_lights");
+        assert_eq!(action_args["query"], json!("Master"));
+        assert_eq!(action_args["on"], json!(false));
+        assert_eq!(label, "Master lights → Off");
+
+        // Guardrail: high-impact tools cannot bypass approval via schedule_timer
+        let bad = json!({ "minutes": 1, "action_tool": "runbook_delete", "action_args": {} });
+        assert!(build_timer_action_spec(&bad).is_err());
     }
 
     #[test]

@@ -101,6 +101,10 @@ pub fn ai_router() -> Router<ApiState> {
             "/ai/runbook-revisions/{id}/rollback",
             post(rollback_runbook_revision_api),
         )
+        .route("/ai/timers", get(list_ai_timers_api))
+        .route("/ai/timers/{id}/cancel", post(cancel_ai_timer_api))
+        .route("/ai/timers/{id}/extend", post(extend_ai_timer_api))
+        .route("/ai/timers/{id}/run-now", post(run_ai_timer_now_api))
         .route(
             "/ai/preferences",
             get(get_ai_actor_preferences_api).put(put_ai_actor_preferences_api),
@@ -1444,4 +1448,86 @@ async fn rollback_runbook_revision_api(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct ListTimersQuery {
+    include_finished: Option<bool>,
+}
+
+async fn list_ai_timers_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Query(q): Query<ListTimersQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (_actor, corr) = authenticate(&state, &headers, &method).await?;
+    let timers = state
+        .app
+        .list_scheduled_timers_api(q.include_finished.unwrap_or(true))
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    let active_count = timers
+        .iter()
+        .filter(|t| t.get("status").and_then(Value::as_str) == Some("scheduled"))
+        .count();
+    Ok(Json(json!({
+        "timers": timers,
+        "active_count": active_count,
+    })))
+}
+
+async fn cancel_ai_timer_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .cancel_scheduled_timer_by_id(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("timer not found", corr))?;
+    Ok(Json(json!({ "ok": true, "timer": rec })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ExtendTimerBody {
+    add_seconds: Option<i32>,
+}
+
+async fn extend_ai_timer_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    body: Option<Json<ExtendTimerBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let add_secs = body.and_then(|b| b.0.add_seconds).unwrap_or(300);
+    let rec = state
+        .app
+        .extend_scheduled_timer_by_id(&actor, &id, add_secs)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("active timer not found", corr))?;
+    Ok(Json(json!({ "ok": true, "timer": rec })))
+}
+
+async fn run_ai_timer_now_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let rec = state
+        .app
+        .run_scheduled_timer_now(&actor, &id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("timer not found", corr))?;
+    Ok(Json(json!({ "ok": true, "timer": rec })))
 }

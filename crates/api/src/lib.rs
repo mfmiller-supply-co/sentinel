@@ -547,6 +547,7 @@ pub fn build_router_with_guest_info(
     if !state.demo_mode {
         let bg_app = std::sync::Arc::new(state.app.clone());
         sentinel_application::AppService::spawn_uptime_scheduler(bg_app.clone());
+        sentinel_application::AppService::spawn_timer_scheduler(bg_app.clone());
         sentinel_application::AppService::spawn_vector_indexer(bg_app);
         let warm_app = state.app.clone();
         let warm_hub = camera_hub.clone();

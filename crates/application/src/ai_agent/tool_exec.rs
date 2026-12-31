@@ -20,7 +20,7 @@ impl AppService {
     // ── Deterministic 42-Tool Execution Engine ───────────────────────────────
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn execute_agent_tool(
+    pub(crate) async fn execute_agent_tool(
         &self,
         actor: &ActorContext,
         ai_provider: &str,

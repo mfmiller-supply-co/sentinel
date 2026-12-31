@@ -160,7 +160,37 @@ export const aiKnowledgeApi = {
 
     rollbackRunbookRevision: (id: string): Promise<Record<string, unknown>> =>
         apiFetch(`/api/v1/ai/runbook-revisions/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+
+    listTimers: (includeFinished = true): Promise<{ timers: AiScheduledTimer[]; active_count: number }> =>
+        apiFetch(`/api/v1/ai/timers?include_finished=${includeFinished ? "true" : "false"}`),
+
+    cancelTimer: (id: string): Promise<{ ok: boolean; timer: AiScheduledTimer }> =>
+        apiFetch(`/api/v1/ai/timers/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+
+    extendTimer: (id: string, addSeconds = 300): Promise<{ ok: boolean; timer: AiScheduledTimer }> =>
+        apiFetch(`/api/v1/ai/timers/${encodeURIComponent(id)}/extend`, {
+            method: "POST",
+            body: JSON.stringify({ add_seconds: addSeconds }),
+        }),
+
+    runTimerNow: (id: string): Promise<{ ok: boolean; timer: AiScheduledTimer }> =>
+        apiFetch(`/api/v1/ai/timers/${encodeURIComponent(id)}/run-now`, { method: "POST" }),
 };
+
+export interface AiScheduledTimer {
+    id: string;
+    label: string;
+    action_tool: string;
+    action_args: Record<string, unknown>;
+    duration_secs: number;
+    remaining_secs?: number;
+    fire_at: string;
+    fire_at_local?: string;
+    status: "scheduled" | "running" | "completed" | "cancelled" | "failed" | "expired" | string;
+    result_summary?: string | null;
+    fired_at?: string | null;
+    created_at: string;
+}
 
 export interface AiRunbookPatchRevision {
     id: string;

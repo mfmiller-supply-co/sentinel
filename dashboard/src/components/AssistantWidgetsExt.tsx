@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Activity,
     AppWindow,
@@ -22,6 +22,7 @@ import {
     Loader2,
     Minus,
     Palette,
+    Play,
     Plug,
     Plus,
     Power,
@@ -32,13 +33,16 @@ import {
     Sparkles,
     Terminal,
     Thermometer,
+    Timer,
     Trash2,
     Users,
     Wifi,
     Workflow,
+    X,
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
+import { aiKnowledgeApi, type AiScheduledTimer } from "../api/aiKnowledgeApi";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
@@ -1567,6 +1571,250 @@ function GuardedActionWidget({
  * Extended interactive widget dispatcher ensuring 100% of Sentinel AI tools
  * render a clean, purposeful interactive card inside chat.
  */
+function formatCountdownClock(totalSecs: number): string {
+    const s = Math.max(0, Math.floor(totalSecs));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    if (hrs > 0) {
+        return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatLocalClock(iso: string, fallback?: string): string {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return fallback ?? "";
+    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function SingleTimerRow({ initialTimer }: { initialTimer: AiScheduledTimer }) {
+    const qc = useQueryClient();
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const [busyAction, setBusyAction] = useState<"extend" | "run" | "cancel" | null>(null);
+
+    const { data: liveList } = useQuery({
+        queryKey: ["ai-scheduled-timers"],
+        queryFn: () => aiKnowledgeApi.listTimers(true),
+        staleTime: 8_000,
+        refetchInterval: (q) => {
+            const found = q.state.data?.timers.find((t) => t.id === initialTimer.id);
+            const st = found?.status ?? initialTimer.status;
+            return st === "scheduled" || st === "running" ? 10_000 : false;
+        },
+        retry: false,
+    });
+
+    const timer = liveList?.timers.find((t) => t.id === initialTimer.id) ?? initialTimer;
+    const isActive = timer.status === "scheduled" || timer.status === "running";
+    const fireAtMs = Date.parse(timer.fire_at);
+    const remainingSecs =
+        isActive && Number.isFinite(fireAtMs) ? Math.max(0, Math.ceil((fireAtMs - nowMs) / 1000)) : 0;
+    const progressPct =
+        isActive && timer.duration_secs > 0
+            ? Math.max(0, Math.min(100, (remainingSecs / timer.duration_secs) * 100))
+            : 0;
+
+    useEffect(() => {
+        if (!isActive) return;
+        const id = window.setInterval(() => {
+            const nextNow = Date.now();
+            setNowMs(nextNow);
+            if (Number.isFinite(fireAtMs) && nextNow >= fireAtMs + 1500) {
+                void qc.invalidateQueries({ queryKey: ["ai-scheduled-timers"] });
+                void qc.invalidateQueries({ queryKey: ["resources"] });
+            }
+        }, 1000);
+        return () => window.clearInterval(id);
+    }, [fireAtMs, isActive, qc]);
+
+    const handleExtend = async () => {
+        if (busyAction) return;
+        setBusyAction("extend");
+        try {
+            await aiKnowledgeApi.extendTimer(timer.id, 300);
+            hapticTap("light");
+            toast.ok("Added 5 minutes");
+            await qc.invalidateQueries({ queryKey: ["ai-scheduled-timers"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not extend timer");
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
+    const handleRunNow = async () => {
+        if (busyAction) return;
+        setBusyAction("run");
+        try {
+            await aiKnowledgeApi.runTimerNow(timer.id);
+            hapticTap("success");
+            toast.ok(`Ran: ${timer.label}`);
+            await qc.invalidateQueries({ queryKey: ["ai-scheduled-timers"] });
+            await qc.invalidateQueries({ queryKey: ["resources"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not run timer");
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
+    const handleCancel = async () => {
+        if (busyAction) return;
+        setBusyAction("cancel");
+        try {
+            await aiKnowledgeApi.cancelTimer(timer.id);
+            hapticTap("light");
+            toast.ok("Timer cancelled");
+            await qc.invalidateQueries({ queryKey: ["ai-scheduled-timers"] });
+        } catch (err) {
+            toast.err(err instanceof Error ? err.message : "Could not cancel timer");
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
+    const isDone = timer.status === "completed";
+    const isCancelled = timer.status === "cancelled" || timer.status === "expired";
+    const isFailed = timer.status === "failed";
+    const fireLabel = formatLocalClock(timer.fire_at, timer.fire_at_local);
+
+    return (
+        <div className="sentinel-msg-enter overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] shadow-xs">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                            isActive
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : isDone
+                                  ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                  : isFailed
+                                    ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                                    : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        {isDone ? (
+                            <CheckCircle2 className="h-4.5 w-4.5" />
+                        ) : isCancelled ? (
+                            <X className="h-4 w-4" />
+                        ) : (
+                            <Timer className="h-4.5 w-4.5" />
+                        )}
+                    </span>
+                    <div className="min-w-0">
+                        <div className="truncate text-[13.5px] font-semibold leading-tight text-[var(--text-primary)]">
+                            {timer.label}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+                            {isActive
+                                ? `One-time${fireLabel ? ` · ${fireLabel}` : ""}`
+                                : timer.result_summary ||
+                                  (isDone ? "Completed" : isCancelled ? "Cancelled" : "Could not complete")}
+                        </div>
+                    </div>
+                </div>
+
+                {isActive ? (
+                    <div className="shrink-0 font-mono text-[19px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                        {formatCountdownClock(remainingSecs)}
+                    </div>
+                ) : (
+                    <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            isDone
+                                ? "bg-[var(--status-ok-bg)] text-[var(--status-ok)]"
+                                : isFailed
+                                  ? "bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                                  : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        }`}
+                    >
+                        {isDone ? "Done" : isFailed ? "Failed" : "Cancelled"}
+                    </span>
+                )}
+            </div>
+
+            {isActive && (
+                <>
+                    <div className="h-[2px] w-full bg-[var(--border-subtle)]/55">
+                        <div
+                            className="h-full bg-[var(--accent)] transition-[width] duration-1000 ease-linear"
+                            style={{ width: `${progressPct}%` }}
+                        />
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 bg-[var(--bg-canvas)]/40 px-3 py-2">
+                        <HapticTapButton
+                            scrollSafe
+                            hapticStyle="light"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleExtend()}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/55 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
+                        >
+                            {busyAction === "extend" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                                <Plus className="h-3 w-3" />
+                            )}
+                            <span>5m</span>
+                        </HapticTapButton>
+                        <HapticTapButton
+                            scrollSafe
+                            hapticStyle="medium"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleRunNow()}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/55 hover:text-[var(--accent)] active:scale-95 disabled:opacity-50"
+                        >
+                            {busyAction === "run" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                                <Play className="h-2.5 w-2.5 fill-current" />
+                            )}
+                            <span>Run now</span>
+                        </HapticTapButton>
+                        <HapticTapButton
+                            scrollSafe
+                            hapticStyle="light"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleCancel()}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--status-err-bg)]/55 hover:text-[var(--status-err)] active:scale-95 disabled:opacity-50"
+                        >
+                            {busyAction === "cancel" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                                <X className="h-3 w-3" />
+                            )}
+                            <span>Cancel</span>
+                        </HapticTapButton>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
+function ScheduledTimersWidget({ data }: { data: Record<string, unknown> }) {
+    const single = data.timer && typeof data.timer === "object" ? (data.timer as AiScheduledTimer) : null;
+    const list = Array.isArray(data.timers) ? (data.timers as AiScheduledTimer[]) : [];
+    const items = single ? [single] : list;
+
+    if (items.length === 0) {
+        return (
+            <div className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                <Timer className="h-4 w-4 text-[var(--accent)]" />
+                <span>No active timers right now.</span>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2">
+            {items.map((t) => (
+                <SingleTimerRow key={t.id} initialTimer={t} />
+            ))}
+        </div>
+    );
+}
+
 export function renderExtendedToolWidget(
     tr: AiToolTrace,
     idx: number,
@@ -1816,6 +2064,10 @@ export function renderExtendedToolWidget(
                     <span className="text-[11.5px] font-semibold text-[var(--accent)]">Manage →</span>
                 </button>
             );
+        case "schedule_timer":
+        case "list_timers":
+        case "cancel_timer":
+            return <ScheduledTimersWidget key={`timer-${idx}`} data={r} />;
         case "clip_url_to_reader":
         case "send_household_push":
         case "create_guest_wifi_pass":

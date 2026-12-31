@@ -15,7 +15,8 @@ use uuid::Uuid;
 use crate::pool::StorageResult;
 use crate::repositories::Store;
 use crate::schema::{
-    ai_actor_preferences, ai_pending_actions, ai_runbook_patch_revisions, ai_triage_briefs,
+    ai_actor_preferences, ai_pending_actions, ai_runbook_patch_revisions, ai_scheduled_timers,
+    ai_triage_briefs,
 };
 
 fn parse_dt(raw: &str) -> DateTime<Utc> {
@@ -880,6 +881,12 @@ impl Store {
                 .execute(conn)
                 .unwrap_or(0);
 
+                let _ = diesel::sql_query(
+                    "DELETE FROM ai_scheduled_timers WHERE created_at < ?1 AND status != 'scheduled'",
+                )
+                .bind::<diesel::sql_types::Text, _>(&pending_cutoff)
+                .execute(conn);
+
                 let cp_ok = diesel::sql_query("PRAGMA wal_checkpoint(TRUNCATE);")
                     .execute(conn)
                     .is_ok();
@@ -889,5 +896,243 @@ impl Store {
                 Ok(report)
             })
             .await
+    }
+
+    // ── One-Shot Scheduled Timers ────────────────────────────────────────────
+
+    pub async fn create_ai_scheduled_timer(
+        &self,
+        new_timer: NewAiScheduledTimer,
+    ) -> StorageResult<AiScheduledTimerRecord> {
+        let now = Utc::now();
+        let duration_secs = new_timer.duration_secs.clamp(5, 86_400);
+        let fire_at = now + Duration::seconds(i64::from(duration_secs));
+        let row = AiScheduledTimerRow {
+            id: Uuid::new_v4().to_string(),
+            actor_id: new_timer.actor_id,
+            label: new_timer.label,
+            action_tool: new_timer.action_tool,
+            action_args_json: serde_json::to_string(&new_timer.action_args)
+                .unwrap_or_else(|_| "{}".into()),
+            duration_secs,
+            fire_at: fire_at.to_rfc3339(),
+            status: "scheduled".to_string(),
+            result_summary: None,
+            fired_at: None,
+            created_at: now.to_rfc3339(),
+        };
+        let out = AiScheduledTimerRecord::from(row.clone());
+        self.db
+            .run(move |conn| {
+                diesel::insert_into(ai_scheduled_timers::table)
+                    .values(&row)
+                    .execute(conn)?;
+                Ok(out)
+            })
+            .await
+    }
+
+    pub async fn get_ai_scheduled_timer(
+        &self,
+        id: &str,
+    ) -> StorageResult<Option<AiScheduledTimerRecord>> {
+        let id = id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiScheduledTimerRow> = ai_scheduled_timers::table
+                    .filter(ai_scheduled_timers::id.eq(&id))
+                    .select(AiScheduledTimerRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiScheduledTimerRecord::from))
+            })
+            .await
+    }
+
+    pub async fn list_ai_scheduled_timers(
+        &self,
+        include_finished: bool,
+        limit: i64,
+    ) -> StorageResult<Vec<AiScheduledTimerRecord>> {
+        let limit = limit.clamp(1, 50);
+        self.db
+            .run(move |conn| {
+                let mut q = ai_scheduled_timers::table.into_boxed();
+                if !include_finished {
+                    q = q.filter(ai_scheduled_timers::status.eq("scheduled"));
+                }
+                let rows: Vec<AiScheduledTimerRow> = q
+                    .order((
+                        ai_scheduled_timers::status.desc(),
+                        ai_scheduled_timers::fire_at.asc(),
+                    ))
+                    .limit(limit)
+                    .select(AiScheduledTimerRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiScheduledTimerRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn list_due_ai_scheduled_timers(
+        &self,
+        now: DateTime<Utc>,
+    ) -> StorageResult<Vec<AiScheduledTimerRecord>> {
+        let now_s = now.to_rfc3339();
+        self.db
+            .run(move |conn| {
+                let rows: Vec<AiScheduledTimerRow> = ai_scheduled_timers::table
+                    .filter(ai_scheduled_timers::status.eq("scheduled"))
+                    .filter(ai_scheduled_timers::fire_at.le(&now_s))
+                    .order(ai_scheduled_timers::fire_at.asc())
+                    .limit(20)
+                    .select(AiScheduledTimerRow::as_select())
+                    .load(conn)?;
+                Ok(rows.into_iter().map(AiScheduledTimerRecord::from).collect())
+            })
+            .await
+    }
+
+    pub async fn claim_ai_scheduled_timer(&self, id: &str) -> StorageResult<bool> {
+        let id = id.to_string();
+        self.db
+            .run(move |conn| {
+                let updated = diesel::update(
+                    ai_scheduled_timers::table
+                        .filter(ai_scheduled_timers::id.eq(&id))
+                        .filter(ai_scheduled_timers::status.eq("scheduled")),
+                )
+                .set(ai_scheduled_timers::status.eq("running"))
+                .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
+    pub async fn finish_ai_scheduled_timer(
+        &self,
+        id: &str,
+        status: &str,
+        result_summary: Option<String>,
+    ) -> StorageResult<bool> {
+        let id = id.to_string();
+        let status = status.to_string();
+        let fired_at = Utc::now().to_rfc3339();
+        self.db
+            .run(move |conn| {
+                let updated = diesel::update(
+                    ai_scheduled_timers::table.filter(ai_scheduled_timers::id.eq(&id)),
+                )
+                .set((
+                    ai_scheduled_timers::status.eq(&status),
+                    ai_scheduled_timers::result_summary.eq(&result_summary),
+                    ai_scheduled_timers::fired_at.eq(Some(&fired_at)),
+                ))
+                .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
+    pub async fn extend_ai_scheduled_timer(
+        &self,
+        id: &str,
+        add_seconds: i32,
+    ) -> StorageResult<Option<AiScheduledTimerRecord>> {
+        let id = id.to_string();
+        let add_seconds = add_seconds.clamp(10, 43_200);
+        self.db
+            .run(move |conn| {
+                let Some(row): Option<AiScheduledTimerRow> = ai_scheduled_timers::table
+                    .filter(ai_scheduled_timers::id.eq(&id))
+                    .filter(ai_scheduled_timers::status.eq("scheduled"))
+                    .select(AiScheduledTimerRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let current_fire = parse_dt(&row.fire_at);
+                let base = if current_fire > Utc::now() {
+                    current_fire
+                } else {
+                    Utc::now()
+                };
+                let next_fire = base + Duration::seconds(i64::from(add_seconds));
+                let next_duration = (row.duration_secs + add_seconds).clamp(5, 86_400);
+                let next_fire_s = next_fire.to_rfc3339();
+                diesel::update(ai_scheduled_timers::table.filter(ai_scheduled_timers::id.eq(&id)))
+                    .set((
+                        ai_scheduled_timers::fire_at.eq(&next_fire_s),
+                        ai_scheduled_timers::duration_secs.eq(next_duration),
+                    ))
+                    .execute(conn)?;
+                let mut rec = AiScheduledTimerRecord::from(row);
+                rec.fire_at = next_fire;
+                rec.duration_secs = next_duration;
+                Ok(Some(rec))
+            })
+            .await
+    }
+}
+
+// ── One-Shot Scheduled Timers Types ──────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiScheduledTimerRecord {
+    pub id: String,
+    pub actor_id: String,
+    pub label: String,
+    pub action_tool: String,
+    pub action_args: Value,
+    pub duration_secs: i32,
+    pub fire_at: DateTime<Utc>,
+    /// `"scheduled"` | `"running"` | `"completed"` | `"cancelled"` | `"failed"` | `"expired"`
+    pub status: String,
+    pub result_summary: Option<String>,
+    pub fired_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAiScheduledTimer {
+    pub actor_id: String,
+    pub label: String,
+    pub action_tool: String,
+    pub action_args: Value,
+    pub duration_secs: i32,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable, Insertable)]
+#[diesel(table_name = ai_scheduled_timers)]
+struct AiScheduledTimerRow {
+    id: String,
+    actor_id: String,
+    label: String,
+    action_tool: String,
+    action_args_json: String,
+    duration_secs: i32,
+    fire_at: String,
+    status: String,
+    result_summary: Option<String>,
+    fired_at: Option<String>,
+    created_at: String,
+}
+
+impl From<AiScheduledTimerRow> for AiScheduledTimerRecord {
+    fn from(r: AiScheduledTimerRow) -> Self {
+        Self {
+            id: r.id,
+            actor_id: r.actor_id,
+            label: r.label,
+            action_tool: r.action_tool,
+            action_args: serde_json::from_str(&r.action_args_json).unwrap_or_else(|_| json!({})),
+            duration_secs: r.duration_secs,
+            fire_at: parse_dt(&r.fire_at),
+            status: r.status,
+            result_summary: r.result_summary,
+            fired_at: r.fired_at.as_deref().map(parse_dt),
+            created_at: parse_dt(&r.created_at),
+        }
     }
 }
