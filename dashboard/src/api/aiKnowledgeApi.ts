@@ -76,12 +76,12 @@ export interface SystemPromptPreviewResponse {
 }
 
 export const aiKnowledgeApi = {
-    getUsage: (): Promise<AiUsageSnapshot> => apiFetch<AiUsageSnapshot>("/ai/usage"),
+    getUsage: (): Promise<AiUsageSnapshot> => apiFetch<AiUsageSnapshot>("/api/v1/ai/usage"),
 
-    getStats: (): Promise<VectorIndexStats> => apiFetch<VectorIndexStats>("/ai/knowledge/stats"),
+    getStats: (): Promise<VectorIndexStats> => apiFetch<VectorIndexStats>("/api/v1/ai/knowledge/stats"),
 
     reindex: (force = false): Promise<VectorReindexReport> =>
-        apiFetch<VectorReindexReport>("/ai/knowledge/reindex", {
+        apiFetch<VectorReindexReport>("/api/v1/ai/knowledge/reindex", {
             method: "POST",
             body: JSON.stringify({ force }),
         }),
@@ -95,24 +95,27 @@ export const aiKnowledgeApi = {
         if (opts?.sources && opts.sources.length > 0) {
             params.set("sources", opts.sources.join(","));
         }
-        return apiFetch(`/ai/knowledge/search?${params.toString()}`);
+        return apiFetch(`/api/v1/ai/knowledge/search?${params.toString()}`);
     },
 
     getPromptPreview: (sampleQuery?: string): Promise<SystemPromptPreviewResponse> => {
         const qs = sampleQuery?.trim() ? `?q=${encodeURIComponent(sampleQuery.trim())}` : "";
-        return apiFetch<SystemPromptPreviewResponse>(`/ai/knowledge/prompt-preview${qs}`);
+        return apiFetch<SystemPromptPreviewResponse>(`/api/v1/ai/knowledge/prompt-preview${qs}`);
     },
 
     approvePendingAction: (actionId: string): Promise<Record<string, unknown>> =>
-        apiFetch<Record<string, unknown>>(`/ai/pending-actions/${encodeURIComponent(actionId)}/approve`, {
-            method: "POST",
-        }),
+        apiFetch<Record<string, unknown>>(
+            `/api/v1/ai/pending-actions/${encodeURIComponent(actionId)}/approve`,
+            {
+                method: "POST",
+            },
+        ),
 
     denyPendingAction: (
         actionId: string,
         reason?: string,
     ): Promise<{ ok: boolean; id: string; status: string }> =>
-        apiFetch(`/ai/pending-actions/${encodeURIComponent(actionId)}/deny`, {
+        apiFetch(`/api/v1/ai/pending-actions/${encodeURIComponent(actionId)}/deny`, {
             method: "POST",
             body: JSON.stringify(reason ? { reason } : {}),
         }),
@@ -121,22 +124,22 @@ export const aiKnowledgeApi = {
         status?: "open" | "acknowledged" | "dismissed",
     ): Promise<{ briefs: AiTriageBrief[]; open_count: number }> => {
         const qs = status ? `?status=${encodeURIComponent(status)}` : "";
-        return apiFetch(`/ai/triage-briefs${qs}`);
+        return apiFetch(`/api/v1/ai/triage-briefs${qs}`);
     },
 
     updateTriageBriefStatus: (
         id: string,
         status: "open" | "acknowledged" | "dismissed",
     ): Promise<{ ok: boolean; id: string; status: string }> =>
-        apiFetch(`/ai/triage-briefs/${encodeURIComponent(id)}`, {
+        apiFetch(`/api/v1/ai/triage-briefs/${encodeURIComponent(id)}`, {
             method: "PATCH",
             body: JSON.stringify({ status }),
         }),
 
-    getPersona: (): Promise<AiActorPersona> => apiFetch<AiActorPersona>("/ai/preferences"),
+    getPersona: (): Promise<AiActorPersona> => apiFetch<AiActorPersona>("/api/v1/ai/preferences"),
 
     setPersona: (persona: "operator" | "household"): Promise<AiActorPersona> =>
-        apiFetch<AiActorPersona>("/ai/preferences", {
+        apiFetch<AiActorPersona>("/api/v1/ai/preferences", {
             method: "PUT",
             body: JSON.stringify({ persona }),
         }),
@@ -149,14 +152,14 @@ export const aiKnowledgeApi = {
         if (opts?.slug) params.set("slug", opts.slug);
         if (opts?.status) params.set("status", opts.status);
         const qs = params.toString() ? `?${params.toString()}` : "";
-        return apiFetch(`/ai/runbook-revisions${qs}`);
+        return apiFetch(`/api/v1/ai/runbook-revisions${qs}`);
     },
 
     promoteRunbookRevision: (id: string): Promise<Record<string, unknown>> =>
-        apiFetch(`/ai/runbook-revisions/${encodeURIComponent(id)}/promote`, { method: "POST" }),
+        apiFetch(`/api/v1/ai/runbook-revisions/${encodeURIComponent(id)}/promote`, { method: "POST" }),
 
     rollbackRunbookRevision: (id: string): Promise<Record<string, unknown>> =>
-        apiFetch(`/ai/runbook-revisions/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+        apiFetch(`/api/v1/ai/runbook-revisions/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
 };
 
 export interface AiRunbookPatchRevision {

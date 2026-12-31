@@ -294,6 +294,9 @@ export function AssistantApprovalTray({
             if (res.error) {
                 hapticTap("error");
                 toast.err(String(res.error));
+                if (res.status === "expired" || res.status === "denied" || res.status === "approved") {
+                    invalidateAfterApprove();
+                }
                 return;
             }
             hapticTap("success");

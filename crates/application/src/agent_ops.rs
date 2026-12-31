@@ -858,6 +858,19 @@ impl AppService {
         };
 
         if rec.status != "pending" {
+            self.sync_pending_message_trace_status(
+                rec.message_id.as_deref(),
+                rec.trace_index,
+                &rec.tool_name,
+                &rec.status,
+                format!(
+                    "Action {} is already {}",
+                    rec.tool_name.replace('_', " "),
+                    rec.status
+                ),
+                json!({ "ok": false, "status": rec.status }),
+            )
+            .await;
             return Ok(json!({
                 "error": format!("Action '{}' is already {}.", rec.id, rec.status),
                 "status": rec.status,
@@ -869,6 +882,15 @@ impl AppService {
                 .store()
                 .decide_ai_pending_action(&rec.id, "expired", &actor.label, None)
                 .await;
+            self.sync_pending_message_trace_status(
+                rec.message_id.as_deref(),
+                rec.trace_index,
+                &rec.tool_name,
+                "expired",
+                format!("Expired {}", rec.tool_name.replace('_', " ")),
+                json!({ "ok": false, "status": "expired", "expired": true }),
+            )
+            .await;
             self.record_agent_audit(
                 actor,
                 "ai.pending_action.expired",
@@ -944,8 +966,22 @@ impl AppService {
         };
 
         if rec.status != "pending" {
+            self.sync_pending_message_trace_status(
+                rec.message_id.as_deref(),
+                rec.trace_index,
+                &rec.tool_name,
+                &rec.status,
+                format!(
+                    "Action {} is already {}",
+                    rec.tool_name.replace('_', " "),
+                    rec.status
+                ),
+                json!({ "ok": false, "status": rec.status }),
+            )
+            .await;
             return Ok(json!({
-                "ok": false,
+                "ok": true,
+                "id": rec.id,
                 "status": rec.status,
                 "message": format!("Action is already {}.", rec.status),
             }));
@@ -965,39 +1001,15 @@ impl AppService {
             .await;
 
         // Also flip the stored message trace so the UI immediately clears the pending pill!
-        if let Some(ref msg_id) = rec.message_id
-            && let Ok(Some(msg)) = self.store().get_ai_chat_message(msg_id).await
-            && !msg.tool_calls.is_empty()
-        {
-            let mut traces_val = Value::Array(msg.tool_calls);
-            if let Some(arr) = traces_val.as_array_mut() {
-                let target_idx = rec
-                    .trace_index
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|&i| i < arr.len())
-                    .or_else(|| {
-                        arr.iter().position(|t| {
-                            t.get("tool").and_then(Value::as_str) == Some(rec.tool_name.as_str())
-                                && t.get("status").and_then(Value::as_str)
-                                    == Some("pending_approval")
-                        })
-                    });
-                if let Some(idx) = target_idx
-                    && let Some(obj) = arr[idx].as_object_mut()
-                {
-                    obj.insert("status".into(), json!("denied"));
-                    obj.insert(
-                        "summary".into(),
-                        json!(format!("Denied {}", rec.tool_name.replace('_', " "))),
-                    );
-                    obj.insert("result".into(), denied_payload.clone());
-                }
-                let _ = self
-                    .store()
-                    .update_ai_chat_message_tool_calls(msg_id, arr)
-                    .await;
-            }
-        }
+        self.sync_pending_message_trace_status(
+            rec.message_id.as_deref(),
+            rec.trace_index,
+            &rec.tool_name,
+            "denied",
+            format!("Denied {}", rec.tool_name.replace('_', " ")),
+            denied_payload,
+        )
+        .await;
 
         self.record_agent_audit(
             actor,
@@ -1019,6 +1031,49 @@ impl AppService {
             "status": "denied",
             "tool_name": rec.tool_name,
         }))
+    }
+
+    async fn sync_pending_message_trace_status(
+        &self,
+        message_id: Option<&str>,
+        trace_index: Option<i32>,
+        tool_name: &str,
+        status: &str,
+        summary: String,
+        payload: Value,
+    ) {
+        let Some(msg_id) = message_id else {
+            return;
+        };
+        let Ok(Some(msg)) = self.store().get_ai_chat_message(msg_id).await else {
+            return;
+        };
+        if msg.tool_calls.is_empty() {
+            return;
+        }
+        let mut traces_val = Value::Array(msg.tool_calls);
+        if let Some(arr) = traces_val.as_array_mut() {
+            let target_idx = trace_index
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&i| i < arr.len())
+                .or_else(|| {
+                    arr.iter().position(|t| {
+                        t.get("tool").and_then(Value::as_str) == Some(tool_name)
+                            && t.get("status").and_then(Value::as_str) == Some("pending_approval")
+                    })
+                });
+            if let Some(idx) = target_idx
+                && let Some(obj) = arr[idx].as_object_mut()
+            {
+                obj.insert("status".into(), json!(status));
+                obj.insert("summary".into(), json!(summary));
+                obj.insert("result".into(), payload);
+            }
+            let _ = self
+                .store()
+                .update_ai_chat_message_tool_calls(msg_id, arr)
+                .await;
+        }
     }
 
     // ── 3. Loki Log Volume Anomaly Detection ─────────────────────────────────
