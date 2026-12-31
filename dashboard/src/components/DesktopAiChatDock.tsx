@@ -91,6 +91,7 @@ export function DesktopAiChatWindow({
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const feedContentRef = useRef<HTMLDivElement | null>(null);
     const stickToBottomRef = useRef(true);
+    const programmaticScrollUntilRef = useRef(0);
     const scrollEndRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -114,10 +115,11 @@ export function DesktopAiChatWindow({
 
     useEffect(() => {
         if (!open || isOnAssistantPage || !scrollTrigger || !stickToBottomRef.current) return;
+        programmaticScrollUntilRef.current = performance.now() + 700;
         scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }, [open, isOnAssistantPage, scrollTrigger]);
 
-    // Smoothly track bottom as streaming words grow height when user hasn't scrolled up
+    // Smoothly track bottom as thinking & streaming words grow height when user hasn't scrolled up
     useEffect(() => {
         if (!open || isOnAssistantPage || !activeStream) return;
         const container = scrollContainerRef.current;
@@ -130,12 +132,18 @@ export function DesktopAiChatWindow({
             const target = container.scrollHeight - container.clientHeight;
             const gap = target - container.scrollTop;
             if (gap <= 1) {
+                programmaticScrollUntilRef.current = performance.now() + 140;
                 container.scrollTop = target;
                 return;
             }
-            container.scrollTop += Math.max(1.5, gap * 0.32);
+            programmaticScrollUntilRef.current = performance.now() + 220;
+            container.scrollTop += Math.max(2, gap * 0.28);
             rafId = window.requestAnimationFrame(glideToBottom);
         };
+
+        if (stickToBottomRef.current) {
+            rafId = window.requestAnimationFrame(glideToBottom);
+        }
 
         const ro = new ResizeObserver(() => {
             if (!stickToBottomRef.current) return;
@@ -187,6 +195,7 @@ export function DesktopAiChatWindow({
             const tabId = activeTab.id;
             setInput("");
             stickToBottomRef.current = true;
+            programmaticScrollUntilRef.current = performance.now() + 900;
             setShowJumpBottom(false);
             if (inputRef.current) {
                 inputRef.current.style.height = "auto";
@@ -488,14 +497,21 @@ export function DesktopAiChatWindow({
                     ref={scrollContainerRef}
                     onWheel={(e) => {
                         if (e.deltaY < 0) {
+                            programmaticScrollUntilRef.current = 0;
                             stickToBottomRef.current = false;
                         }
                     }}
                     onScroll={(e) => {
                         const el = e.currentTarget;
                         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                        stickToBottomRef.current = distFromBottom < 80;
-                        setShowJumpBottom((prev) => (prev ? distFromBottom > 40 : distFromBottom > 110));
+                        const inProgrammaticScroll = performance.now() < programmaticScrollUntilRef.current;
+                        if (distFromBottom < 56) {
+                            stickToBottomRef.current = true;
+                            setShowJumpBottom(false);
+                        } else if (!inProgrammaticScroll) {
+                            stickToBottomRef.current = distFromBottom < 80;
+                            setShowJumpBottom((prev) => (prev ? distFromBottom > 40 : distFromBottom > 110));
+                        }
                     }}
                     className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5"
                 >
@@ -644,6 +660,7 @@ export function DesktopAiChatWindow({
                         data-visible={showJumpBottom ? "true" : "false"}
                         onClick={() => {
                             stickToBottomRef.current = true;
+                            programmaticScrollUntilRef.current = performance.now() + 750;
                             setShowJumpBottom(false);
                             scrollContainerRef.current?.scrollTo({
                                 top: scrollContainerRef.current.scrollHeight,

@@ -620,6 +620,7 @@ export function AssistantPage() {
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
     const positionedSessionRef = useRef<string | null>(null);
     const stickToBottomRef = useRef(true);
+    const programmaticScrollUntilRef = useRef(0);
     const prevMsgCountRef = useRef(0);
     const finishTimerRef = useRef<number | null>(null);
     const abortRef = useRef<AbortController | null>(null);
@@ -748,6 +749,15 @@ export function AssistantPage() {
 
     const isStreamingActive = liveStream !== null;
 
+    const smoothScrollToBottom = useCallback(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        stickToBottomRef.current = true;
+        programmaticScrollUntilRef.current = performance.now() + 750;
+        setShowJumpBottom(false);
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }, []);
+
     useLayoutEffect(() => {
         const el = scrollContainerRef.current;
         if (!el) return;
@@ -756,6 +766,7 @@ export function AssistantPage() {
         // BEFORE paint (instant, no jarring rapid scroll through the entire history).
         if (effectiveSessionId && positionedSessionRef.current !== effectiveSessionId) {
             if (messages.length > 0) {
+                programmaticScrollUntilRef.current = performance.now() + 250;
                 el.scrollTop = el.scrollHeight;
                 positionedSessionRef.current = effectiveSessionId;
                 stickToBottomRef.current = true;
@@ -772,16 +783,18 @@ export function AssistantPage() {
         prevMsgCountRef.current = messages.length;
 
         if (isStreamingActive) {
-            // Smooth initial nudge when a live turn starts; ongoing height growth is tracked smoothly via ResizeObserver
+            // Immediately reveal the user bubble + thinking bubble when a new turn starts
             if (stickToBottomRef.current) {
+                programmaticScrollUntilRef.current = performance.now() + 750;
                 el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
             }
         } else if (grew && stickToBottomRef.current) {
+            programmaticScrollUntilRef.current = performance.now() + 650;
             el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
         }
     }, [effectiveSessionId, loadingMessages, messages.length, isStreamingActive]);
 
-    // Continuous 60/120fps damped scroll-follow while streaming words grow the feed height
+    // Continuous 60/120fps damped scroll-follow while thinking & streaming words grow the feed height
     useEffect(() => {
         if (!isStreamingActive) return;
         const container = scrollContainerRef.current;
@@ -794,12 +807,19 @@ export function AssistantPage() {
             const target = container.scrollHeight - container.clientHeight;
             const gap = target - container.scrollTop;
             if (gap <= 1) {
+                programmaticScrollUntilRef.current = performance.now() + 140;
                 container.scrollTop = target;
                 return;
             }
-            container.scrollTop += Math.max(1.5, gap * 0.3);
+            programmaticScrollUntilRef.current = performance.now() + 220;
+            container.scrollTop += Math.max(2, gap * 0.28);
             rafId = window.requestAnimationFrame(glideToBottom);
         };
+
+        // Trigger immediately on stream start (plus next frame after layout/keyboard settle)
+        if (stickToBottomRef.current) {
+            rafId = window.requestAnimationFrame(glideToBottom);
+        }
 
         const ro = new ResizeObserver(() => {
             if (!stickToBottomRef.current) return;
@@ -901,6 +921,7 @@ export function AssistantPage() {
             // Lock synchronously BEFORE any await so rapid taps or Enter+Submit can never send twice
             sendingRef.current = true;
             stickToBottomRef.current = true;
+            programmaticScrollUntilRef.current = performance.now() + 900;
             setShowJumpBottom(false);
 
             const ctxLines = attachedContext.map((chip) => {
@@ -1639,16 +1660,24 @@ export function AssistantPage() {
                             ref={scrollContainerRef}
                             onWheel={(e) => {
                                 if (e.deltaY < 0) {
+                                    programmaticScrollUntilRef.current = 0;
                                     stickToBottomRef.current = false;
                                 }
                             }}
                             onScroll={(e) => {
                                 const el = e.currentTarget;
                                 const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                                stickToBottomRef.current = distFromBottom < 90;
-                                setShowJumpBottom((prev) =>
-                                    prev ? distFromBottom > 44 : distFromBottom > 120,
-                                );
+                                const inProgrammaticScroll =
+                                    performance.now() < programmaticScrollUntilRef.current;
+                                if (distFromBottom < 64) {
+                                    stickToBottomRef.current = true;
+                                    setShowJumpBottom(false);
+                                } else if (!inProgrammaticScroll) {
+                                    stickToBottomRef.current = distFromBottom < 90;
+                                    setShowJumpBottom((prev) =>
+                                        prev ? distFromBottom > 44 : distFromBottom > 120,
+                                    );
+                                }
                             }}
                             onTouchStart={(e) => {
                                 if (e.touches.length === 1 && e.touches[0]) {
@@ -1665,6 +1694,7 @@ export function AssistantPage() {
                                 const dy = e.touches[0].clientY - s.startY;
                                 // User dragging downward scrolls upward through chat history — immediately pause auto-follow
                                 if (dy > 14 && dy > dx) {
+                                    programmaticScrollUntilRef.current = 0;
                                     stickToBottomRef.current = false;
                                 }
                                 // Do not interfere with horizontal swipes (e.g. wide markdown tables)
@@ -2089,12 +2119,7 @@ export function AssistantPage() {
                                 data-visible={showJumpBottom ? "true" : "false"}
                                 onClick={() => {
                                     hapticTap("light");
-                                    stickToBottomRef.current = true;
-                                    setShowJumpBottom(false);
-                                    scrollContainerRef.current?.scrollTo({
-                                        top: scrollContainerRef.current.scrollHeight,
-                                        behavior: "smooth",
-                                    });
+                                    smoothScrollToBottom();
                                 }}
                                 className="sentinel-jump-bubble relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-[var(--border-strong)]/75 bg-[var(--bg-surface-solid)]/95 text-[var(--text-primary)] shadow-[var(--shadow-md)] hover:border-[var(--accent)]/65 hover:text-[var(--accent)]"
                             >
