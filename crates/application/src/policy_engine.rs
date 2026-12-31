@@ -1419,6 +1419,8 @@ impl AppService {
                     ExecuteAgentActionRequest {
                         tool_name: tool_name.clone(),
                         arguments,
+                        message_id: None,
+                        trace_index: None,
                     },
                 )
                 .await?;

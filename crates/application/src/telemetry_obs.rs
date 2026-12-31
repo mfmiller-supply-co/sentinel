@@ -199,6 +199,7 @@ pub struct TelemetryOverviewResponse {
     pub grafana_url: Option<String>,
     pub hosts_job: Option<String>,
     pub grafana_dashboards: GrafanaDashboardLinks,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub scraper_health: ScraperHealthSummary,
     pub hosts: Vec<HostTelemetrySummary>,
@@ -1371,10 +1372,9 @@ impl AppService {
             })
             .collect();
 
-        Ok(json!({
+        let mut out = json!({
             "ok": ov.available,
             "configured": ov.configured,
-            "error": ov.error,
             "fetched_at": ov.fetched_at,
             "scraper_health": {
                 "up": ov.scraper_health.up,
@@ -1393,7 +1393,13 @@ impl AppService {
                 "access_points": aps,
             },
             "ups_units": ups,
-        }))
+        });
+        if let Some(err) = ov.error.filter(|s| !s.trim().is_empty())
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("error".into(), json!(err));
+        }
+        Ok(out)
     }
 }
 

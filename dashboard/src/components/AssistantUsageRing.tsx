@@ -19,6 +19,7 @@ import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { HapticTapButton } from "./ui";
+import { TurnActivityGraph } from "./TurnActivityGraph";
 
 export interface AssistantUsageRingProps {
     messages: AiChatMessage[];
@@ -248,6 +249,9 @@ export function AssistantUsageRing({
                     </div>
                 </div>
             </div>
+
+            {/* Interactive Turn Activity Graph (Speed / Tools / Tokens + Per-Turn Waterfall) */}
+            <TurnActivityGraph messages={messages} />
 
             {/* Live Provider Rate Limits (Gemini RPM / TPM / RPD) */}
             {liveUsage && (
@@ -484,7 +488,7 @@ export function AssistantUsageRing({
             {open && (
                 <div className="hidden sm:block">
                     <div className="fixed inset-0 z-40" onClick={handleClose} />
-                    <div className="sentinel-elevated-panel absolute right-0 bottom-full z-50 mb-2.5 max-h-[80dvh] w-[21rem] space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl">
+                    <div className="sentinel-elevated-panel absolute right-0 bottom-full z-50 mb-2.5 max-h-[82dvh] w-[23.5rem] space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                                 <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -492,7 +496,7 @@ export function AssistantUsageRing({
                                 </span>
                                 <div>
                                     <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                        Context &amp; Usage
+                                        Activity &amp; Usage
                                     </div>
                                     <div className="font-mono text-[10px] text-[var(--text-muted)]">
                                         {activeModelLabel} · temp 0.0 tools
@@ -549,7 +553,7 @@ export function AssistantUsageRing({
                                         </span>
                                         <div>
                                             <div className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
-                                                Context &amp; Usage
+                                                Activity &amp; Usage
                                             </div>
                                             <div className="font-mono text-[11px] text-[var(--text-muted)]">
                                                 {activeModelLabel} · temp 0.0 tools

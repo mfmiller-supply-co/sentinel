@@ -1232,7 +1232,17 @@ function ProxmoxClusterWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
-function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
+function GuardedActionWidget({
+    trace,
+    messageId,
+    traceIndex,
+    onApproved,
+}: {
+    trace: AiToolTrace;
+    messageId?: string;
+    traceIndex?: number;
+    onApproved?: () => void;
+}) {
     const qc = useQueryClient();
     const data = trace.result ?? {};
     const isPendingInit = trace.status === "pending_approval" || data.pending_approval === true;
@@ -1244,7 +1254,7 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
         mutationFn: () => {
             const toolName = typeof data.tool_name === "string" ? data.tool_name : trace.tool;
             const args = (data.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {};
-            return api.executeAgentAction(toolName, args);
+            return api.executeAgentAction(toolName, args, { messageId, traceIndex });
         },
         onSuccess: (res) => {
             if (res.error) {
@@ -1263,7 +1273,7 @@ function GuardedActionWidget({ trace, onApproved }: { trace: AiToolTrace; onAppr
         onError: (err) => toast.err(err instanceof Error ? err.message : "Action failed"),
     });
 
-    const isDone = Boolean(doneResult);
+    const isDone = Boolean(doneResult) || (!isPendingInit && data.ok === true);
     const label =
         (typeof doneResult?.summary === "string" && doneResult.summary) ||
         (typeof data.summary === "string" && data.summary) ||
@@ -1361,6 +1371,7 @@ export function renderExtendedToolWidget(
     idx: number,
     onOpenMemory: () => void,
     onApproved?: () => void,
+    messageId?: string,
 ): React.ReactNode | null {
     const r = tr.result;
     if (!r || tr.status === "error") return null;
@@ -1376,7 +1387,15 @@ export function renderExtendedToolWidget(
         tr.tool === "save_upload_to_runbook" ||
         tr.tool === "runbook_delete"
     ) {
-        return <GuardedActionWidget key={`guard-${idx}`} trace={tr} onApproved={onApproved} />;
+        return (
+            <GuardedActionWidget
+                key={`guard-${idx}`}
+                trace={tr}
+                messageId={messageId}
+                traceIndex={idx}
+                onApproved={onApproved}
+            />
+        );
     }
 
     switch (tr.tool) {

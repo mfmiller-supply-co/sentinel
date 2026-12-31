@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, ShieldAlert, Sparkles } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Sparkles } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 import { HapticTapButton } from "./ui";
+import { extractTurnSteps, TurnWaterfallList } from "./TurnActivityGraph";
 
 const META_TOOLS = new Set([
     "memory_modules",
@@ -145,6 +146,8 @@ export function AgentThoughtTimeline({
 
     const isActivelyThinking = isLive && !hasReplyStarted;
     const stepTraces = completedTraces.filter((t) => !META_TOOLS.has(t.tool));
+    const turnSteps = extractTurnSteps(completedTraces);
+    const hasRealError = turnSteps.some((s) => s.status === "error");
     const cleanThoughts = thoughts
         .map(cleanHumanThought)
         .filter((t): t is string => Boolean(t))
@@ -265,6 +268,12 @@ export function AgentThoughtTimeline({
             >
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]/80" />
                 <span className="truncate">{completedLabel}</span>
+                {hasRealError && (
+                    <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-err)]"
+                        title="A tool encountered an error — tap to inspect"
+                    />
+                )}
                 {hasInspectableDetails &&
                     (expanded ? (
                         <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
@@ -284,37 +293,15 @@ export function AgentThoughtTimeline({
                             ))}
                         </div>
                     )}
-                    {stepTraces.length > 0 && (
+                    {turnSteps.length > 0 && (
                         <div
-                            className={`space-y-1 ${
+                            className={
                                 cleanThoughts.length > 0
                                     ? "border-t border-[var(--border-subtle)]/60 pt-2"
                                     : ""
-                            }`}
+                            }
                         >
-                            {stepTraces.map((tr, i) => {
-                                const isErr = tr.status === "error";
-                                const isWarn = tr.status === "warn" || tr.status === "pending_approval";
-                                return (
-                                    <div
-                                        key={`st-${i}-${tr.tool}`}
-                                        className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]"
-                                    >
-                                        {isErr || isWarn ? (
-                                            <ShieldAlert
-                                                className={`h-3.5 w-3.5 shrink-0 ${
-                                                    isErr
-                                                        ? "text-[var(--status-err)]"
-                                                        : "text-[var(--status-warn)]"
-                                                }`}
-                                            />
-                                        ) : (
-                                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                                        )}
-                                        <span className="truncate">{friendlyActionName(tr.tool)}</span>
-                                    </div>
-                                );
-                            })}
+                            <TurnWaterfallList steps={turnSteps} />
                         </div>
                     )}
                 </div>

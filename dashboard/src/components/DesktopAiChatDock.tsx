@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
     ArrowUp,
-    Check,
     Compass,
     ExternalLink,
     History,
-    Loader2,
     Maximize2,
     Minimize2,
     Plus,
-    ShieldAlert,
     Sparkles,
     Square,
     X,
@@ -48,59 +45,6 @@ function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
 
 function stripContextPrefix(content: string): string {
     return content.replace(/^\[Page context:[^\]]+\]\s*/i, "");
-}
-
-function PendingActionStrip({ trace, onApproved }: { trace: AiToolTrace; onApproved: () => void }) {
-    const [done, setDone] = useState(false);
-
-    const execMut = useMutation({
-        mutationFn: () =>
-            api.executeAgentAction(
-                String(trace.result?.tool_name ?? trace.tool),
-                (trace.result?.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {},
-            ),
-        onSuccess: (res) => {
-            if (res.error) {
-                toast.err(String(res.error));
-                return;
-            }
-            setDone(true);
-            toast.ok(`Executed ${trace.tool.replace(/_/g, " ")}`);
-            onApproved();
-        },
-        onError: () => toast.err("Action execution failed"),
-    });
-
-    return (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/45 px-3 py-2 text-[11.5px]">
-            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" />
-                <span className="truncate">{trace.summary || trace.tool.replace(/_/g, " ")}</span>
-            </span>
-            {done ? (
-                <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-ok)]">
-                    <Check className="h-3.5 w-3.5" />
-                    Executed
-                </span>
-            ) : (
-                <button
-                    type="button"
-                    disabled={execMut.isPending}
-                    onClick={() => execMut.mutate()}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-50"
-                >
-                    {execMut.isPending ? (
-                        <>
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                            <span>Running…</span>
-                        </>
-                    ) : (
-                        <span>Approve & Run</span>
-                    )}
-                </button>
-            )}
-        </div>
-    );
 }
 
 /**
@@ -550,9 +494,6 @@ export function DesktopAiChatWindow({
                                 );
                             }
                             const thinkingSummary = extractThinkingSummary(msg.tool_calls);
-                            const nonRunbookPending = (msg.tool_calls ?? []).filter(
-                                (tr) => tr.status === "pending_approval" && tr.tool !== "runbook_upsert",
-                            );
                             return (
                                 <div key={msg.id} className="space-y-2">
                                     <AgentThoughtTimeline
@@ -565,20 +506,10 @@ export function DesktopAiChatWindow({
                                             <AgentMarkdownMessage text={displayContent} compact />
                                         </div>
                                     )}
-                                    {nonRunbookPending.map((tr, i) => (
-                                        <PendingActionStrip
-                                            key={`${msg.id}-pend-${i}`}
-                                            trace={tr}
-                                            onApproved={() =>
-                                                void qc.invalidateQueries({
-                                                    queryKey: ["ai-chat-messages", activeSessionId],
-                                                })
-                                            }
-                                        />
-                                    ))}
                                     {msg.tool_calls && msg.tool_calls.length > 0 && (
                                         <AssistantRichCards
                                             traces={msg.tool_calls}
+                                            messageId={msg.id}
                                             onOpenMemory={() => {
                                                 closeChat();
                                                 void navigate({ to: "/assistant" });

@@ -3,13 +3,11 @@ import { useNavigate } from "@tanstack/react-router";
 import {
     ArrowUp,
     ArrowUpRight,
-    Check,
     ChevronRight,
     Moon,
     Pause,
     Play,
     RotateCcw,
-    ShieldAlert,
     Sparkles,
     Square,
     X,
@@ -410,8 +408,6 @@ export function HomeAgentInlineBar({
     const navigate = useNavigate();
     const [draft, setDraft] = useState("");
     const [turns, setTurns] = useState<InlineAgentRun[]>([]);
-    const [approvedKeys, setApprovedKeys] = useState<Record<string, boolean>>({});
-    const [approvingKey, setApprovingKey] = useState<string | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const sessionIdRef = useRef<string | null>(null);
     const lastQueuedIdRef = useRef<number | null>(null);
@@ -439,28 +435,7 @@ export function HomeAgentInlineBar({
         stopStream();
         sessionIdRef.current = null;
         setTurns([]);
-        setApprovedKeys({});
     }, [stopStream]);
-
-    const handleApprovePending = useCallback(async (turnId: string, traceIdx: number, trace: AiToolTrace) => {
-        const key = `${turnId}:${traceIdx}`;
-        const res = (trace.result ?? {}) as Record<string, unknown>;
-        const toolName = typeof res.tool_name === "string" ? res.tool_name : trace.tool;
-        const args =
-            res.arguments && typeof res.arguments === "object"
-                ? (res.arguments as Record<string, unknown>)
-                : {};
-        setApprovingKey(key);
-        try {
-            await api.executeAgentAction(toolName, args);
-            setApprovedKeys((prev) => ({ ...prev, [key]: true }));
-            toast.ok(`Approved & ran ${toolName.replace(/_/g, " ")}`);
-        } catch (err) {
-            toast.err(err instanceof Error ? err.message : "Could not run approved action");
-        } finally {
-            setApprovingKey(null);
-        }
-    }, []);
 
     const sendPrompt = useCallback(
         async (rawText: string) => {
@@ -709,12 +684,6 @@ export function HomeAgentInlineBar({
 
                     <div className="max-h-[420px] space-y-3.5 overflow-y-auto pr-1">
                         {turns.map((turn) => {
-                            const pendingTraces = turn.traces
-                                .map((tr, idx) => ({ tr, idx }))
-                                .filter(
-                                    ({ tr }) =>
-                                        tr.status === "pending_approval" && tr.tool !== "runbook_upsert",
-                                );
                             return (
                                 <div key={turn.id} className="space-y-2">
                                     <div className="text-[11.5px] font-medium text-[var(--text-muted)]">
@@ -749,51 +718,6 @@ export function HomeAgentInlineBar({
                                         ) : (
                                             <AgentMarkdownMessage text={turn.replyText} compact />
                                         ))}
-
-                                    {pendingTraces.length > 0 && (
-                                        <div className="space-y-1.5">
-                                            {pendingTraces.map(({ tr, idx }) => {
-                                                const k = `${turn.id}:${idx}`;
-                                                const approved = approvedKeys[k] === true;
-                                                return (
-                                                    <div
-                                                        key={k}
-                                                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warn)]/40 bg-[var(--status-warn-bg)]/50 px-3 py-2 text-[12px]"
-                                                    >
-                                                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                                                            <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-                                                            <span>
-                                                                {tr.summary || tr.tool.replace(/_/g, " ")}
-                                                            </span>
-                                                        </span>
-                                                        {approved ? (
-                                                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-ok)]">
-                                                                <Check className="h-3.5 w-3.5" />
-                                                                Executed
-                                                            </span>
-                                                        ) : (
-                                                            <button
-                                                                type="button"
-                                                                disabled={approvingKey === k}
-                                                                onClick={() =>
-                                                                    void handleApprovePending(
-                                                                        turn.id,
-                                                                        idx,
-                                                                        tr,
-                                                                    )
-                                                                }
-                                                                className="cursor-pointer rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                                                            >
-                                                                {approvingKey === k
-                                                                    ? "Running…"
-                                                                    : "Approve & Run"}
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
 
                                     {!turn.isLive && turn.traces.length > 0 && (
                                         <Suspense fallback={null}>

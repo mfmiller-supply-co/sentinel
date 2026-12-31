@@ -1765,13 +1765,18 @@ impl AppService {
                                 })
                             })
                             .collect();
-                        json!({
-                            "ok": true,
+                        let mut out = json!({
+                            "ok": resp.error.is_none(),
                             "available": resp.available,
                             "total": pages.len(),
                             "pages": pages,
-                            "error": resp.error,
-                        })
+                        });
+                        if let Some(err) = resp.error.filter(|s| !s.trim().is_empty())
+                            && let Some(obj) = out.as_object_mut()
+                        {
+                            obj.insert("error".into(), json!(err));
+                        }
+                        out
                     }
                     Err(e) => json!({ "error": e.to_string() }),
                 }

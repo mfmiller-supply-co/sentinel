@@ -770,6 +770,42 @@ impl Store {
             .await
     }
 
+    pub async fn get_ai_chat_message(
+        &self,
+        message_id: &str,
+    ) -> StorageResult<Option<AiChatMessageRecord>> {
+        let mid = message_id.to_string();
+        self.db
+            .run(move |conn| {
+                let row: Option<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::id.eq(&mid))
+                    .select(AiChatMessageRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                Ok(row.map(AiChatMessageRecord::from))
+            })
+            .await
+    }
+
+    pub async fn update_ai_chat_message_tool_calls(
+        &self,
+        message_id: &str,
+        tool_calls: &[Value],
+    ) -> StorageResult<bool> {
+        let mid = message_id.to_string();
+        let tool_calls_json =
+            serde_json::to_string(tool_calls).unwrap_or_else(|_| "[]".to_string());
+        self.db
+            .run(move |conn| {
+                let updated =
+                    diesel::update(ai_chat_messages::table.filter(ai_chat_messages::id.eq(&mid)))
+                        .set(ai_chat_messages::tool_calls_json.eq(tool_calls_json))
+                        .execute(conn)?;
+                Ok(updated > 0)
+            })
+            .await
+    }
+
     // ── Persistent Adaptive Household Memory ─────────────────────────────────
 
     pub async fn list_ai_memories(

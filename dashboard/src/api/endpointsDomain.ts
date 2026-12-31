@@ -972,10 +972,19 @@ export const endpointsDomain = {
         ),
     deleteAiModule: (id: string) =>
         apiFetch<void>(`/api/v1/ai/modules/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    executeAgentAction: (tool_name: string, args: Record<string, unknown>) =>
+    executeAgentAction: (
+        tool_name: string,
+        args: Record<string, unknown>,
+        opts?: { messageId?: string; traceIndex?: number },
+    ) =>
         apiFetch<Record<string, unknown>>("/api/v1/ai/chat/execute-action", {
             method: "POST",
-            body: JSON.stringify({ tool_name, arguments: args }),
+            body: JSON.stringify({
+                tool_name,
+                arguments: args,
+                ...(opts?.messageId ? { message_id: opts.messageId } : {}),
+                ...(opts?.traceIndex !== undefined ? { trace_index: opts.traceIndex } : {}),
+            }),
         }),
     transcribeAudio: (body: { audio_base64: string; mime_type: string; profile_id?: string | null }) =>
         apiFetch<AudioTranscriptionResult>("/api/v1/ai/transcribe", {

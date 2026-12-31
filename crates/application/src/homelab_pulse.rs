@@ -80,6 +80,7 @@ pub struct UptimeKumaPulseView {
     pub up_count: usize,
     pub down_count: usize,
     pub probes: Vec<UptimeKumaProbeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -96,6 +97,7 @@ pub struct NutUpsReadingView {
     pub load_pct: Option<f64>,
     pub input_voltage: Option<f64>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -105,6 +107,7 @@ pub struct ProxmoxPulseView {
     pub label: String,
     pub reachable: bool,
     pub latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 

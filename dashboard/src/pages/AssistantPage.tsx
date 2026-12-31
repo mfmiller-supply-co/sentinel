@@ -62,6 +62,12 @@ import {
     type UploadedChatFileChip,
 } from "../components/AssistantComposer";
 import { AssistantMessageActionBar, FollowUpSuggestionPills } from "../components/AssistantMessageActions";
+import {
+    AssistantApprovalTray,
+    collectPendingApprovals,
+    extractToolErrorMessage,
+    isRealToolError,
+} from "../components/AssistantApprovalTray";
 import { AssistantRichCards } from "../components/AssistantRichCards";
 import { AssistantUsageRing } from "../components/AssistantUsageRing";
 import { Badge, Button, HapticTapButton } from "../components/ui";
@@ -210,8 +216,19 @@ function renderFormattedText(text: string) {
     return <AgentMarkdownMessage text={text} />;
 }
 
-function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: () => void }) {
-    const [open, setOpen] = useState(trace.status === "pending_approval");
+function ToolTraceChip({
+    trace,
+    messageId,
+    traceIndex,
+    onApproved,
+}: {
+    trace: AiToolTrace;
+    messageId?: string;
+    traceIndex?: number;
+    onApproved: () => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const [showRaw, setShowRaw] = useState(false);
     const [approvedResult, setApprovedResult] = useState<string | null>(null);
 
     const execMut = useMutation({
@@ -219,6 +236,7 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
             api.executeAgentAction(
                 String(trace.result?.tool_name ?? trace.tool),
                 (trace.result?.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {},
+                { messageId, traceIndex },
             ),
         onSuccess: (res) => {
             if (res.error) {
@@ -234,14 +252,17 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
     });
 
     const isPending = trace.status === "pending_approval" && !approvedResult;
+    const isErr = isRealToolError(trace);
+    // Rich interactive cards / docked approval tray already handle guarded approvals — avoid duplicate buttons.
+    const handledByRichCard = isPending && Boolean(trace.result);
 
     return (
         <div
             className={`rounded-xl border text-[11.5px] ${
                 isPending
-                    ? "border-amber-500/45 bg-amber-500/10"
-                    : trace.status === "error"
-                      ? "border-rose-500/35 bg-rose-500/8"
+                    ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/35"
+                    : isErr
+                      ? "border-[var(--status-err)]/35 bg-[var(--status-err-bg)]/35"
                       : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80"
             }`}
         >
@@ -270,8 +291,8 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                     {approvedResult ? (
                         <Badge tone="ok">{approvedResult}</Badge>
                     ) : isPending ? (
-                        <Badge tone="warn">Approve</Badge>
-                    ) : trace.status === "error" ? (
+                        <Badge tone="warn">Pending</Badge>
+                    ) : isErr ? (
                         <Badge tone="err">Error</Badge>
                     ) : trace.status === "warn" ? (
                         <Badge tone="warn">Fallback</Badge>
@@ -283,10 +304,14 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
 
             {open && (
                 <div className="space-y-2 border-t border-[var(--border-subtle)]/60 px-2.5 py-2">
-                    {trace.summary && (
+                    {isErr ? (
+                        <p className="text-[12px] leading-snug font-medium text-[var(--status-err)]">
+                            {extractToolErrorMessage(trace)}
+                        </p>
+                    ) : trace.summary ? (
                         <p className="text-[11.5px] text-[var(--text-secondary)]">{trace.summary}</p>
-                    )}
-                    {isPending && (
+                    ) : null}
+                    {isPending && !handledByRichCard && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-canvas)]/80 px-2.5 py-2">
                             <span className="text-[12px] font-medium text-[var(--text-primary)]">
                                 {String(trace.result?.summary ?? `Approve ${trace.tool}?`)}
@@ -307,9 +332,20 @@ function ToolTraceChip({ trace, onApproved }: { trace: AiToolTrace; onApproved: 
                         </div>
                     )}
                     {trace.result && (
-                        <pre className="max-h-40 overflow-auto rounded-lg bg-[var(--bg-canvas)]/80 p-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                            {JSON.stringify(trace.result, null, 2)}
-                        </pre>
+                        <div>
+                            <button
+                                type="button"
+                                onClick={() => setShowRaw((v) => !v)}
+                                className="cursor-pointer text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                                {showRaw ? "Hide raw output" : "Show raw output"}
+                            </button>
+                            {showRaw && (
+                                <pre className="mt-1 max-h-40 overflow-auto rounded-lg bg-[var(--bg-canvas)]/80 p-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    {JSON.stringify(trace.result, null, 2)}
+                                </pre>
+                            )}
+                        </div>
                     )}
                 </div>
             )}
@@ -352,20 +388,21 @@ function LoadedModulesStrip({
     );
 }
 
-function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApproved: () => void }) {
+function ToolTraceSummary({
+    traces,
+    messageId,
+    onApproved,
+}: {
+    traces: AiToolTrace[];
+    messageId?: string;
+    onApproved: () => void;
+}) {
     const guardrailAudit = traces.find((t) => t.tool === "guardrail_audit");
-    const actionTraces = traces.filter(
-        (t) =>
-            t.tool !== "memory_modules" &&
-            t.tool !== "knowledge_recall" &&
-            t.tool !== "guardrail_audit" &&
-            t.tool !== "task_loop_summary" &&
-            t.tool !== "thinking_summary",
-    );
-    const needsAttention = actionTraces.some(
-        (t) => (t.status === "pending_approval" && t.tool !== "runbook_upsert") || t.status === "error",
-    );
-    const [expanded, setExpanded] = useState(needsAttention);
+    const actionEntries = traces
+        .map((trace, traceIndex) => ({ trace, traceIndex }))
+        .filter(({ trace: t }) => isRealToolError(t));
+    const actionTraces = actionEntries.map((e) => e.trace);
+    const [expanded, setExpanded] = useState(false);
 
     const verdict =
         typeof guardrailAudit?.result?.verdict === "string" ? guardrailAudit.result.verdict : null;
@@ -389,11 +426,11 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
                     <button
                         type="button"
                         onClick={() => setExpanded((v) => !v)}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--status-err)]/35 bg-[var(--status-err-bg)]/45 px-2.5 py-1 text-[11px] font-medium text-[var(--status-err)] transition hover:border-[var(--status-err)]/60"
                     >
-                        <Wrench className="h-3 w-3 text-[var(--accent)]" />
+                        <ShieldAlert className="h-3 w-3" />
                         <span>
-                            {actionTraces.length} {actionTraces.length === 1 ? "action" : "actions"}
+                            {actionTraces.length} {actionTraces.length === 1 ? "tool issue" : "tool issues"}
                             {totalMs > 0 ? ` · ${totalMs}ms` : ""}
                         </span>
                         {expanded ? (
@@ -440,10 +477,16 @@ function ToolTraceSummary({ traces, onApproved }: { traces: AiToolTrace[]; onApp
                     </span>
                 )}
             </div>
-            {expanded && actionTraces.length > 0 && (
+            {expanded && actionEntries.length > 0 && (
                 <div className="space-y-1.5">
-                    {actionTraces.map((tr, idx) => (
-                        <ToolTraceChip key={`tr-${idx}`} trace={tr} onApproved={onApproved} />
+                    {actionEntries.map(({ trace: tr, traceIndex }) => (
+                        <ToolTraceChip
+                            key={`tr-${traceIndex}`}
+                            trace={tr}
+                            messageId={messageId}
+                            traceIndex={traceIndex}
+                            onApproved={onApproved}
+                        />
                     ))}
                 </div>
             )}
@@ -560,6 +603,7 @@ export function AssistantPage() {
         return new URLSearchParams(window.location.search).get("task") === "1";
     });
     const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
+    const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
     const [isListening, setIsListening] = useState(false);
     const [isTranscribing, setIsTranscribing] = useState(false);
     const [recordingSecs, setRecordingSecs] = useState(0);
@@ -653,6 +697,10 @@ export function AssistantPage() {
         },
         onError: () => toast.err("Could not rename chat"),
     });
+
+    const pendingApprovals = useMemo(() => collectPendingApprovals(messages), [messages]);
+    const approvalBatchKey = pendingApprovals.map((p) => `${p.messageId}:${p.traceIndex}`).join(",");
+    const approvalTrayMinimized = Boolean(approvalBatchKey) && dismissedApprovalKey === approvalBatchKey;
 
     const handleExportMarkdown = useCallback(() => {
         if (messages.length === 0) return;
@@ -1855,10 +1903,8 @@ export function AssistantPage() {
                                         .reverse()
                                         .find((pm) => pm.role === "user");
                                     const isLatestAssistant = msgIdx === messages.length - 1 && !liveStream;
-                                    const hasActionableIssue = (m.tool_calls ?? []).some(
-                                        (t) =>
-                                            t.status === "error" ||
-                                            (t.status === "pending_approval" && t.tool !== "runbook_upsert"),
+                                    const hasActionableIssue = (m.tool_calls ?? []).some((t) =>
+                                        isRealToolError(t),
                                     );
                                     return (
                                         <div
@@ -1891,8 +1937,19 @@ export function AssistantPage() {
                                                     <>
                                                         <AssistantRichCards
                                                             traces={m.tool_calls}
+                                                            messageId={m.id}
+                                                            dockedApprovals
+                                                            onOpenApprovalTray={() =>
+                                                                setDismissedApprovalKey(null)
+                                                            }
                                                             onOpenMemory={() => setMemoryOpen(true)}
                                                             onApproved={() => {
+                                                                void qc.invalidateQueries({
+                                                                    queryKey: [
+                                                                        "ai-chat-messages",
+                                                                        effectiveSessionId,
+                                                                    ],
+                                                                });
                                                                 void qc.invalidateQueries({
                                                                     queryKey: ["resources"],
                                                                 });
@@ -1901,7 +1958,14 @@ export function AssistantPage() {
                                                         {hasActionableIssue && (
                                                             <ToolTraceSummary
                                                                 traces={m.tool_calls}
+                                                                messageId={m.id}
                                                                 onApproved={() => {
+                                                                    void qc.invalidateQueries({
+                                                                        queryKey: [
+                                                                            "ai-chat-messages",
+                                                                            effectiveSessionId,
+                                                                        ],
+                                                                    });
                                                                     void qc.invalidateQueries({
                                                                         queryKey: ["resources"],
                                                                     });
@@ -2073,7 +2137,7 @@ export function AssistantPage() {
                     </div>
 
                     {/* Floating Jump-to-Latest Pill */}
-                    {showJumpBottom && (
+                    {showJumpBottom && (pendingApprovals.length === 0 || approvalTrayMinimized) && (
                         <div className="pointer-events-none absolute inset-x-0 bottom-[106px] z-20 flex justify-center">
                             <HapticTapButton
                                 hapticStyle="light"
@@ -2090,6 +2154,21 @@ export function AssistantPage() {
                                 <span>Jump to latest</span>
                             </HapticTapButton>
                         </div>
+                    )}
+
+                    {/* Docked Action Approval Tray rising directly off the chat bar */}
+                    {!liveStream && pendingApprovals.length > 0 && (
+                        <AssistantApprovalTray
+                            items={pendingApprovals}
+                            minimized={approvalTrayMinimized}
+                            onSetMinimized={(next) => setDismissedApprovalKey(next ? approvalBatchKey : null)}
+                            onApproved={() => {
+                                setDismissedApprovalKey(null);
+                                void qc.invalidateQueries({
+                                    queryKey: ["ai-chat-messages", effectiveSessionId],
+                                });
+                            }}
+                        />
                     )}
 
                     {/* Flagship Agentic Composer (Slash Commands + Live Context Picker + Voice) */}

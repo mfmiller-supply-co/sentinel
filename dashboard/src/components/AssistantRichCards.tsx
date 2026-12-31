@@ -32,7 +32,7 @@ import {
     Plus,
     Power,
     QrCode,
-    ShieldAlert,
+    ShieldCheck,
     Snowflake,
     Sparkles,
     Sun,
@@ -42,12 +42,12 @@ import {
     Volume2,
     Wifi,
     X,
-    XCircle,
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
+import { isPendingApprovalTrace, isRealToolError } from "./AssistantApprovalTray";
 import { renderExtendedToolWidget } from "./AssistantWidgetsExt";
 import { HapticTapButton } from "./ui";
 
@@ -1027,90 +1027,6 @@ function RecentActivityCard({ data }: { data: Record<string, unknown> }) {
     );
 }
 
-interface TaskWorkflowStep {
-    step?: number;
-    tool?: string;
-    label?: string;
-    status?: string;
-    duration_ms?: number;
-    summary?: string;
-}
-
-function TaskWorkflowCard({ data }: { data: Record<string, unknown> }) {
-    const steps = Array.isArray(data.steps) ? (data.steps as TaskWorkflowStep[]) : [];
-    const mode = typeof data.mode === "string" ? data.mode : "local_workflow";
-    const taskMode = Boolean(data.task_mode);
-    if (steps.length === 0) return null;
-
-    const totalMs = steps.reduce(
-        (acc, s) => acc + (typeof s.duration_ms === "number" ? s.duration_ms : 0),
-        0,
-    );
-
-    return (
-        <div className="space-y-2 rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] p-3.5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                    <ListChecks className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>{taskMode ? "Task Workflow" : "Chained Workflow"}</span>
-                </span>
-                <div className="flex items-center gap-1.5">
-                    <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                        {mode === "local_workflow" ? "Deterministic" : "Tool-Router"}
-                    </span>
-                    <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                        {steps.length} {steps.length === 1 ? "step" : "steps"}
-                        {totalMs > 0 ? ` · ${totalMs}ms` : ""}
-                    </span>
-                </div>
-            </div>
-            <div className="space-y-1.5">
-                {steps.map((s, idx) => {
-                    const st = s.status ?? "ok";
-                    const isErr = st === "error";
-                    const isWarn = st === "pending_approval" || st === "warn";
-                    return (
-                        <div
-                            key={`${s.tool ?? "step"}-${idx}`}
-                            className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/60 bg-[var(--bg-canvas)]/70 px-2.5 py-2"
-                        >
-                            <div className="flex min-w-0 items-start gap-2">
-                                <span className="mt-0.5 shrink-0">
-                                    {isErr ? (
-                                        <XCircle className="h-3.5 w-3.5 text-[var(--status-err)]" />
-                                    ) : isWarn ? (
-                                        <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-                                    ) : (
-                                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
-                                    )}
-                                </span>
-                                <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                            {s.step ?? idx + 1}.
-                                        </span>
-                                        <span className="truncate">{s.label || s.tool || "Step"}</span>
-                                    </div>
-                                    {s.summary && (
-                                        <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
-                                            {s.summary}
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-                            {typeof s.duration_ms === "number" && s.duration_ms > 0 && (
-                                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                                    {s.duration_ms}ms
-                                </span>
-                            )}
-                        </div>
-                    );
-                })}
-            </div>
-        </div>
-    );
-}
-
 interface InventoryDeviceRow {
     id: string;
     name: string;
@@ -1560,7 +1476,17 @@ function RunbookPageCard({ data }: { data: Record<string, unknown> }) {
     );
 }
 
-function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApproved?: () => void }) {
+function RunbookUpdateCard({
+    trace,
+    messageId,
+    traceIndex,
+    onApproved,
+}: {
+    trace: AiToolTrace;
+    messageId?: string;
+    traceIndex?: number;
+    onApproved?: () => void;
+}) {
     const qc = useQueryClient();
     const data = trace.result ?? {};
     const isPendingInitially = trace.status === "pending_approval" || data.pending_approval === true;
@@ -1583,7 +1509,7 @@ function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApprov
     const saveMut = useMutation({
         mutationFn: () => {
             const args = (data.arguments as Record<string, unknown> | undefined) ?? trace.arguments ?? {};
-            return api.executeAgentAction("runbook_upsert", args);
+            return api.executeAgentAction("runbook_upsert", args, { messageId, traceIndex });
         },
         onSuccess: (res) => {
             if (res.error) {
@@ -1593,6 +1519,7 @@ function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApprov
             const nextSlug = typeof res.slug === "string" ? res.slug : slug;
             setSavedSlug(nextSlug);
             if (typeof res.updated === "string") setSavedUpdated(res.updated);
+            hapticTap("success");
             toast.ok(`Saved Runbook page “${title}” to NAS`);
             void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
             void qc.invalidateQueries({ queryKey: ["runbook-page", nextSlug] });
@@ -1601,7 +1528,7 @@ function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApprov
         onError: (err) => toast.err(err instanceof Error ? err.message : "Could not save Runbook update"),
     });
 
-    const isSaved = Boolean(savedSlug);
+    const isSaved = Boolean(savedSlug) || (!isPendingInitially && data.ok === true);
 
     return (
         <div
@@ -1658,8 +1585,9 @@ function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApprov
                             <ExternalLink className="h-3 w-3" />
                         </Link>
                     ) : (
-                        <button
-                            type="button"
+                        <HapticTapButton
+                            scrollSafe
+                            hapticStyle="medium"
                             disabled={saveMut.isPending}
                             onClick={() => saveMut.mutate()}
                             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
@@ -1675,7 +1603,7 @@ function RunbookUpdateCard({ trace, onApproved }: { trace: AiToolTrace; onApprov
                                     <span>Approve & Save to NAS</span>
                                 </>
                             )}
-                        </button>
+                        </HapticTapButton>
                     )}
                 </div>
             </div>
@@ -1764,33 +1692,35 @@ function TelemetrySummaryCard({ data }: { data: Record<string, unknown> }) {
 }
 
 function BatchApprovePendingBar({
-    pendingTraces,
+    pendingItems,
+    messageId,
     onApproved,
 }: {
-    pendingTraces: AiToolTrace[];
+    pendingItems: Array<{ trace: AiToolTrace; traceIndex: number }>;
+    messageId?: string;
     onApproved?: () => void;
 }) {
     const qc = useQueryClient();
     const [running, setRunning] = useState(false);
     const [doneCount, setDoneCount] = useState<number | null>(null);
 
-    if (pendingTraces.length < 2) return null;
+    if (pendingItems.length < 2) return null;
 
     const handleApproveAll = async () => {
         if (running || doneCount !== null) return;
         setRunning(true);
         let okCount = 0;
         try {
-            for (const tr of pendingTraces) {
+            for (const { trace: tr, traceIndex } of pendingItems) {
                 const r = tr.result ?? {};
                 const toolName = typeof r.tool_name === "string" ? r.tool_name : tr.tool;
                 const args = (r.arguments as Record<string, unknown> | undefined) ?? tr.arguments ?? {};
-                const res = await api.executeAgentAction(toolName, args);
+                const res = await api.executeAgentAction(toolName, args, { messageId, traceIndex });
                 if (!res.error) okCount += 1;
             }
             setDoneCount(okCount);
             hapticTap("success");
-            toast.ok(`Executed ${okCount}/${pendingTraces.length} approved actions`);
+            toast.ok(`Executed ${okCount}/${pendingItems.length} approved actions`);
             void qc.invalidateQueries({ queryKey: ["runbook-pages"] });
             void qc.invalidateQueries({ queryKey: ["resources"] });
             void qc.invalidateQueries({ queryKey: ["uptime-summary"] });
@@ -1809,8 +1739,8 @@ function BatchApprovePendingBar({
                 <ListChecks className="h-4 w-4 text-[var(--accent)]" />
                 <span>
                     {doneCount !== null
-                        ? `Completed ${doneCount}/${pendingTraces.length} planned actions`
-                        : `${pendingTraces.length} guarded actions ready to run`}
+                        ? `Completed ${doneCount}/${pendingItems.length} planned actions`
+                        : `${pendingItems.length} guarded actions ready to run`}
                 </span>
             </span>
             {doneCount === null ? (
@@ -1829,7 +1759,7 @@ function BatchApprovePendingBar({
                     ) : (
                         <>
                             <Check className="h-3.5 w-3.5" />
-                            <span>Approve All ({pendingTraces.length})</span>
+                            <span>Approve All ({pendingItems.length})</span>
                         </>
                     )}
                 </HapticTapButton>
@@ -1845,32 +1775,86 @@ function BatchApprovePendingBar({
 
 export function AssistantRichCards({
     traces,
+    messageId,
+    dockedApprovals = false,
+    onOpenApprovalTray,
     onOpenMemory,
     onApproved,
 }: {
     traces: AiToolTrace[];
+    messageId?: string;
+    dockedApprovals?: boolean;
+    onOpenApprovalTray?: () => void;
     onOpenMemory: () => void;
     onApproved?: () => void;
 }) {
     if (!traces || traces.length === 0) return null;
 
-    const pendingTraces = traces.filter(
-        (tr) => tr.status === "pending_approval" || tr.result?.pending_approval === true,
-    );
+    const pendingItems = traces
+        .map((trace, traceIndex) => ({ trace, traceIndex }))
+        .filter(({ trace: tr }) => isPendingApprovalTrace(tr));
     const cards: React.ReactNode[] = [];
 
     traces.forEach((tr, idx) => {
-        if (tr.status === "error" || !tr.result) return;
+        if (isRealToolError(tr) || !tr.result) return;
         const r = tr.result;
 
-        // Interactive Runbook Update / Proposal Card renders for both pending_approval AND saved ok!
+        // When the full-page docked Approval Tray handles confirmations right off the chat bar,
+        // keep the chat thread whisper-quiet with a sleek 1-line status pill instead of bulky cards.
+        if (dockedApprovals && isPendingApprovalTrace(tr)) {
+            const label =
+                tr.tool === "runbook_upsert"
+                    ? `${r.is_update === true ? "Update" : "Create"} “${String(r.title ?? r.slug ?? "Runbook page")}”`
+                    : String(r.summary ?? tr.summary ?? tr.tool.replace(/_/g, " "));
+            cards.push(
+                <HapticTapButton
+                    key={`dock-pend-${idx}`}
+                    scrollSafe
+                    hapticStyle="light"
+                    onClick={() => onOpenApprovalTray?.()}
+                    className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/35 px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)]"
+                >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">{label}</span>
+                    <span className="shrink-0 font-semibold text-[var(--accent)]">Review</span>
+                </HapticTapButton>,
+            );
+            return;
+        }
+
+        // Interactive Runbook Update / Proposal Card (inline when not docked; compact saved pill when already saved!)
         if (tr.tool === "runbook_upsert") {
-            cards.push(<RunbookUpdateCard key={`rb-upsert-${idx}`} trace={tr} onApproved={onApproved} />);
+            if (dockedApprovals && r.ok === true) {
+                const slug = typeof r.slug === "string" && r.slug ? r.slug : "home";
+                const title = typeof r.title === "string" && r.title ? r.title : slug;
+                cards.push(
+                    <Link
+                        key={`rb-saved-${idx}`}
+                        to="/runbook/$slug"
+                        params={{ slug }}
+                        className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--status-ok)]/35 bg-[var(--status-ok-bg)]/40 px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--status-ok)]/60"
+                    >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                        <span className="truncate">Saved to Runbook: {title}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+                    </Link>,
+                );
+                return;
+            }
+            cards.push(
+                <RunbookUpdateCard
+                    key={`rb-upsert-${idx}`}
+                    trace={tr}
+                    messageId={messageId}
+                    traceIndex={idx}
+                    onApproved={onApproved}
+                />,
+            );
             return;
         }
 
         if (tr.status === "pending_approval") {
-            const extPending = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved);
+            const extPending = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved, messageId);
             if (extPending) cards.push(extPending);
             return;
         }
@@ -1882,7 +1866,8 @@ export function AssistantRichCards({
         } else if (tr.tool === "telemetry_summary" && r.ok) {
             cards.push(<TelemetrySummaryCard key={`tel-${idx}`} data={r} />);
         } else if (tr.tool === "task_loop_summary") {
-            cards.push(<TaskWorkflowCard key={`task-loop-${idx}`} data={r} />);
+            // Step-by-step execution waterfall now lives quietly inside Thought disclosure & Turn Activity Graph.
+            return;
         } else if (tr.tool === "list_devices") {
             cards.push(<DeviceInventoryCard key={`inv-${idx}`} data={r} />);
         } else if (tr.tool === "list_household_members") {
@@ -1969,7 +1954,7 @@ export function AssistantRichCards({
                 </button>,
             );
         } else {
-            const extCard = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved);
+            const extCard = renderExtendedToolWidget(tr, idx, onOpenMemory, onApproved, messageId);
             if (extCard) {
                 cards.push(extCard);
             }
@@ -1979,8 +1964,12 @@ export function AssistantRichCards({
     if (cards.length === 0) return null;
     return (
         <div className="space-y-2.5 pt-1">
-            {pendingTraces.length >= 2 && (
-                <BatchApprovePendingBar pendingTraces={pendingTraces} onApproved={onApproved} />
+            {!dockedApprovals && pendingItems.length >= 2 && (
+                <BatchApprovePendingBar
+                    pendingItems={pendingItems}
+                    messageId={messageId}
+                    onApproved={onApproved}
+                />
             )}
             {cards}
         </div>

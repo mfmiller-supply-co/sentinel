@@ -130,6 +130,10 @@ pub struct ExecuteAgentActionRequest {
     pub tool_name: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub trace_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

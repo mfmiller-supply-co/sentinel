@@ -539,6 +539,29 @@ impl AppService {
                 &None,
             )
             .await;
+        if !tool_result_has_error(&out)
+            && let Some(msg_id) = req
+                .message_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && let Ok(Some(msg)) = self.store().get_ai_chat_message(msg_id).await
+            && !msg.tool_calls.is_empty()
+        {
+            let mut traces_val = Value::Array(msg.tool_calls);
+            if apply_approved_tool_result_to_traces(
+                &mut traces_val,
+                &req.tool_name,
+                req.trace_index,
+                &out,
+            ) && let Some(updated_arr) = traces_val.as_array()
+            {
+                let _ = self
+                    .store()
+                    .update_ai_chat_message_tool_calls(msg_id, updated_arr)
+                    .await;
+            }
+        }
         Ok(out)
     }
 
@@ -1997,7 +2020,12 @@ fn assemble_layered_system_prompt(
 }
 
 fn summarize_tool_result(tool: &str, result: &Value) -> String {
-    if let Some(err) = result.get("error").and_then(Value::as_str) {
+    if let Some(err) = result
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return err.chars().take(110).collect();
     }
     if result
@@ -2090,6 +2118,118 @@ fn summarize_tool_result(tool: &str, result: &Value) -> String {
     }
 }
 
+/// Returns true only when a tool payload carries an actual non-null, non-empty error.
+/// Serialized structs containing `"error": null` (e.g. `Option<String>::None`) are NOT errors.
+pub(super) fn tool_result_has_error(result: &Value) -> bool {
+    match result.get("error") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// Persists an approved guarded tool execution result back into a stored assistant message's
+/// `tool_calls` array so approval cards, workflow steps, and guardrail badges immediately reflect
+/// the completed state and never ask for approval twice across reloads.
+pub(super) fn apply_approved_tool_result_to_traces(
+    traces_val: &mut Value,
+    tool_name: &str,
+    trace_index: Option<usize>,
+    executed_result: &Value,
+) -> bool {
+    let Some(arr) = traces_val.as_array_mut() else {
+        return false;
+    };
+
+    let target_idx = trace_index
+        .filter(|&idx| {
+            arr.get(idx).is_some_and(|tr| {
+                tr.get("tool").and_then(Value::as_str) == Some(tool_name)
+                    && (tr.get("status").and_then(Value::as_str) == Some("pending_approval")
+                        || tr
+                            .get("result")
+                            .and_then(|r| r.get("pending_approval"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false))
+            })
+        })
+        .or_else(|| {
+            arr.iter().position(|tr| {
+                tr.get("tool").and_then(Value::as_str) == Some(tool_name)
+                    && (tr.get("status").and_then(Value::as_str) == Some("pending_approval")
+                        || tr
+                            .get("result")
+                            .and_then(|r| r.get("pending_approval"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false))
+            })
+        });
+
+    let Some(idx) = target_idx else {
+        return false;
+    };
+
+    let summary = summarize_tool_result(tool_name, executed_result);
+    if let Some(obj) = arr[idx].as_object_mut() {
+        obj.insert("status".into(), json!("ok"));
+        obj.insert("summary".into(), json!(summary.clone()));
+        obj.insert("result".into(), executed_result.clone());
+    }
+
+    // Update the matching step inside `task_loop_summary` if present.
+    for tr in arr.iter_mut() {
+        if tr.get("tool").and_then(Value::as_str) == Some("task_loop_summary")
+            && let Some(steps) = tr
+                .get_mut("result")
+                .and_then(|r| r.get_mut("steps"))
+                .and_then(Value::as_array_mut)
+            && let Some(step) = steps.iter_mut().find(|s| {
+                s.get("tool").and_then(Value::as_str) == Some(tool_name)
+                    && s.get("status").and_then(Value::as_str) == Some("pending_approval")
+            })
+            && let Some(sobj) = step.as_object_mut()
+        {
+            sobj.insert("status".into(), json!("ok"));
+            sobj.insert("summary".into(), json!(summary.clone()));
+        }
+    }
+
+    // Recompute remaining pending approvals and sync `guardrail_audit`.
+    let remaining_pending = arr
+        .iter()
+        .filter(|tr| {
+            let t = tr.get("tool").and_then(Value::as_str).unwrap_or("");
+            !matches!(
+                t,
+                "memory_modules"
+                    | "knowledge_recall"
+                    | "guardrail_audit"
+                    | "task_loop_summary"
+                    | "thinking_summary"
+            ) && tr.get("status").and_then(Value::as_str) == Some("pending_approval")
+        })
+        .count();
+
+    for tr in arr.iter_mut() {
+        if tr.get("tool").and_then(Value::as_str) == Some("guardrail_audit")
+            && let Some(res) = tr.get_mut("result").and_then(Value::as_object_mut)
+        {
+            let prev_mut = res
+                .get("mutating_succeeded")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            res.insert("mutating_succeeded".into(), json!(prev_mut + 1));
+            res.insert("pending_approvals".into(), json!(remaining_pending));
+            if remaining_pending == 0 {
+                res.insert("verdict".into(), json!("verified_action"));
+            }
+        }
+    }
+
+    true
+}
+
 pub(super) fn build_trace_entry(
     tool: &str,
     args: &Value,
@@ -2100,7 +2240,7 @@ pub(super) fn build_trace_entry(
         .get("pending_approval")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let has_err = result.get("error").is_some();
+    let has_err = tool_result_has_error(result);
     let status = if pending {
         "pending_approval"
     } else if has_err {
@@ -2870,5 +3010,94 @@ async fn stream_reply_naturally(
         };
         emit_stream(stream_tx, AgentStreamEvent::Delta { text: joined });
         tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_result_error_detector_ignores_null_and_empty_error_fields() {
+        assert!(!tool_result_has_error(
+            &json!({ "ok": true, "error": null })
+        ));
+        assert!(!tool_result_has_error(&json!({ "ok": true, "error": "" })));
+        assert!(!tool_result_has_error(
+            &json!({ "ok": true, "error": "   " })
+        ));
+        assert!(!tool_result_has_error(&json!({ "ok": true })));
+        assert!(tool_result_has_error(
+            &json!({ "error": "NAS unavailable" })
+        ));
+        assert!(tool_result_has_error(&json!({ "error": true })));
+
+        let ok_trace = build_trace_entry(
+            "runbook_list",
+            &json!({}),
+            &json!({ "ok": true, "pages": [], "error": null }),
+            4,
+        );
+        assert_eq!(ok_trace.get("status").and_then(Value::as_str), Some("ok"));
+
+        let err_trace = build_trace_entry(
+            "runbook_list",
+            &json!({}),
+            &json!({ "error": "permission denied" }),
+            4,
+        );
+        assert_eq!(
+            err_trace.get("status").and_then(Value::as_str),
+            Some("error")
+        );
+    }
+
+    #[test]
+    fn persists_approved_tool_result_across_trace_workflow_and_guardrail_audit() {
+        let mut traces = json!([
+            {
+                "tool": "runbook_upsert",
+                "status": "pending_approval",
+                "summary": "Update Runbook page",
+                "result": { "pending_approval": true, "tool_name": "runbook_upsert" }
+            },
+            {
+                "tool": "task_loop_summary",
+                "status": "ok",
+                "result": {
+                    "steps": [
+                        { "tool": "runbook_upsert", "status": "pending_approval", "summary": "Update Runbook page" }
+                    ]
+                }
+            },
+            {
+                "tool": "guardrail_audit",
+                "status": "ok",
+                "result": {
+                    "verdict": "approval_required",
+                    "pending_approvals": 1,
+                    "mutating_succeeded": 0
+                }
+            }
+        ]);
+
+        let changed = apply_approved_tool_result_to_traces(
+            &mut traces,
+            "runbook_upsert",
+            Some(0),
+            &json!({
+                "ok": true,
+                "slug": "troubleshooting-playbooks",
+                "title": "Troubleshooting Playbooks",
+                "summary": "Saved Runbook page"
+            }),
+        );
+        assert!(changed);
+        assert_eq!(traces[0]["status"], "ok");
+        assert_eq!(traces[0]["result"]["ok"], true);
+        assert_eq!(traces[1]["result"]["steps"][0]["status"], "ok");
+        assert_eq!(traces[2]["result"]["verdict"], "verified_action");
+        assert_eq!(traces[2]["result"]["pending_approvals"], 0);
+        assert_eq!(traces[2]["result"]["mutating_succeeded"], 1);
     }
 }
