@@ -188,7 +188,9 @@ body {
     }
 
     #root pre code,
-    [role="dialog"] pre code {
+    [role="dialog"] pre code,
+    #root table code,
+    [role="dialog"] table code {
         overflow-wrap: normal;
     }
 

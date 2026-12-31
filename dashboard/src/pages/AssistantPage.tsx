@@ -499,6 +499,42 @@ function groupChatSessions(list: AiChatSession[]): Array<{ label: string; items:
     ].filter((g) => g.items.length > 0);
 }
 
+async function maybeOptimizeImageForChat(file: File): Promise<File> {
+    if (
+        typeof window === "undefined" ||
+        !file.type.startsWith("image/") ||
+        file.type === "image/gif" ||
+        file.size <= 3_500_000
+    ) {
+        return file;
+    }
+    try {
+        const bitmap = await createImageBitmap(file);
+        const maxSide = 2048;
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+            bitmap.close();
+            return file;
+        }
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        bitmap.close();
+        const blob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob((b) => resolve(b), "image/jpeg", 0.86),
+        );
+        if (!blob || blob.size >= file.size) return file;
+        const nextName = file.name.replace(/\.[^.]+$/, ".jpg");
+        return new File([blob], nextName, { type: "image/jpeg" });
+    } catch {
+        return file;
+    }
+}
+
 export function AssistantPage() {
     const qc = useQueryClient();
     const mobilePrefs = useMobilePrefs();
@@ -542,7 +578,7 @@ export function AssistantPage() {
     const recTimerRef = useRef<number | null>(null);
     const holdStartRef = useRef<number>(0);
     const holdAutoSendRef = useRef<boolean>(false);
-    const chatSwipeRef = useRef<{ startY: number } | null>(null);
+    const chatSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
     const mediaRecordSupported =
@@ -695,7 +731,8 @@ export function AssistantPage() {
         setIsUploadingFile(true);
         try {
             for (const f of list) {
-                const uploaded = await api.uploadAiChatFile(f);
+                const optimized = await maybeOptimizeImageForChat(f);
+                const uploaded = await api.uploadAiChatFile(optimized);
                 setUploadedFiles((prev) =>
                     prev.some((x) => x.upload_id === uploaded.upload_id) ? prev : [...prev, uploaded],
                 );
@@ -1643,14 +1680,24 @@ export function AssistantPage() {
                         }}
                         onTouchStart={(e) => {
                             if (e.touches.length === 1 && e.touches[0]) {
-                                chatSwipeRef.current = { startY: e.touches[0].clientY };
+                                chatSwipeRef.current = {
+                                    startX: e.touches[0].clientX,
+                                    startY: e.touches[0].clientY,
+                                };
                             }
                         }}
                         onTouchMove={(e) => {
                             const s = chatSwipeRef.current;
                             if (!s || e.touches.length !== 1 || !e.touches[0]) return;
-                            // iMessage-style swipe-down dismisses mobile keyboard effortlessly
-                            if (e.touches[0].clientY - s.startY > 42) {
+                            const dx = Math.abs(e.touches[0].clientX - s.startX);
+                            const dy = e.touches[0].clientY - s.startY;
+                            // Do not interfere with horizontal swipes (e.g. wide markdown tables)
+                            if (dx > 16 && dx >= Math.abs(dy)) {
+                                chatSwipeRef.current = null;
+                                return;
+                            }
+                            // iMessage-style vertical swipe-down dismisses mobile keyboard effortlessly
+                            if (dy > 42 && dy > dx * 1.4) {
                                 chatSwipeRef.current = null;
                                 dismissMobileKeyboard();
                             }

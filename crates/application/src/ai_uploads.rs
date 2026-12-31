@@ -26,7 +26,28 @@ use sentinel_core::{ActorContext, DomainError, DomainResult, HouseAsset, Permiss
 use crate::service::AppService;
 
 const MAX_CHAT_UPLOAD_BYTES: usize = 25 * 1024 * 1024; // 25 MiB (PDFs + high-res photos)
-pub const MAX_INLINE_VISION_BYTES: usize = 6 * 1024 * 1024; // 6 MiB inline base64 cap for LLM vision
+pub const MAX_INLINE_VISION_BYTES: usize = 12 * 1024 * 1024; // 12 MiB inline base64 cap for LLM vision
+
+/// Extracts `upload_id` values for any `[[upload:image|<id>|<name>]]` markers embedded in recent chat messages.
+pub fn extract_image_upload_ids(content: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find("[[upload:image|") {
+        let after = &rest[start + "[[upload:image|".len()..];
+        if let Some(end) = after.find("]]") {
+            let inner = &after[..end];
+            if let Some(id) = inner.split('|').next()
+                && validate_upload_id(id).is_ok()
+            {
+                ids.push(id.to_string());
+            }
+            rest = &after[end + 2..];
+        } else {
+            break;
+        }
+    }
+    ids
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ChatUploadMeta {
@@ -725,5 +746,17 @@ mod tests {
             Some(("pdf".to_string(), "application/pdf".to_string()))
         );
         assert!(classify_upload_kind("payload.exe", "application/x-msdownload").is_err());
+    }
+
+    #[test]
+    fn extracts_image_upload_ids_from_chat_markers() {
+        let content = "Check this error\n[[upload:image|cup-019b1234-5678-7000-8000-abcdef123456|photo.png]]\n[[upload:pdf|cup-019b1234-5678-7000-8000-abcdef123457|manual.pdf]]\n[[upload:image|../bad|evil.png]]\n[[upload:image|cup-019b1234-5678-7000-8000-abcdef123458|second.jpg]]";
+        assert_eq!(
+            extract_image_upload_ids(content),
+            vec![
+                "cup-019b1234-5678-7000-8000-abcdef123456".to_string(),
+                "cup-019b1234-5678-7000-8000-abcdef123458".to_string(),
+            ]
+        );
     }
 }

@@ -349,7 +349,7 @@ function renderLinkNode(label: string, href: string, key: string): ReactNode {
     return <span key={key}>{label}</span>;
 }
 
-function renderInline(raw: string): ReactNode[] {
+function renderInline(raw: string, inTable = false): ReactNode[] {
     const out: ReactNode[] = [];
     // Order matters: inline code -> <kbd> -> markdown links -> bare https:// URLs -> bold -> strike -> italic
     const rx =
@@ -362,12 +362,18 @@ function renderInline(raw: string): ReactNode[] {
         if (m.index > last) out.push(raw.slice(last, m.index));
 
         if (m[1] !== undefined) {
+            const codeText = m[1];
+            const codeWrapClass = inTable
+                ? codeText.length <= 36 && !codeText.includes(" ")
+                    ? "whitespace-nowrap"
+                    : "break-words"
+                : "";
             out.push(
                 <code
                     key={`c-${idx++}`}
-                    className="rounded-md border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/90 px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--accent)]"
+                    className={`rounded-md border border-[var(--border-subtle)]/75 bg-[var(--bg-subtle)]/90 px-1.5 py-0.5 font-mono text-[0.85em] text-[var(--accent)] ${codeWrapClass}`}
                 >
-                    {m[1]}
+                    {codeText}
                 </code>,
             );
         } else if (m[2] !== undefined) {
@@ -388,7 +394,7 @@ function renderInline(raw: string): ReactNode[] {
         } else if (m[6] !== undefined) {
             out.push(
                 <strong key={`b-${idx++}`} className="font-semibold text-[var(--text-primary)]">
-                    {renderInline(m[6])}
+                    {renderInline(m[6], inTable)}
                 </strong>,
             );
         } else if (m[7] !== undefined) {
@@ -582,6 +588,122 @@ function parseMarkdownBlocks(raw: string): Block[] {
     return blocks;
 }
 
+function MarkdownTable({ headers, rows }: { headers: string[]; rows: string[][] }) {
+    const [copied, setCopied] = useState(false);
+
+    // Classify each column: compact/identifier/numeric columns stay single-line so tables scroll
+    // horizontally instead of crushing service names or hostnames character-by-character.
+    const colKinds = headers.map((hdr, ci) => {
+        const lowerHdr = hdr.toLowerCase();
+        const isProseHeader =
+            /description|summary|detail|notes|reason|action|message|explanation|issue|finding/.test(lowerHdr);
+        let maxLen = hdr.length;
+        let hasMultiWordSentence = false;
+        for (const row of rows) {
+            const raw = (row[ci] ?? "").replace(/[`*_~]/g, "").trim();
+            if (raw.length > maxLen) maxLen = raw.length;
+            if (raw.length > 34 && raw.split(/\s+/).length >= 5) {
+                hasMultiWordSentence = true;
+            }
+        }
+        if (isProseHeader || hasMultiWordSentence || maxLen > 44) {
+            return "prose" as const;
+        }
+        if (/count|port|cpu|ram|mem|latency|ms|%|pct|uptime|vmid|vlan|watts|temp|score|days/.test(lowerHdr)) {
+            return "metric" as const;
+        }
+        return "compact" as const;
+    });
+
+    const handleCopyTable = () => {
+        if (typeof navigator === "undefined" || !navigator.clipboard) return;
+        const tsv = [
+            headers.join("\t"),
+            ...rows.map((r) => headers.map((_, ci) => (r[ci] ?? "").replace(/[`*_~]/g, "")).join("\t")),
+        ].join("\n");
+        void navigator.clipboard.writeText(tsv).then(() => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1600);
+        });
+    };
+
+    return (
+        <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xs">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/70 px-3 py-1.5">
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider tabular-nums text-[var(--text-muted)]">
+                    {rows.length} {rows.length === 1 ? "row" : "rows"}
+                    <span className="ml-1.5 font-sans font-normal normal-case tracking-normal opacity-80 sm:hidden">
+                        · Swipe horizontally →
+                    </span>
+                </span>
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="light"
+                    onClick={handleCopyTable}
+                    ariaLabel={copied ? "Copied table" : "Copy table"}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95"
+                >
+                    {copied ? (
+                        <>
+                            <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                            <span className="text-[var(--status-ok)]">Copied</span>
+                        </>
+                    ) : (
+                        <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copy</span>
+                        </>
+                    )}
+                </HapticTapButton>
+            </div>
+            <div
+                className="w-full overflow-x-auto overscroll-x-contain"
+                style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-x pan-y" }}
+            >
+                <table className="w-max min-w-full border-collapse text-left text-[12.5px]">
+                    <thead>
+                        <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55">
+                            {headers.map((h, hi) => (
+                                <th
+                                    key={hi}
+                                    className={`whitespace-nowrap px-3 py-2 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] ${
+                                        colKinds[hi] === "metric" ? "text-right" : ""
+                                    }`}
+                                >
+                                    {renderInline(h, true)}
+                                </th>
+                            ))}
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]/65">
+                        {rows.map((row, ri) => (
+                            <tr key={ri} className="transition-colors hover:bg-[var(--bg-hover)]/40">
+                                {headers.map((_, ci) => {
+                                    const kind = colKinds[ci];
+                                    const cellCls =
+                                        kind === "prose"
+                                            ? "min-w-[230px] max-w-[360px] whitespace-normal leading-[1.55]"
+                                            : kind === "metric"
+                                              ? "whitespace-nowrap text-right font-mono text-[12px] font-medium text-[var(--text-primary)]"
+                                              : "whitespace-nowrap font-medium text-[var(--text-primary)]";
+                                    return (
+                                        <td
+                                            key={ci}
+                                            className={`px-3 py-2.5 align-top tabular-nums text-[var(--text-secondary)] ${cellCls}`}
+                                        >
+                                            {renderInline(row[ci] ?? "", true)}
+                                        </td>
+                                    );
+                                })}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    );
+}
+
 /**
  * Rich Markdown renderer for Sentinel AI chat across AssistantPage, DesktopAiChatDock,
  * and HomeAgentInlineBar. Supports semantic syntax-highlighted code blocks with haptic Copy,
@@ -606,44 +728,7 @@ export function AgentMarkdownMessage({ text, compact = false }: { text: string; 
                     );
                 }
                 if (b.kind === "table") {
-                    return (
-                        <div
-                            key={idx}
-                            className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                        >
-                            <table className="w-full border-collapse text-left text-[12px]">
-                                <thead>
-                                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70">
-                                        {b.headers.map((h, hi) => (
-                                            <th
-                                                key={hi}
-                                                className="whitespace-nowrap px-3 py-2 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-                                            >
-                                                {renderInline(h)}
-                                            </th>
-                                        ))}
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--border-subtle)]/65">
-                                    {b.rows.map((row, ri) => (
-                                        <tr
-                                            key={ri}
-                                            className="transition-colors hover:bg-[var(--bg-hover)]/40"
-                                        >
-                                            {b.headers.map((_, ci) => (
-                                                <td
-                                                    key={ci}
-                                                    className="px-3 py-2 align-top tabular-nums text-[var(--text-secondary)]"
-                                                >
-                                                    {renderInline(row[ci] ?? "")}
-                                                </td>
-                                            ))}
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    );
+                    return <MarkdownTable key={idx} headers={b.headers} rows={b.rows} />;
                 }
                 if (b.kind === "heading") {
                     const cls =

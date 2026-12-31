@@ -172,6 +172,28 @@ impl AppService {
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
 
+        // Follow-up visual memory: if the user sends a follow-up question without a new upload,
+        // carry forward the most recent uploaded image from the last 2 user turns so Sentinel can
+        // keep visually inspecting the same screenshot or photo across turns!
+        let mut vision_attachments = attachments.clone();
+        if vision_attachments.is_empty() {
+            let recent_img_id = history
+                .iter()
+                .rev()
+                .filter(|m| m.role == "user")
+                .take(2)
+                .find_map(|m| {
+                    crate::ai_uploads::extract_image_upload_ids(&m.content)
+                        .into_iter()
+                        .last()
+                });
+            if let Some(img_id) = recent_img_id
+                && let Ok(att) = self.read_chat_upload(actor, &img_id).await
+            {
+                vision_attachments.push(att);
+            }
+        }
+
         let user_msg = self
             .store()
             .append_ai_chat_message(
@@ -227,7 +249,7 @@ impl AppService {
         let model_cache_key = format!("{}:{}", rt.provider, rt.chat_model);
         let semantic_hit = if !task_mode
             && pinned_modules.is_empty()
-            && attachments.is_empty()
+            && vision_attachments.is_empty()
             && rt.provider != "local"
         {
             self.lookup_semantic_response_cache(
@@ -277,7 +299,7 @@ impl AppService {
                     rolling_summary.as_deref(),
                     &history,
                     trimmed,
-                    &attachments,
+                    &vision_attachments,
                     task_mode,
                     turn_started,
                     &mut thought_log,
