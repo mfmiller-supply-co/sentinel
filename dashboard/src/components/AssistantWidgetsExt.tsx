@@ -2361,6 +2361,7 @@ export function LiveTaskPlanCard({
  * quietly with 1-tap "Ask Sentinel".
  */
 export function AssistantLivePulseBar({ onInvestigate }: { onInvestigate: (prompt: string) => void }) {
+    const qc = useQueryClient();
     const [pulse, setPulse] = useState<{
         id: string;
         label: string;
@@ -2369,21 +2370,45 @@ export function AssistantLivePulseBar({ onInvestigate }: { onInvestigate: (promp
     } | null>(null);
 
     useEffect(() => {
+        const formatSmartLabel = (raw: string): string | null => {
+            const norm = raw.trim().toLowerCase();
+            if (norm === "person") return "Person spotted";
+            if (norm === "package") return "Package spotted";
+            if (norm === "vehicle") return "Vehicle spotted";
+            if (norm === "animal") return "Animal spotted";
+            if (norm === "face") return "Face recognized";
+            if (norm === "license_plate" || norm === "licenseplate") return "License plate spotted";
+            return null;
+        };
+
+        const resolveResourceName = (resourceId?: string): string => {
+            if (!resourceId) return "";
+            const cached = qc.getQueryData<Array<{ id?: string; name?: string; label?: string }>>([
+                "resources",
+            ]);
+            if (!Array.isArray(cached)) return "";
+            const match = cached.find((r) => r.id === resourceId);
+            if (!match) return "";
+            return (match.name || match.label || "").trim();
+        };
+
         const handler = (ev: Event) => {
             const detail = (
-                ev as CustomEvent<{ id?: string; event_type?: string; payload?: Record<string, unknown> }>
+                ev as CustomEvent<{
+                    id?: string;
+                    event_type?: string;
+                    resource_id?: string;
+                    payload?: Record<string, unknown>;
+                }>
             ).detail;
             if (!detail || !detail.event_type) return;
             const et = detail.event_type;
             const p = detail.payload ?? {};
             const name =
-                typeof p.name === "string"
-                    ? p.name
-                    : typeof p.label === "string"
-                      ? p.label
-                      : typeof p.camera_name === "string"
-                        ? p.camera_name
-                        : "";
+                (typeof p.camera_name === "string" && p.camera_name.trim()) ||
+                (typeof p.name === "string" && p.name.trim()) ||
+                (typeof p.label === "string" && p.label.trim()) ||
+                resolveResourceName(detail.resource_id);
             if (et === "uptime.monitor.down") {
                 setPulse({
                     id: detail.id ?? String(Date.now()),
@@ -2401,16 +2426,22 @@ export function AssistantLivePulseBar({ onInvestigate }: { onInvestigate: (promp
             } else if (et === "doorbell.ring") {
                 setPulse({
                     id: detail.id ?? String(Date.now()),
-                    label: "Doorbell ring detected",
+                    label: name ? `Doorbell ring · ${name}` : "Doorbell ring detected",
                     prompt: "Check the front door camera live and tell me who is at the door.",
                     tone: "info",
                 });
             } else if (et === "smart.detected") {
-                const det = typeof p.detection_type === "string" ? p.detection_type : "activity";
+                const rawDet =
+                    (typeof p.smart_type === "string" && p.smart_type) ||
+                    (typeof p.detection_type === "string" && p.detection_type) ||
+                    (typeof p.object_type === "string" && p.object_type) ||
+                    "";
+                const heading = formatSmartLabel(rawDet);
+                if (!heading) return;
                 setPulse({
                     id: detail.id ?? String(Date.now()),
-                    label: `${det} spotted${name ? ` · ${name}` : ""}`,
-                    prompt: `Check the latest ${name || "camera"} detection and summarize what happened.`,
+                    label: name ? `${heading} · ${name}` : heading,
+                    prompt: `Check the latest ${name || "camera"} ${rawDet.toLowerCase()} detection and summarize what happened.`,
                     tone: "info",
                 });
             } else if (et === "ai.timer.fired") {
@@ -2431,7 +2462,14 @@ export function AssistantLivePulseBar({ onInvestigate }: { onInvestigate: (promp
         };
         window.addEventListener("sentinel:live-event", handler);
         return () => window.removeEventListener("sentinel:live-event", handler);
-    }, []);
+    }, [qc]);
+
+    // Auto-clear non-critical live pulses after 25s so stale detections never linger
+    useEffect(() => {
+        if (!pulse || pulse.tone === "warn") return;
+        const timer = window.setTimeout(() => setPulse(null), 25_000);
+        return () => window.clearTimeout(timer);
+    }, [pulse]);
 
     if (!pulse) return null;
 

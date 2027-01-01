@@ -5,6 +5,7 @@ import {
     AlertTriangle,
     BellRing,
     Check,
+    CheckCheck,
     CheckCircle2,
     FileDiff,
     MessageSquare,
@@ -70,6 +71,19 @@ export function AssistantTriageDrawer({
             void qc.invalidateQueries({ queryKey: ["ai-triage-briefs"] });
         },
         onError: () => toast.err("Could not update triage brief"),
+    });
+
+    const ackAllMut = useMutation({
+        mutationFn: async (ids: string[]) => {
+            await Promise.all(ids.map((id) => aiKnowledgeApi.updateTriageBriefStatus(id, "acknowledged")));
+            return ids.length;
+        },
+        onSuccess: (count) => {
+            hapticTap("success");
+            toast.ok(`Acknowledged ${count} triage brief${count === 1 ? "" : "s"}`);
+            void qc.invalidateQueries({ queryKey: ["ai-triage-briefs"] });
+        },
+        onError: () => toast.err("Could not acknowledge all triage briefs"),
     });
 
     const promoteMut = useMutation({
@@ -438,29 +452,42 @@ export function AssistantTriageDrawer({
                                         <X className="h-4 w-4" />
                                     </button>
                                 </div>
-                                <div className="flex gap-1.5 px-4 pb-2.5">
-                                    <HapticTapButton
-                                        hapticStyle="light"
-                                        onClick={() => setTab("briefs")}
-                                        className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
-                                            tab === "briefs"
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        Triage Briefs ({openBriefs.length})
-                                    </HapticTapButton>
-                                    <HapticTapButton
-                                        hapticStyle="light"
-                                        onClick={() => setTab("revisions")}
-                                        className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
-                                            tab === "revisions"
-                                                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
-                                                : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                    >
-                                        Runbook Patches ({pendingRevisions.length})
-                                    </HapticTapButton>
+                                <div className="flex items-center justify-between gap-2 px-4 pb-2.5">
+                                    <div className="flex gap-1.5">
+                                        <HapticTapButton
+                                            hapticStyle="light"
+                                            onClick={() => setTab("briefs")}
+                                            className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                                                tab === "briefs"
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            Triage Briefs ({openBriefs.length})
+                                        </HapticTapButton>
+                                        <HapticTapButton
+                                            hapticStyle="light"
+                                            onClick={() => setTab("revisions")}
+                                            className={`cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                                                tab === "revisions"
+                                                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                                                    : "bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                            }`}
+                                        >
+                                            Runbook Patches ({pendingRevisions.length})
+                                        </HapticTapButton>
+                                    </div>
+                                    {tab === "briefs" && openBriefs.length > 1 && (
+                                        <HapticTapButton
+                                            hapticStyle="light"
+                                            disabled={ackAllMut.isPending}
+                                            onClick={() => ackAllMut.mutate(openBriefs.map((b) => b.id))}
+                                            className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] disabled:opacity-50"
+                                        >
+                                            <CheckCheck className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                                            <span>{ackAllMut.isPending ? "Clearing…" : "Ack All"}</span>
+                                        </HapticTapButton>
+                                    )}
                                 </div>
                             </div>
                             <div

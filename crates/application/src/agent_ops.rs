@@ -38,8 +38,14 @@ use crate::pwa_service::PushNotificationPayload;
 pub const DEFAULT_PENDING_ACTION_TTL_SECS: i64 = 900; // 15 minutes
 pub const QUARANTINE_INCIDENT_TTL_HOURS: i64 = 72;
 pub const TRIAGE_COOLDOWN_MINUTES: i64 = 30;
+pub const LOKI_TRIAGE_COOLDOWN_MINUTES: i64 = 120;
 pub const TRIAGE_MAX_DAILY_RUNS: i64 = 24;
 pub const UPS_CRITICAL_BATTERY_PCT: f64 = 35.0;
+pub const PROACTIVE_LOKI_SPIKE_RATIO: f64 = 8.0;
+pub const PROACTIVE_LOKI_SPIKE_MIN_LINES: f64 = 250.0;
+pub const PROACTIVE_LOKI_COLD_MIN_LINES: f64 = 400.0;
+pub const PROACTIVE_LOKI_CRITICAL_LINES: f64 = 600.0;
+pub const PROACTIVE_LOKI_CRITICAL_RATIO: f64 = 15.0;
 
 /// Deterministic UPS / inverter power-alert threshold evaluator.
 /// Hard-coded in Rust so no RAG chunk or incident note can ever suppress a real power alert.
@@ -713,6 +719,63 @@ pub fn evaluate_loki_volume_spikes(
         .collect();
     let top_streams: Vec<LokiVolumeStreamAnomaly> = all.into_iter().take(12).collect();
     (anomalies, top_streams)
+}
+
+/// Filters Loki volume anomalies for proactive autonomous triage so low-volume
+/// idle restarts (e.g. 80 lines vs 0.8 baseline) or routine service restarts do
+/// not flood the Operator Triage drawer, while true crash-loop storms escalate cleanly.
+#[must_use]
+pub fn select_proactive_loki_triage_candidate(
+    anomalies: &[LokiVolumeStreamAnomaly],
+) -> Option<(&LokiVolumeStreamAnomaly, &'static str)> {
+    let lead = anomalies.iter().find(|a| {
+        a.spike_ratio >= PROACTIVE_LOKI_SPIKE_RATIO
+            && ((a.current_15m >= PROACTIVE_LOKI_SPIKE_MIN_LINES && a.baseline_15m_avg >= 2.0)
+                || a.current_15m >= PROACTIVE_LOKI_COLD_MIN_LINES)
+    })?;
+    let severity = if lead.current_15m >= PROACTIVE_LOKI_CRITICAL_LINES
+        && lead.spike_ratio >= PROACTIVE_LOKI_CRITICAL_RATIO
+    {
+        "critical"
+    } else {
+        "warning"
+    };
+    Some((lead, severity))
+}
+
+/// Formats authoritative Runbook RAG hits for triage briefs, deduplicating repeated
+/// chunks from the same Runbook page so identical titles never appear multiple times.
+#[must_use]
+pub fn format_authoritative_runbook_refs(
+    hits: &[crate::ai_vector::VectorSearchHit],
+    max_refs: usize,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut refs = Vec::new();
+    for h in hits {
+        let key = if !h.source_id.trim().is_empty() {
+            h.source_id.trim().to_ascii_lowercase()
+        } else {
+            h.title.trim().to_ascii_lowercase()
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        let section = h.section.trim();
+        let show_section = !section.is_empty()
+            && !section.eq_ignore_ascii_case(h.title.trim())
+            && !section.eq_ignore_ascii_case("general")
+            && !section.eq_ignore_ascii_case("overview");
+        if show_section {
+            refs.push(format!("{} — {} ({}%)", h.title, section, h.relevance_pct));
+        } else {
+            refs.push(format!("{} ({}%)", h.title, h.relevance_pct));
+        }
+        if refs.len() >= max_refs {
+            break;
+        }
+    }
+    refs
 }
 
 // ── AppService Closed-Loop Agent Operations ──────────────────────────────────
@@ -2129,12 +2192,17 @@ impl AppService {
     ) -> Option<AiTriageBriefRecord> {
         let now = Utc::now();
 
-        // 1. Per-trigger cooldown guard (30 minutes)
+        // 1. Per-trigger cooldown guard (120m for Loki spikes, 30m for uptime/UPS/other triggers)
+        let cooldown_minutes = if trigger_kind == "loki_spike" {
+            LOKI_TRIAGE_COOLDOWN_MINUTES
+        } else {
+            TRIAGE_COOLDOWN_MINUTES
+        };
         if let Ok(Some(prev)) = self
             .store()
             .latest_triage_brief_for_trigger(trigger_key)
             .await
-            && (now - prev.created_at) < ChronoDuration::minutes(TRIAGE_COOLDOWN_MINUTES)
+            && (now - prev.created_at) < ChronoDuration::minutes(cooldown_minutes)
         {
             return None;
         }
@@ -2156,13 +2224,17 @@ impl AppService {
         let (uptime_res, telemetry_res, loki_anom, rag_hits) = tokio::join!(
             self.get_uptime_summary(&sys_actor),
             self.telemetry_summary_json(&sys_actor),
-            self.query_loki_log_volume_anomalies(&sys_actor, Some(15), Some(5.0)),
+            self.query_loki_log_volume_anomalies(
+                &sys_actor,
+                Some(15),
+                Some(PROACTIVE_LOKI_SPIKE_RATIO),
+            ),
             self.semantic_search_knowledge(
                 sys_actor.actor_id,
                 &rag_query,
                 Some(vec!["runbook".into(), "infra".into()]),
                 None,
-                3
+                6
             )
         );
 
@@ -2238,11 +2310,8 @@ impl AppService {
 
         if let Ok(raw_rag_hits) = rag_hits {
             let trusted_hits = filter_trusted_rag_hits(raw_rag_hits, true);
-            if !trusted_hits.is_empty() {
-                let refs: Vec<String> = trusted_hits
-                    .iter()
-                    .map(|h| format!("{} ({}%)", h.title, h.relevance_pct))
-                    .collect();
+            let refs = format_authoritative_runbook_refs(&trusted_hits, 3);
+            if !refs.is_empty() {
                 findings.push(json!({
                     "source": "runbook",
                     "label": "Authoritative Runbook References",
@@ -2330,21 +2399,18 @@ impl AppService {
             }
         }
 
-        // 2. Check Loki log-volume >5x spikes
+        // 2. Check Loki log-volume spikes (high-signal threshold to avoid deploy/idle restart noise)
         let loki = self
-            .query_loki_log_volume_anomalies(&sys_actor, Some(15), Some(5.0))
+            .query_loki_log_volume_anomalies(&sys_actor, Some(15), Some(PROACTIVE_LOKI_SPIKE_RATIO))
             .await;
-        if loki.ok && !loki.anomalies.is_empty() {
-            let lead = &loki.anomalies[0];
+        if loki.ok
+            && let Some((lead, severity)) = select_proactive_loki_triage_candidate(&loki.anomalies)
+        {
             let _ = self
                 .run_autonomous_triage(
                     &format!("loki_spike:{}:{}", lead.host, lead.unit),
                     "loki_spike",
-                    if lead.spike_ratio >= 10.0 {
-                        "critical"
-                    } else {
-                        "warning"
-                    },
+                    severity,
                     &format!("Log spike on {} / {}", lead.host, lead.unit),
                     &loki.summary,
                 )
@@ -4173,6 +4239,81 @@ mod tests {
         assert_eq!(anomalies[0].unit, "app.service");
         assert!(anomalies[0].spike_ratio >= 12.0);
         assert_eq!(top.len(), 2);
+    }
+
+    #[test]
+    fn proactive_loki_triage_filters_low_volume_and_deduplicates_runbook_refs() {
+        let low_idle = LokiVolumeStreamAnomaly {
+            host: "node-a".into(),
+            job: "systemd_journal".into(),
+            unit: "worker.service".into(),
+            current_15m: 82.0,
+            baseline_15m_avg: 0.8,
+            spike_ratio: 109.3,
+            is_spike: true,
+        };
+        assert!(select_proactive_loki_triage_candidate(&[low_idle]).is_none());
+
+        let warn_burst = LokiVolumeStreamAnomaly {
+            host: "node-a".into(),
+            job: "systemd_journal".into(),
+            unit: "app.service".into(),
+            current_15m: 326.0,
+            baseline_15m_avg: 17.8,
+            spike_ratio: 18.4,
+            is_spike: true,
+        };
+        assert_eq!(
+            select_proactive_loki_triage_candidate(&[warn_burst]).map(|(_, sev)| sev),
+            Some("warning")
+        );
+
+        let crit_storm = LokiVolumeStreamAnomaly {
+            host: "node-a".into(),
+            job: "systemd_journal".into(),
+            unit: "app.service".into(),
+            current_15m: 780.0,
+            baseline_15m_avg: 18.0,
+            spike_ratio: 43.3,
+            is_spike: true,
+        };
+        assert_eq!(
+            select_proactive_loki_triage_candidate(&[crit_storm]).map(|(_, sev)| sev),
+            Some("critical")
+        );
+
+        let mk_hit = |source_id: &str, title: &str, section: &str, pct: u8| {
+            crate::ai_vector::VectorSearchHit {
+                id: format!("{source_id}-{pct}"),
+                source_kind: "runbook".into(),
+                source_id: source_id.into(),
+                title: title.into(),
+                section: section.into(),
+                snippet: String::new(),
+                score: f64::from(pct) / 100.0,
+                relevance_pct: pct,
+                vec_score: 0.8,
+                lex_score: 0.5,
+                route: None,
+                trust_tier: TRUST_AUTHORITATIVE_MANUAL.into(),
+                provenance: "git".into(),
+                updated_at: Utc::now(),
+            }
+        };
+        let hits = vec![
+            mk_hit("04-obs.md", "Observability & Logs", "Loki Queries", 85),
+            mk_hit("04-obs.md", "Observability & Logs", "Alerting", 84),
+            mk_hit("04-obs.md", "Observability & Logs", "Dashboards", 80),
+            mk_hit("07-play.md", "Troubleshooting Playbooks", "Overview", 76),
+        ];
+        let refs = format_authoritative_runbook_refs(&hits, 3);
+        assert_eq!(
+            refs,
+            vec![
+                "Observability & Logs — Loki Queries (85%)".to_string(),
+                "Troubleshooting Playbooks (76%)".to_string(),
+            ]
+        );
     }
 
     #[test]
