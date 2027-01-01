@@ -4,11 +4,11 @@ use base64::Engine;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use sentinel_core::{ActorContext, DomainError, DomainResult};
+use sentinel_core::{ActorContext, AppContextPayload, DomainError, DomainResult, PermissionScope};
 use sentinel_storage::{AiChatMessageRecord, AiMemoryRecord};
 
 use crate::AppService;
-use crate::ai_memory::AgentStreamEvent;
+use crate::ai_memory::{AgentStreamEvent, MemoryBankCitation};
 
 use super::types::{AgentChatTurnResponse, EffectiveModelRuntime, ExecuteAgentActionRequest};
 use super::{ai_http_client, emit_stream, human_tool_label};
@@ -26,8 +26,9 @@ impl AppService {
         pinned_modules: &[String],
         task_mode: bool,
         attachment_ids: &[String],
+        app_context: Option<&AppContextPayload>,
     ) -> DomainResult<AgentChatTurnResponse> {
-        self.run_agent_chat_turn_internal(
+        Box::pin(self.run_agent_chat_turn_internal(
             actor,
             session_id,
             user_text,
@@ -35,8 +36,9 @@ impl AppService {
             pinned_modules,
             task_mode,
             attachment_ids,
+            app_context,
             None,
-        )
+        ))
         .await
     }
 
@@ -50,20 +52,21 @@ impl AppService {
         pinned_modules: &[String],
         task_mode: bool,
         attachment_ids: &[String],
+        app_context: Option<&AppContextPayload>,
         stream_tx: mpsc::UnboundedSender<AgentStreamEvent>,
     ) {
-        match self
-            .run_agent_chat_turn_internal(
-                actor,
-                session_id,
-                user_text,
-                profile_id,
-                pinned_modules,
-                task_mode,
-                attachment_ids,
-                Some(stream_tx.clone()),
-            )
-            .await
+        match Box::pin(self.run_agent_chat_turn_internal(
+            actor,
+            session_id,
+            user_text,
+            profile_id,
+            pinned_modules,
+            task_mode,
+            attachment_ids,
+            app_context,
+            Some(stream_tx.clone()),
+        ))
+        .await
         {
             Ok(response) => {
                 let _ = stream_tx.send(AgentStreamEvent::Done { response });
@@ -86,6 +89,7 @@ impl AppService {
         pinned_modules: &[String],
         task_mode: bool,
         attachment_ids: &[String],
+        app_context: Option<&AppContextPayload>,
         stream_tx: Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> DomainResult<AgentChatTurnResponse> {
         let attachments = if attachment_ids.is_empty() {
@@ -219,8 +223,21 @@ impl AppService {
         let stripped_ctx = super::strip_page_context_prefix(trimmed);
         let (focus_mode, clean_query_for_rag) = extract_focus_directive(stripped_ctx);
         let effective_task_mode = task_mode || focus_mode == Some("deep");
+        let sanitized_ctx = app_context.map(AppContextPayload::sanitized);
+        let mb_scope = if actor.scopes.contains(&PermissionScope::Admin) {
+            None
+        } else {
+            Some(format!("actor:{}", actor.actor_id))
+        };
 
-        let (memories_res, resolved_modules, auto_rag_res, rolling_summary_res, mut rt) = tokio::join!(
+        let (
+            memories_res,
+            resolved_modules,
+            auto_rag_res,
+            mb_assemble_res,
+            rolling_summary_res,
+            mut rt,
+        ) = tokio::join!(
             self.store().list_ai_memories(Some(actor.actor_id), 45),
             self.resolve_active_memory_modules(actor, clean_query_for_rag, pinned_modules),
             self.semantic_search_knowledge(
@@ -230,6 +247,12 @@ impl AppService {
                 Some(&session.id),
                 5,
             ),
+            Box::pin(self.memory_bank().assemble(
+                clean_query_for_rag,
+                sanitized_ctx.as_ref(),
+                mb_scope.as_deref(),
+                1100,
+            )),
             self.store().get_ai_chat_summary(session.id.clone()),
             self.resolve_runtime_for_turn(
                 profile_id,
@@ -267,6 +290,49 @@ impl AppService {
         let memories = memories_res.unwrap_or_default();
         let auto_rag_hits = auto_rag_res.unwrap_or_default();
         let rolling_summary = rolling_summary_res.ok().flatten().map(|s| s.summary);
+
+        let (mb_dossier, mb_memories_count, mb_pointers_count, mb_source, mb_citations) =
+            match mb_assemble_res {
+                Ok((resp, source)) => {
+                    let citations: Vec<MemoryBankCitation> = resp
+                        .items
+                        .iter()
+                        .map(|c| MemoryBankCitation {
+                            id: c.id.clone(),
+                            title: c.title.clone(),
+                            kind: c.kind.as_str().to_string(),
+                            trust_tier: c.trust_tier.as_str().to_string(),
+                            rel_path: c.rel_path.clone(),
+                            pointer_uri: c.pointer_uri.clone(),
+                            score: c.score,
+                        })
+                        .collect();
+                    let m_count = resp.items.len();
+                    let p_count = resp.pointers.len();
+                    let dossier = if m_count > 0 || p_count > 0 {
+                        Some(resp.dossier)
+                    } else {
+                        None
+                    };
+                    (dossier, m_count, p_count, source, citations)
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "memory bank pre-turn assemble failed; continuing without dossier");
+                    (None, 0, 0, "embedded".to_string(), Vec::new())
+                }
+            };
+
+        if mb_memories_count > 0 || mb_pointers_count > 0 {
+            emit_stream(
+                &stream_tx,
+                AgentStreamEvent::MemoryBankAssembled {
+                    memories_count: mb_memories_count,
+                    pointers_count: mb_pointers_count,
+                    source: mb_source.clone(),
+                    citations: mb_citations.clone(),
+                },
+            );
+        }
 
         if !resolved_modules.loaded.is_empty() {
             emit_stream(
@@ -314,35 +380,36 @@ impl AppService {
                 turn_started,
                 "Planning deterministic local tool steps for your request…".into(),
             );
-            let (txt, tr) = self
-                .run_local_zero_key_agent(
-                    actor,
-                    &rt,
-                    trimmed,
-                    task_mode,
-                    &resolved_modules,
-                    &stream_tx,
-                )
-                .await;
+            let (txt, tr) = Box::pin(self.run_local_zero_key_agent(
+                actor,
+                &rt,
+                trimmed,
+                task_mode,
+                &resolved_modules,
+                sanitized_ctx.as_ref(),
+                &stream_tx,
+            ))
+            .await;
             (txt, tr, false)
         } else {
-            match self
-                .run_llm_agent_loop(
-                    actor,
-                    &rt,
-                    &memories,
-                    &resolved_modules.prompt_block,
-                    &auto_rag_hits,
-                    rolling_summary.as_deref(),
-                    &history,
-                    trimmed,
-                    &vision_attachments,
-                    task_mode,
-                    turn_started,
-                    &mut thought_log,
-                    &stream_tx,
-                )
-                .await
+            match Box::pin(self.run_llm_agent_loop(
+                actor,
+                &rt,
+                &memories,
+                &resolved_modules.prompt_block,
+                &auto_rag_hits,
+                sanitized_ctx.as_ref(),
+                mb_dossier.as_deref(),
+                rolling_summary.as_deref(),
+                &history,
+                trimmed,
+                &vision_attachments,
+                task_mode,
+                turn_started,
+                &mut thought_log,
+                &stream_tx,
+            ))
+            .await
             {
                 Ok(res) => res,
                 Err(err) => {
@@ -360,16 +427,16 @@ impl AppService {
                             rt.provider
                         ),
                     );
-                    let (fallback_text, mut traces) = self
-                        .run_local_zero_key_agent(
-                            actor,
-                            &rt,
-                            trimmed,
-                            task_mode,
-                            &resolved_modules,
-                            &stream_tx,
-                        )
-                        .await;
+                    let (fallback_text, mut traces) = Box::pin(self.run_local_zero_key_agent(
+                        actor,
+                        &rt,
+                        trimmed,
+                        task_mode,
+                        &resolved_modules,
+                        sanitized_ctx.as_ref(),
+                        &stream_tx,
+                    ))
+                    .await;
                     traces.insert(
                             0,
                             json!({
@@ -398,6 +465,7 @@ impl AppService {
                     !matches!(
                         tn,
                         "memory_modules"
+                            | "memory_bank"
                             | "knowledge_recall"
                             | "provider_fallback"
                             | "guardrail_audit"
@@ -473,6 +541,23 @@ impl AppService {
                     "result": {
                         "modules": resolved_modules.loaded,
                         "total_tokens": resolved_modules.total_tokens,
+                    }
+                }),
+            );
+        }
+
+        if mb_memories_count > 0 || mb_pointers_count > 0 {
+            tool_traces.insert(
+                0,
+                json!({
+                    "tool": "memory_bank",
+                    "status": "ok",
+                    "summary": format!("Librarian assembled {mb_memories_count} memories · {mb_pointers_count} pointers"),
+                    "result": {
+                        "memories_count": mb_memories_count,
+                        "pointers_count": mb_pointers_count,
+                        "source": mb_source,
+                        "citations": mb_citations,
                     }
                 }),
             );
@@ -608,6 +693,7 @@ impl AppService {
             session.title.clone(),
             trimmed.to_string(),
             reply_text,
+            sanitized_ctx,
             rt,
         );
 
@@ -674,6 +760,8 @@ impl AppService {
         memories: &[AiMemoryRecord],
         modules_prompt_block: &str,
         auto_rag_hits: &[crate::ai_vector::VectorSearchHit],
+        app_context: Option<&AppContextPayload>,
+        memory_bank_xml: Option<&str>,
         rolling_summary: Option<&str>,
         history: &[AiChatMessageRecord],
         user_text: &str,
@@ -691,6 +779,8 @@ impl AppService {
                 memories,
                 modules_prompt_block,
                 auto_rag_hits,
+                app_context,
+                memory_bank_xml,
                 rolling_summary,
                 task_mode,
             )
@@ -1906,6 +1996,8 @@ impl AppService {
                 &resolved_modules.prompt_block,
                 &retrieved_hits,
                 None,
+                None,
+                None,
                 false,
             )
             .await;
@@ -1932,6 +2024,8 @@ impl AppService {
         memories: &[AiMemoryRecord],
         modules_prompt_block: &str,
         auto_rag_hits: &[crate::ai_vector::VectorSearchHit],
+        app_context: Option<&AppContextPayload>,
+        memory_bank_xml: Option<&str>,
         rolling_summary: Option<&str>,
         task_mode: bool,
     ) -> Vec<crate::ai_vector::SystemPromptSectionPreview> {
@@ -2055,6 +2149,16 @@ impl AppService {
             situation,
         );
 
+        // Layer 4b: Active Spatial Context (current UI page & entity focus)
+        if let Some(ctx) = app_context {
+            push_sec(
+                &mut sections,
+                "active_spatial_context",
+                "Active Spatial Context",
+                ctx.to_prompt_block(),
+            );
+        }
+
         // Layer 5: Rolling Conversation Summary (for long threads)
         if let Some(summary) = rolling_summary.map(str::trim).filter(|s| !s.is_empty()) {
             push_sec(
@@ -2116,6 +2220,16 @@ impl AppService {
                 "learned_household_memory",
                 "Learned Household Memory",
                 mem_block,
+            );
+        }
+
+        // Layer 7b: Living Memory Bank Dossier (Ribosome / Librarian assembly)
+        if let Some(dossier) = memory_bank_xml.map(str::trim).filter(|s| !s.is_empty()) {
+            push_sec(
+                &mut sections,
+                "memory_bank",
+                "Living Memory Bank Dossier",
+                dossier.to_string(),
             );
         }
 
@@ -2463,6 +2577,7 @@ pub(super) fn apply_approved_tool_result_to_traces(
             !matches!(
                 t,
                 "memory_modules"
+                    | "memory_bank"
                     | "knowledge_recall"
                     | "guardrail_audit"
                     | "task_loop_summary"

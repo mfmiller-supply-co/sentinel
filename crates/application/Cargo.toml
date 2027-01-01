@@ -29,10 +29,12 @@ sentinel-automation = { workspace = true }
 sentinel-core = { workspace = true }
 sentinel-homekit = { workspace = true }
 sentinel-integrations = { workspace = true }
+sentinel-memory-bank = { workspace = true }
 sentinel-storage = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

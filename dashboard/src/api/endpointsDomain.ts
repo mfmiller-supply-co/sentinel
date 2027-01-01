@@ -46,6 +46,7 @@ import type {
     AiMemoryRecord,
     AiModelProfileView,
     AiProviderTestResult,
+    AppContextPayload,
     AppHealthHistoryPoint,
     AppHealthStatus,
     ArticleHighlight,
@@ -800,7 +801,13 @@ export const endpointsDomain = {
         }),
     listAiChatMessages: (sessionId: string) =>
         apiFetch<AiChatMessage[]>(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`),
-    sendAiChatMessage: (sessionId: string, message: string, profileId?: string | null, taskMode?: boolean) =>
+    sendAiChatMessage: (
+        sessionId: string,
+        message: string,
+        profileId?: string | null,
+        taskMode?: boolean,
+        appContext?: AppContextPayload | null,
+    ) =>
         apiFetch<AgentChatTurnResponse>(
             `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
             {
@@ -809,6 +816,7 @@ export const endpointsDomain = {
                     message,
                     ...(profileId ? { profile_id: profileId } : {}),
                     ...(taskMode ? { task_mode: true } : {}),
+                    ...(appContext ? { app_context: appContext } : {}),
                 }),
             },
         ),
@@ -861,6 +869,7 @@ export const endpointsDomain = {
         pinnedModules?: string[],
         taskMode?: boolean,
         attachmentIds?: string[],
+        appContext?: AppContextPayload | null,
     ): Promise<void> => {
         const headers = new Headers({
             "Content-Type": "application/json",
@@ -881,6 +890,7 @@ export const endpointsDomain = {
                 ...(pinnedModules && pinnedModules.length > 0 ? { pinned_modules: pinnedModules } : {}),
                 ...(taskMode ? { task_mode: true } : {}),
                 ...(attachmentIds && attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
+                ...(appContext ? { app_context: appContext } : {}),
             }),
         });
         if (!resp.ok || !resp.body) {

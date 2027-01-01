@@ -49,6 +49,7 @@ import {
     resourceSupportsTimeline,
 } from "../components/security/securityHelpers";
 import { useCameraOrder } from "../hooks/useCameraOrder";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 export function SecurityPage() {
@@ -102,6 +103,36 @@ export function SecurityPage() {
     const [syncOpen, setSyncOpen] = useState(false);
     const [snoozeBarOpen, setSnoozeBarOpen] = useState(false);
     const [controlsCamId, setControlsCamId] = useState<string | null>(null);
+
+    const expandedCamId = expandedCam?.id ?? null;
+    const expandedCamName = expandedCam?.name ?? null;
+    const expandedCamMode = expandedCam?.mode ?? null;
+
+    useEffect(() => {
+        if (expandedCamId && expandedCamName) {
+            useAppContextStore.getState().setEntity({
+                kind: "camera",
+                id: expandedCamId,
+                label: expandedCamName,
+                subtitle: expandedCamMode === "timeline" ? "Timeline" : "Live",
+            });
+        } else if (activeView !== "live") {
+            useAppContextStore.getState().setEntity({
+                kind: "camera",
+                id: `view:${activeView}`,
+                label: `Cameras · ${activeView}`,
+            });
+        } else {
+            useAppContextStore.getState().setEntity(null);
+        }
+    }, [activeView, expandedCamId, expandedCamMode, expandedCamName]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
     const [liveGrid, setLiveGrid] = useState<boolean>(() => {
         try {
             return localStorage.getItem(LIVE_GRID_PREF_KEY) === "1";

@@ -59,21 +59,25 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           pnpm run build
 
-      - name: Build rolling binary with embedded dashboard & build metadata
+      - name: Build rolling binaries with embedded dashboard & build metadata
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: |
-          cargo build --profile rolling -p sentinel-server --bin sentinel
+          cargo build --profile rolling -p sentinel-server --bin sentinel -p sentinel-memory-bank --bin sentinel-memoryd
 
-      - name: Package tarball, SHA256, and latest.json manifest
+      - name: Package tarballs, SHA256, and latest.json manifest
         env:
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          mkdir -p dist-out
+          mkdir -p dist-out dist-memoryd
           cp target/rolling/sentinel dist-out/sentinel
-          tar -C dist-out -czf sentinel-linux-x86_64.tar.gz sentinel
+          cp target/rolling/sentinel-memoryd dist-out/sentinel-memoryd
+          cp target/rolling/sentinel-memoryd dist-memoryd/sentinel-memoryd
+          tar -C dist-out -czf sentinel-linux-x86_64.tar.gz sentinel sentinel-memoryd
           sha256sum sentinel-linux-x86_64.tar.gz > sentinel-linux-x86_64.tar.gz.sha256
+          tar -C dist-memoryd -czf sentinel-memoryd-linux-x86_64.tar.gz sentinel-memoryd
+          sha256sum sentinel-memoryd-linux-x86_64.tar.gz > sentinel-memoryd-linux-x86_64.tar.gz.sha256
           TAR_SHA256="$(awk '{print $1}' sentinel-linux-x86_64.tar.gz.sha256)"
           SHORT_SHA="${COMMIT_SHA:0:7}"
           FIRST_LINE="$(printf '%s' "${COMMIT_MSG:-Manual build}" | head -n 1)"
@@ -115,4 +119,6 @@ jobs:
           files: |
             sentinel-linux-x86_64.tar.gz
             sentinel-linux-x86_64.tar.gz.sha256
+            sentinel-memoryd-linux-x86_64.tar.gz
+            sentinel-memoryd-linux-x86_64.tar.gz.sha256
             latest.json

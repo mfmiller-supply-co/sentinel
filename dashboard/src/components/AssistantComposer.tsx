@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
     Activity,
     AppWindow,
     ArrowUp,
+    AudioLines,
     BookOpen,
     Brain,
     Camera,
@@ -13,6 +15,7 @@ import {
     Home,
     ListChecks,
     Loader2,
+    MapPin,
     Mic,
     MicOff,
     Moon,
@@ -21,16 +24,21 @@ import {
     Pin,
     Plus,
     Server,
-    Slash,
     Sparkles,
     Square,
+    Sun,
     Terminal,
     X,
     type LucideIcon,
 } from "lucide-react";
 import { api } from "../api/client";
 import { runbookApi } from "../api/runbookApi";
-import { HapticTapButton, Kbd } from "./ui";
+import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
+import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
+import { toast } from "../store/toastStore";
+import { HapticTapButton, IosSwitch, Kbd } from "./ui";
+
+export type ComposerFocusMode = "sre" | "home" | "concise" | null;
 
 export interface AttachedContextChip {
     id: string;
@@ -180,6 +188,13 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     },
 ];
 
+const FOCUS_OPTIONS: Array<{ value: ComposerFocusMode; label: string }> = [
+    { value: null, label: "Default" },
+    { value: "sre", label: "@sre" },
+    { value: "home", label: "@home" },
+    { value: "concise", label: "@concise" },
+];
+
 export interface AssistantComposerProps {
     inputText: string;
     onChangeInput: (val: string) => void;
@@ -210,8 +225,24 @@ export interface AssistantComposerProps {
     usageSlot?: ReactNode;
     /** Quiet agent control strip (model picker, Brain, Triage, voice/export) integrated inside the chat pane. */
     paneControlsSlot?: ReactNode;
-    focusMode?: "sre" | "home" | "concise" | null;
+    focusMode?: ComposerFocusMode;
     onCycleFocusMode?: () => void;
+    onSetFocusMode?: (mode: ComposerFocusMode) => void;
+    handsFreeVoice?: boolean;
+    onToggleHandsFreeVoice?: () => void;
+    onRunDailyBriefing?: () => void;
+    dailyBriefingRunning?: boolean;
+    dailyBriefingLabel?: string;
+    spatialContextChip?: { label: string; route: string } | null;
+    onDismissSpatialContext?: () => void;
+}
+
+function detectMobileSheetViewport(): boolean {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia === "function") {
+        return window.matchMedia("(max-width: 639px)").matches;
+    }
+    return window.innerWidth < 640;
 }
 
 export function AssistantComposer({
@@ -245,19 +276,68 @@ export function AssistantComposer({
     paneControlsSlot,
     focusMode = null,
     onCycleFocusMode,
+    onSetFocusMode,
+    handsFreeVoice = false,
+    onToggleHandsFreeVoice,
+    onRunDailyBriefing,
+    dailyBriefingRunning = false,
+    dailyBriefingLabel,
+    spatialContextChip = null,
+    onDismissSpatialContext,
 }: AssistantComposerProps) {
-    const [contextMenuOpen, setContextMenuOpen] = useState(false);
-    const [slashMenuForced, setSlashMenuForced] = useState(false);
+    const [toolsOpen, setToolsOpen] = useState(false);
     const [highlightIdx, setHighlightIdx] = useState(0);
     const [contextFilter, setContextFilter] = useState("");
     const [dragOver, setDragOver] = useState(false);
+    const [slashDismissedForInput, setSlashDismissedForInput] = useState(false);
+    const [isMobileViewport, setIsMobileViewport] = useState<boolean>(detectMobileSheetViewport);
     const containerRef = useRef<HTMLDivElement | null>(null);
+    const popoverRef = useRef<HTMLDivElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        if (typeof window.matchMedia === "function") {
+            const mq = window.matchMedia("(max-width: 639px)");
+            const update = () => setIsMobileViewport(mq.matches);
+            update();
+            mq.addEventListener("change", update);
+            return () => mq.removeEventListener("change", update);
+        }
+        const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
+
+    const closeTools = useCallback(() => {
+        setToolsOpen(false);
+    }, []);
+
+    const toolsSwipe = useSwipeToDismiss({
+        onDismiss: closeTools,
+        enabled: toolsOpen && isMobileViewport,
+        enableDetents: true,
+        initialDetent: "medium",
+        mediumPeekRatio: 0.18,
+        mobileOnly: true,
+    });
+
+    useEffect(() => {
+        if (!toolsOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeTools();
+            }
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, [closeTools, toolsOpen]);
 
     const { data: runbookData } = useQuery({
         queryKey: ["runbook-pages", "composer-picker"],
         queryFn: () => runbookApi.listPages(),
-        enabled: contextMenuOpen,
+        enabled: toolsOpen,
         staleTime: 60_000,
         retry: false,
     });
@@ -265,13 +345,13 @@ export function AssistantComposer({
     const { data: memoryModules = [] } = useQuery({
         queryKey: ["ai-modules", "composer-picker"],
         queryFn: api.listAiModules,
-        enabled: contextMenuOpen,
+        enabled: toolsOpen,
         staleTime: 60_000,
         retry: false,
     });
 
     const isSlashTyping = inputText.startsWith("/") && !inputText.includes(" ");
-    const showSlashMenu = slashMenuForced || isSlashTyping;
+    const showSlashMenu = isSlashTyping && !slashDismissedForInput;
 
     const matchingCommands = useMemo(() => {
         if (!isSlashTyping) return SLASH_COMMANDS;
@@ -299,7 +379,8 @@ export function AssistantComposer({
     }, [runbookData?.pages, contextFilter]);
 
     const selectSlashCommand = (item: SlashCommandItem) => {
-        setSlashMenuForced(false);
+        setToolsOpen(false);
+        setSlashDismissedForInput(false);
         setHighlightIdx(0);
         if (item.autoSend) {
             onSubmit(item.prompt);
@@ -309,23 +390,312 @@ export function AssistantComposer({
         }
     };
 
-    const hasAttachments = pinnedModules.length > 0 || attachedContext.length > 0;
+    const handleSelectFocus = (mode: ComposerFocusMode) => {
+        if (onSetFocusMode) {
+            onSetFocusMode(mode);
+            return;
+        }
+        if (onCycleFocusMode) {
+            onCycleFocusMode();
+        }
+    };
+
+    const clearFocusMode = () => {
+        if (onSetFocusMode) {
+            onSetFocusMode(null);
+            return;
+        }
+        if (onCycleFocusMode && focusMode !== null) {
+            const order: ComposerFocusMode[] = [null, "sre", "home", "concise"];
+            const currentIdx = order.indexOf(focusMode);
+            const steps = currentIdx > 0 ? order.length - currentIdx : 1;
+            for (let i = 0; i < steps; i += 1) {
+                onCycleFocusMode();
+            }
+        }
+    };
+
+    const hasActiveToggles =
+        Boolean(spatialContextChip) ||
+        taskMode ||
+        focusMode !== null ||
+        handsFreeVoice ||
+        attachedContext.length > 0 ||
+        pinnedModules.length > 0;
+
+    const renderToolsBody = () => (
+        <div className="space-y-3.5">
+            {/* Section 1: Upload File */}
+            {onUploadFiles && (
+                <div className="space-y-1.5">
+                    <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                        Upload File
+                    </div>
+                    <button
+                        type="button"
+                        disabled={isUploadingFile}
+                        onClick={() => {
+                            closeTools();
+                            fileInputRef.current?.click();
+                        }}
+                        className="flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 py-2 text-left text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                            <Paperclip className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span className="truncate">Upload photo, PDF manual, or file…</span>
+                        </span>
+                        {isUploadingFile && (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                        )}
+                    </button>
+                </div>
+            )}
+
+            {/* Section 2: Attach Context (Live Telemetry, Runbook Pages, Memory Modules) */}
+            <div className="space-y-2 border-t border-[var(--border-subtle)]/70 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                        Attach Context
+                    </span>
+                    <input
+                        type="search"
+                        value={contextFilter}
+                        onChange={(e) => setContextFilter(e.target.value)}
+                        placeholder="Filter Runbook…"
+                        aria-label="Filter Runbook pages"
+                        className="h-7 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
+                    />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            onAddContext({
+                                id: "telemetry:live",
+                                kind: "telemetry",
+                                label: "Live Prometheus Telemetry",
+                            });
+                            closeTools();
+                        }}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 text-[11.5px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                    >
+                        <Activity className="h-3 w-3 shrink-0" />
+                        <span>Live Telemetry</span>
+                    </button>
+                    {memoryModules.slice(0, 8).map((m) => {
+                        const isPinned = pinnedModules.includes(m.slug);
+                        return (
+                            <button
+                                key={m.slug}
+                                type="button"
+                                aria-pressed={isPinned}
+                                onClick={() => {
+                                    onTogglePinModule(m.slug);
+                                }}
+                                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
+                                    isPinned
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Brain className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                <span className="max-w-[140px] truncate">@{m.slug}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {filteredRunbookPages.length > 0 && (
+                    <div className="space-y-1">
+                        <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                            Runbook Pages
+                        </div>
+                        <div className="grid max-h-36 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                            {filteredRunbookPages.map((p) => (
+                                <button
+                                    key={p.slug}
+                                    type="button"
+                                    onClick={() => {
+                                        onAddContext({
+                                            id: `runbook:${p.slug}`,
+                                            kind: "runbook",
+                                            label: p.title,
+                                            slug: p.slug,
+                                        });
+                                        closeTools();
+                                    }}
+                                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-2.5 py-1.5 text-left text-[11.5px] transition hover:border-[var(--accent)]/55 hover:text-[var(--accent)]"
+                                >
+                                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                                        <BookOpen className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                        <span className="truncate font-medium text-[var(--text-primary)]">
+                                            {p.title}
+                                        </span>
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                                        {p.category}
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Section 3: Slash Commands */}
+            <div className="space-y-1.5 border-t border-[var(--border-subtle)]/70 pt-3">
+                <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    Slash Commands
+                </div>
+                <div className="grid max-h-44 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                    {SLASH_COMMANDS.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                            <button
+                                key={item.command}
+                                type="button"
+                                onClick={() => selectSlashCommand(item)}
+                                className="flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border-subtle)]/55 bg-[var(--bg-canvas)]/45 px-2.5 py-1.5 text-left transition hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)]"
+                            >
+                                <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                            {item.command}
+                                        </span>
+                                        <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                            {item.label}
+                                        </span>
+                                    </div>
+                                    <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                        {item.description}
+                                    </div>
+                                </div>
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+
+            {/* Section 4: Mode & Voice Controls */}
+            <div className="space-y-2.5 border-t border-[var(--border-subtle)]/70 pt-3">
+                <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    Mode &amp; Voice Controls
+                </div>
+
+                {/* Task Mode */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2">
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                            <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span>Task Mode</span>
+                        </div>
+                        <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                            Autonomous multi-step tool loop
+                        </div>
+                    </div>
+                    <IosSwitch
+                        size="sm"
+                        checked={taskMode}
+                        onChange={() => onToggleTaskMode()}
+                        ariaLabel="Task Mode"
+                    />
+                </div>
+
+                {/* Turn Focus */}
+                {(onSetFocusMode || onCycleFocusMode) && (
+                    <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2">
+                        <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                            Turn Focus
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                            {FOCUS_OPTIONS.map((opt) => {
+                                const active = focusMode === opt.value;
+                                return (
+                                    <button
+                                        key={opt.label}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => handleSelectFocus(opt.value)}
+                                        className={`h-7 cursor-pointer truncate rounded-lg border px-1.5 font-mono text-[11px] font-semibold transition ${
+                                            active
+                                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {/* Hands-Free Voice */}
+                {speechSupported && onToggleHandsFreeVoice && (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3 py-2">
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                                <AudioLines className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <span>Hands-Free Voice</span>
+                            </div>
+                            <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                Continuous listen and spoken reply loop
+                            </div>
+                        </div>
+                        <IosSwitch
+                            size="sm"
+                            checked={handsFreeVoice}
+                            onChange={() => onToggleHandsFreeVoice()}
+                            ariaLabel="Hands-Free Voice"
+                        />
+                    </div>
+                )}
+
+                {/* Daily Briefing */}
+                {onRunDailyBriefing && (
+                    <button
+                        type="button"
+                        disabled={dailyBriefingRunning}
+                        onClick={() => {
+                            closeTools();
+                            onRunDailyBriefing();
+                        }}
+                        className="flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/65 px-3 py-2 text-left text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                            <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span className="truncate">
+                                {dailyBriefingRunning ? "Generating Daily Briefing…" : "Daily Briefing"}
+                            </span>
+                        </span>
+                        {dailyBriefingLabel && (
+                            <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--accent)]">
+                                {dailyBriefingLabel}
+                            </span>
+                        )}
+                    </button>
+                )}
+            </div>
+        </div>
+    );
 
     return (
         <div
             ref={containerRef}
-            className="sentinel-chat-composer-pad relative shrink-0 px-3 pt-1.5 sm:px-5 sm:pb-4"
+            className="sentinel-chat-composer-pad relative min-w-0 max-w-full shrink-0 px-3 pt-1.5 sm:px-5 sm:pb-4"
         >
-            {/* Slash Command Palette — floating above composer so chat layout never shifts */}
+            {/* Slash Command Palette — floating above composer while typing "/" */}
             {showSlashMenu && matchingCommands.length > 0 && (
                 <div className="sentinel-popover-in absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-1.5 shadow-[var(--shadow-lg)] sm:inset-x-5">
                     <div className="flex items-center justify-between px-2.5 py-1">
-                        <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                             Agent Commands
                         </span>
                         <button
                             type="button"
-                            onClick={() => setSlashMenuForced(false)}
+                            onClick={() => setSlashDismissedForInput(true)}
                             className="cursor-pointer text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
                             Close
@@ -368,101 +738,95 @@ export function AssistantComposer({
                 </div>
             )}
 
-            {/* Context Attachment Picker (Runbook pages, Live Telemetry, Memory Modules) */}
-            {contextMenuOpen && (
-                <div className="sentinel-popover-in absolute inset-x-3 bottom-full z-30 mx-auto mb-2 max-h-[46dvh] max-w-3xl space-y-2 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-3 shadow-[var(--shadow-lg)] sm:inset-x-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            Attach Live Context
-                        </span>
-                        <div className="flex items-center gap-2">
-                            <input
-                                type="search"
-                                value={contextFilter}
-                                onChange={(e) => setContextFilter(e.target.value)}
-                                placeholder="Filter Runbook…"
-                                className="h-7 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-44"
-                            />
+            {/* Desktop Tools & Context Popover (sm+ viewports) */}
+            {toolsOpen && !isMobileViewport && (
+                <>
+                    <div
+                        className="fixed inset-0 z-40"
+                        onClick={closeTools}
+                        aria-hidden="true"
+                        data-testid="composer-tools-backdrop"
+                    />
+                    <div
+                        ref={popoverRef}
+                        role="dialog"
+                        aria-modal="false"
+                        aria-label="Tools and context"
+                        data-testid="composer-tools-popover"
+                        className="sentinel-elevated-panel sentinel-popover-in absolute bottom-full left-3 z-50 mb-2 max-h-[60dvh] w-[min(28rem,calc(100vw-1.5rem))] max-w-md overflow-y-auto rounded-2xl border border-[var(--border-subtle)] p-3.5 shadow-2xl sm:left-5"
+                    >
+                        <div className="mb-2.5 flex items-center justify-between gap-2">
+                            <span className="font-mono text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                Tools &amp; Context
+                            </span>
                             <button
                                 type="button"
-                                onClick={() => setContextMenuOpen(false)}
-                                aria-label="Close context picker"
+                                onClick={closeTools}
+                                aria-label="Close tools and context"
                                 className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
                                 <X className="h-3.5 w-3.5" />
                             </button>
                         </div>
+                        {renderToolsBody()}
                     </div>
+                </>
+            )}
 
-                    <div className="flex flex-wrap gap-1.5">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                onAddContext({
-                                    id: "telemetry:live",
-                                    kind: "telemetry",
-                                    label: "Live Prometheus Telemetry",
-                                });
-                                setContextMenuOpen(false);
-                            }}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 text-[11.5px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+            {/* Mobile Portaled Glass Bottom Sheet (< sm viewports) */}
+            {toolsOpen &&
+                isMobileViewport &&
+                typeof document !== "undefined" &&
+                createPortal(
+                    <div
+                        className="fixed inset-0 z-[95]"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Tools and context"
+                        data-testid="composer-tools-sheet"
+                    >
+                        <div
+                            ref={toolsSwipe.overlayRef}
+                            className="sentinel-backdrop-in fixed inset-0 bg-black/55"
+                            onClick={toolsSwipe.dismissAnimated}
+                            aria-hidden="true"
+                        />
+                        <div
+                            ref={toolsSwipe.sheetRef}
+                            className="sentinel-glass-sheet fixed inset-x-0 bottom-0 z-10 flex max-h-[82dvh] flex-col rounded-t-[24px] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
                         >
-                            <Activity className="h-3 w-3" />
-                            <span>+ Live Telemetry</span>
-                        </button>
-                        {memoryModules.slice(0, 6).map((m) => (
-                            <button
-                                key={m.slug}
-                                type="button"
-                                onClick={() => {
-                                    onTogglePinModule(m.slug);
-                                    setContextMenuOpen(false);
-                                }}
-                                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                            <div
+                                ref={toolsSwipe.handleRef}
+                                style={{ touchAction: "none" }}
+                                className="shrink-0 cursor-grab select-none active:cursor-grabbing"
                             >
-                                <Brain className="h-3 w-3 text-[var(--accent)]" />
-                                <span>@{m.slug}</span>
-                            </button>
-                        ))}
-                    </div>
-
-                    {filteredRunbookPages.length > 0 && (
-                        <div className="space-y-1 border-t border-[var(--border-subtle)]/70 pt-2">
-                            <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                Infrastructure Runbook Pages
-                            </div>
-                            <div className="grid max-h-40 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
-                                {filteredRunbookPages.map((p) => (
+                                <div className="flex justify-center pt-3 pb-2" aria-hidden="true">
+                                    <span className="h-1.5 w-11 rounded-full bg-[var(--border-strong)]" />
+                                </div>
+                                <div className="flex items-center justify-between gap-2 px-4 pb-3">
+                                    <span className="text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
+                                        Tools &amp; Context
+                                    </span>
                                     <button
-                                        key={p.slug}
                                         type="button"
-                                        onClick={() => {
-                                            onAddContext({
-                                                id: `runbook:${p.slug}`,
-                                                kind: "runbook",
-                                                label: p.title,
-                                                slug: p.slug,
-                                            });
-                                            setContextMenuOpen(false);
-                                        }}
-                                        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-2.5 py-1.5 text-left text-[11.5px] transition hover:border-[var(--accent)]/55 hover:text-[var(--accent)]"
+                                        onClick={toolsSwipe.dismissAnimated}
+                                        aria-label="Close tools and context"
+                                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] active:scale-95"
                                     >
-                                        <span className="inline-flex min-w-0 items-center gap-1.5">
-                                            <BookOpen className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                            <span className="truncate font-medium text-[var(--text-primary)]">
-                                                {p.title}
-                                            </span>
-                                        </span>
-                                        <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                                            {p.category}
-                                        </span>
+                                        <X className="h-4 w-4" />
                                     </button>
-                                ))}
+                                </div>
+                            </div>
+                            <div
+                                ref={toolsSwipe.bodyRef}
+                                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-2"
+                            >
+                                {renderToolsBody()}
                             </div>
                         </div>
-                    )}
-                </div>
-            )}
+                    </div>,
+                    document.body,
+                )}
 
             {/* Voice Recording Banner */}
             {(isListening || isTranscribing) && (
@@ -473,7 +837,7 @@ export function AssistantComposer({
                         ) : (
                             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--status-err)]" />
                         )}
-                        <span>
+                        <span className="tabular-nums">
                             {isTranscribing
                                 ? "Transcribing voice command…"
                                 : `Listening · 0:${String(recordingSecs).padStart(2, "0")} · Tap Send when done`}
@@ -507,7 +871,7 @@ export function AssistantComposer({
                         onUploadFiles(e.dataTransfer.files);
                     }
                 }}
-                className={`mx-auto w-full max-w-3xl rounded-[24px] border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
+                className={`mx-auto w-full min-w-0 max-w-3xl rounded-[24px] border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors focus-within:border-[var(--accent)]/65 ${
                     dragOver
                         ? "border-[var(--accent)] bg-[var(--accent-soft)]/20"
                         : taskMode
@@ -533,11 +897,11 @@ export function AssistantComposer({
 
                 {/* Uploaded Photos / PDFs / Files Strip */}
                 {(uploadedFiles.length > 0 || isUploadingFile) && (
-                    <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)]/60 px-3 pt-2.5 pb-2">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 border-b border-[var(--border-subtle)]/60 px-3 pt-2.5 pb-2">
                         {uploadedFiles.map((f) => (
                             <div
                                 key={f.upload_id}
-                                className="group relative flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 py-1 pr-2 pl-1.5 shadow-2xs"
+                                className="group relative flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 py-1 pr-2 pl-1.5 shadow-2xs"
                             >
                                 {f.kind === "image" ? (
                                     <img
@@ -582,20 +946,91 @@ export function AssistantComposer({
                     </div>
                 )}
 
-                {/* Attached Context Chips */}
-                {hasAttachments && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)]/60 px-3 pt-2 pb-1.5">
+                {/* Active Toggles & Spatial Context Pills Strip (rendered ONLY when active) */}
+                {hasActiveToggles && (
+                    <div
+                        data-testid="composer-active-toggles"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)]/50 px-3 pt-2 pb-1.5"
+                    >
+                        {spatialContextChip && (
+                            <span
+                                data-testid="composer-spatial-context-chip"
+                                title={`Context from ${spatialContextChip.route}`}
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
+                            >
+                                <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span aria-hidden="true">📍</span>
+                                <span className="max-w-[160px] truncate">{spatialContextChip.label}</span>
+                                {onDismissSpatialContext && (
+                                    <button
+                                        type="button"
+                                        onClick={onDismissSpatialContext}
+                                        aria-label="Dismiss spatial context"
+                                        className="cursor-pointer opacity-75 hover:opacity-100"
+                                    >
+                                        <X className="h-3 w-3" />
+                                    </button>
+                                )}
+                            </span>
+                        )}
+
+                        {taskMode && (
+                            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                <ListChecks className="h-3 w-3 shrink-0" />
+                                <span className="max-w-[160px] truncate">Task Mode</span>
+                                <button
+                                    type="button"
+                                    onClick={onToggleTaskMode}
+                                    aria-label="Disable Task Mode"
+                                    className="cursor-pointer opacity-75 hover:opacity-100"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            </span>
+                        )}
+
+                        {focusMode !== null && (
+                            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
+                                <span className="max-w-[160px] truncate">@{focusMode}</span>
+                                <button
+                                    type="button"
+                                    onClick={clearFocusMode}
+                                    aria-label="Clear focus mode"
+                                    className="cursor-pointer opacity-75 hover:opacity-100"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            </span>
+                        )}
+
+                        {handsFreeVoice && (
+                            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                                <AudioLines className="h-3 w-3 shrink-0" />
+                                <span className="max-w-[160px] truncate">Hands-Free</span>
+                                {onToggleHandsFreeVoice && (
+                                    <button
+                                        type="button"
+                                        onClick={onToggleHandsFreeVoice}
+                                        aria-label="Stop hands-free voice"
+                                        className="cursor-pointer opacity-75 hover:opacity-100"
+                                    >
+                                        <X className="h-3 w-3" />
+                                    </button>
+                                )}
+                            </span>
+                        )}
+
                         {attachedContext.map((chip) => (
                             <span
                                 key={chip.id}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
+                                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
                             >
                                 {chip.kind === "runbook" ? (
                                     <BookOpen className="h-3 w-3 shrink-0" />
                                 ) : (
                                     <Activity className="h-3 w-3 shrink-0" />
                                 )}
-                                <span className="max-w-[180px] truncate">{chip.label}</span>
+                                <span className="max-w-[160px] truncate">{chip.label}</span>
                                 <button
                                     type="button"
                                     onClick={() => onRemoveContext(chip.id)}
@@ -606,17 +1041,23 @@ export function AssistantComposer({
                                 </button>
                             </span>
                         ))}
+
                         {pinnedModules.map((slug) => (
-                            <button
+                            <span
                                 key={slug}
-                                type="button"
-                                onClick={() => onTogglePinModule(slug)}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]"
                             >
-                                <Pin className="h-2.5 w-2.5" />
-                                <span>@{slug}</span>
-                                <X className="h-3 w-3 opacity-75" />
-                            </button>
+                                <Pin className="h-2.5 w-2.5 shrink-0" />
+                                <span className="max-w-[160px] truncate">@{slug}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => onTogglePinModule(slug)}
+                                    aria-label={`Unpin ${slug}`}
+                                    className="cursor-pointer opacity-75 hover:opacity-100"
+                                >
+                                    <X className="h-3 w-3" />
+                                </button>
+                            </span>
                         ))}
                     </div>
                 )}
@@ -630,6 +1071,7 @@ export function AssistantComposer({
                         onChange={(e) => {
                             const val = e.target.value;
                             onChangeInput(val);
+                            setSlashDismissedForInput(false);
                             if (val.startsWith("/")) {
                                 setHighlightIdx(0);
                             }
@@ -652,7 +1094,7 @@ export function AssistantComposer({
                                 }
                                 if (e.key === "Escape") {
                                     e.preventDefault();
-                                    setSlashMenuForced(false);
+                                    setSlashDismissedForInput(true);
                                     return;
                                 }
                                 if (e.key === "Enter" && !e.shiftKey) {
@@ -686,131 +1128,83 @@ export function AssistantComposer({
                     />
                 </div>
 
-                {/* Bottom Action Toolbar */}
-                <div className="flex items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
-                    <div className="flex items-center gap-0.5 sm:gap-1">
-                        {onUploadFiles && (
-                            <HapticTapButton
-                                hapticStyle="light"
-                                disabled={isUploadingFile}
-                                onClick={() => fileInputRef.current?.click()}
-                                title="Upload photo, PDF manual, or file (Camera / Photo Library / Files)"
-                                ariaLabel="Upload photo or PDF"
-                                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-50"
-                            >
-                                <Paperclip className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                                <span className="hidden sm:inline">Upload</span>
-                            </HapticTapButton>
-                        )}
-
+                {/* Bottom Action Toolbar — Strictly 4 Controls: [+] on left, [Usage Ring] [Mic] [Send/Stop] on right */}
+                <div
+                    data-testid="composer-bottom-toolbar"
+                    className="flex min-w-0 max-w-full items-center justify-between gap-2 px-2.5 pt-0.5 pb-2"
+                >
+                    <div className="flex min-w-0 items-center">
                         <HapticTapButton
                             hapticStyle="light"
                             onClick={() => {
-                                setSlashMenuForced(false);
-                                setContextMenuOpen((v) => !v);
+                                if (!toolsOpen && isMobileViewport) {
+                                    dismissMobileKeyboard();
+                                }
+                                setToolsOpen((v) => !v);
                             }}
-                            title="Attach Runbook page, Telemetry, or Memory module"
-                            ariaLabel="Attach context"
-                            className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
-                                contextMenuOpen
+                            title="Tools and context"
+                            ariaLabel="Tools and context"
+                            ariaExpanded={toolsOpen}
+                            ariaHaspopup="dialog"
+                            dataTestId="composer-tools-trigger"
+                            className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
+                                toolsOpen
                                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            <span className="hidden sm:inline">Context</span>
+                            <Plus className="h-4 w-4" aria-hidden="true" />
                         </HapticTapButton>
-
-                        <HapticTapButton
-                            hapticStyle="light"
-                            onClick={() => {
-                                setContextMenuOpen(false);
-                                setSlashMenuForced((v) => !v);
-                            }}
-                            title="Browse Agent Slash Commands (/)"
-                            ariaLabel="Slash commands"
-                            className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition active:scale-95 ${
-                                showSlashMenu
-                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <Slash className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                            <span className="hidden sm:inline">Commands</span>
-                        </HapticTapButton>
-
-                        <HapticTapButton
-                            hapticStyle="medium"
-                            onClick={onToggleTaskMode}
-                            title="Autonomous multi-step Task Mode"
-                            ariaLabel="Toggle Task Mode"
-                            className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
-                                taskMode
-                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                            <ListChecks className="h-3.5 w-3.5" />
-                            <span>Task</span>
-                        </HapticTapButton>
-
-                        {onCycleFocusMode && (
-                            <HapticTapButton
-                                hapticStyle="light"
-                                onClick={onCycleFocusMode}
-                                title="Cycle turn focus: Default → @sre → @home → @concise"
-                                ariaLabel="Cycle turn focus mode"
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 font-mono text-[11px] font-semibold transition active:scale-95 ${
-                                    focusMode
-                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                <span>{focusMode ? `@${focusMode}` : "@focus"}</span>
-                            </HapticTapButton>
-                        )}
                     </div>
 
-                    <div className="flex items-center gap-1">
-                        {usageSlot}
-
+                    <div className="flex shrink-0 items-center gap-1">
                         {!paneControlsSlot && (
-                            <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
+                            <span className="hidden items-center gap-1 pr-1 text-[11px] text-[var(--text-muted)] md:inline-flex">
                                 <Kbd size="xs">↵</Kbd>
                                 <span>send</span>
                             </span>
                         )}
 
-                        {speechSupported && (
-                            <HapticTapButton
-                                hapticStyle="medium"
-                                disabled={isTranscribing}
-                                onPointerDown={onVoicePointerDown}
-                                onPointerUp={onVoicePointerUp}
-                                onClick={onToggleVoice}
-                                title="Voice input"
-                                ariaLabel={isListening ? "Stop voice input" : "Voice input"}
-                                className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
-                                    isListening
-                                        ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)]"
-                                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                }`}
-                            >
-                                {isTranscribing ? (
-                                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                                ) : isListening ? (
-                                    <MicOff className="h-4 w-4" />
-                                ) : (
-                                    <Mic className="h-4 w-4" />
-                                )}
-                            </HapticTapButton>
-                        )}
+                        <div data-testid="composer-usage-slot" className="inline-flex shrink-0 items-center">
+                            {usageSlot}
+                        </div>
+
+                        <HapticTapButton
+                            hapticStyle="medium"
+                            disabled={isTranscribing}
+                            onPointerDown={speechSupported ? onVoicePointerDown : undefined}
+                            onPointerUp={speechSupported ? onVoicePointerUp : undefined}
+                            onClick={() => {
+                                if (!speechSupported) {
+                                    toast.info("Voice input is unavailable in this browser.");
+                                    return;
+                                }
+                                onToggleVoice();
+                            }}
+                            title={speechSupported ? "Voice input" : "Voice input unavailable"}
+                            ariaLabel={isListening ? "Stop voice input" : "Voice input"}
+                            dataTestId="composer-mic-btn"
+                            className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 disabled:opacity-50 ${
+                                isListening
+                                    ? "animate-pulse bg-[var(--status-err-bg)] text-[var(--status-err)]"
+                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                            {isTranscribing ? (
+                                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                            ) : isListening ? (
+                                <MicOff className="h-4 w-4" />
+                            ) : (
+                                <Mic className="h-4 w-4" />
+                            )}
+                        </HapticTapButton>
 
                         {isStreaming ? (
                             <HapticTapButton
                                 hapticStyle="medium"
                                 onClick={onStopStream}
                                 ariaLabel="Stop response"
+                                dataTestId="composer-stop-btn"
                                 className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
                             >
                                 <Square className="h-3.5 w-3.5 fill-current" />
@@ -821,6 +1215,7 @@ export function AssistantComposer({
                                 disabled={!canSend}
                                 onClick={() => onSubmit()}
                                 ariaLabel="Send message"
+                                dataTestId="composer-send-btn"
                                 className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition active:scale-95 ${
                                     canSend
                                         ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs hover:brightness-110"
@@ -835,8 +1230,8 @@ export function AssistantComposer({
 
                 {/* Integrated Chat Pane Controls Strip (Model, Brain, Triage, Voice, Export) */}
                 {paneControlsSlot && (
-                    <div className="flex items-center justify-between gap-2 rounded-b-[23px] border-t border-[var(--border-subtle)]/45 bg-[var(--bg-canvas)]/35 px-3 py-1.5">
-                        <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <div className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-b-[23px] border-t border-[var(--border-subtle)]/45 bg-[var(--bg-canvas)]/35 px-3 py-1.5">
+                        <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-between gap-1.5">
                             {paneControlsSlot}
                         </div>
                         <span className="hidden shrink-0 items-center gap-1 pl-1 text-[10.5px] text-[var(--text-muted)] md:inline-flex">

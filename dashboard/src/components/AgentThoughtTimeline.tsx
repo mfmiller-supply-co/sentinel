@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Sparkles } from "lucide-react";
-import type { AiToolTrace } from "../api/client";
-import { HapticTapButton } from "./ui";
+import { BookMarked, Check, ChevronRight, Link2, Sparkles } from "lucide-react";
+import type { AiToolTrace, MemoryBankAssembledMeta, MemoryBankCitation } from "../api/client";
+import { Badge, HapticTapButton } from "./ui";
 import { extractTurnSteps, TurnWaterfallList } from "./TurnActivityGraph";
 
 const META_TOOLS = new Set([
     "memory_modules",
+    "memory_bank",
     "knowledge_recall",
     "guardrail_audit",
     "task_loop_summary",
@@ -128,6 +129,146 @@ export function extractThinkingSummary(traces?: AiToolTrace[] | null): {
     return { thoughts: rawThoughts, thinkingMs: ms, model, routedTier, routedProfileName };
 }
 
+export function extractMemoryBankSummary(
+    traces?: AiToolTrace[] | null,
+    liveMeta?: MemoryBankAssembledMeta | null,
+): MemoryBankAssembledMeta | null {
+    const rec = traces?.find((t) => t.tool === "memory_bank");
+    if (rec?.result && typeof rec.result === "object") {
+        const res = rec.result;
+        const memoriesCount = typeof res.memories_count === "number" ? res.memories_count : 0;
+        const pointersCount = typeof res.pointers_count === "number" ? res.pointers_count : 0;
+        const source = typeof res.source === "string" && res.source.trim() ? res.source.trim() : "embedded";
+        const citations: MemoryBankCitation[] = Array.isArray(res.citations)
+            ? res.citations
+                  .filter(
+                      (c): c is Record<string, unknown> =>
+                          Boolean(c) &&
+                          typeof c === "object" &&
+                          typeof (c as { id?: unknown }).id === "string",
+                  )
+                  .map((c) => ({
+                      id: String(c.id),
+                      title: typeof c.title === "string" ? c.title : String(c.id),
+                      kind: typeof c.kind === "string" ? c.kind : "fact",
+                      rel_path: typeof c.rel_path === "string" ? c.rel_path : "",
+                      pointer_uri: typeof c.pointer_uri === "string" ? c.pointer_uri : null,
+                      score: typeof c.score === "number" ? c.score : 0,
+                      trust_tier: typeof c.trust_tier === "string" ? c.trust_tier : undefined,
+                  }))
+            : [];
+        if (memoriesCount > 0 || pointersCount > 0 || citations.length > 0) {
+            return {
+                memories_count: memoriesCount,
+                pointers_count: pointersCount,
+                source,
+                citations,
+            };
+        }
+    }
+    if (
+        liveMeta &&
+        (liveMeta.memories_count > 0 || liveMeta.pointers_count > 0 || liveMeta.citations.length > 0)
+    ) {
+        return liveMeta;
+    }
+    return null;
+}
+
+function LibrarianCitationsBlock({ summary }: { summary: MemoryBankAssembledMeta }) {
+    const [selectedCitationId, setSelectedCitationId] = useState<string | null>(null);
+    const activeCitation =
+        selectedCitationId !== null
+            ? (summary.citations.find((c) => c.id === selectedCitationId) ?? null)
+            : null;
+
+    return (
+        <div
+            data-testid="thought-librarian-summary"
+            className="space-y-2 rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/65 p-2.5"
+        >
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <BookMarked className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                    <span className="tabular-nums">
+                        Librarian assembled {summary.memories_count} memories · {summary.pointers_count}{" "}
+                        pointers
+                    </span>
+                </span>
+                <Badge tone="info" className="text-[10px]">
+                    {summary.source}
+                </Badge>
+            </div>
+
+            {summary.citations.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                    {summary.citations.map((c) => {
+                        const isSelected = selectedCitationId === c.id;
+                        return (
+                            <button
+                                key={c.id}
+                                type="button"
+                                data-testid="thought-citation-chip"
+                                aria-pressed={isSelected}
+                                onClick={() => setSelectedCitationId((prev) => (prev === c.id ? null : c.id))}
+                                title={`${c.kind}${c.trust_tier ? ` · ${c.trust_tier}` : ""}${c.rel_path ? ` · ${c.rel_path}` : ""}`}
+                                className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                                    isSelected
+                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                {c.pointer_uri && (
+                                    <Link2
+                                        className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]"
+                                        aria-hidden="true"
+                                    />
+                                )}
+                                <span className="max-w-[180px] truncate">{c.title || c.rel_path}</span>
+                                <span className="rounded bg-[var(--bg-subtle)] px-1 py-0.2 font-mono text-[9.5px] uppercase text-[var(--text-muted)]">
+                                    {c.kind}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+
+            {activeCitation && (
+                <div
+                    data-testid="thought-citation-detail"
+                    className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11.5px]"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            {activeCitation.title}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                            <Badge tone="accent">{activeCitation.kind}</Badge>
+                            {activeCitation.trust_tier && (
+                                <Badge tone="neutral">{activeCitation.trust_tier}</Badge>
+                            )}
+                            <span className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                {Math.round(activeCitation.score * 100)}%
+                            </span>
+                        </div>
+                    </div>
+                    {activeCitation.rel_path && (
+                        <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {activeCitation.rel_path}
+                        </div>
+                    )}
+                    {activeCitation.pointer_uri && (
+                        <div className="truncate font-mono text-[10.5px] text-[var(--accent)]">
+                            {activeCitation.pointer_uri}
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
 function formatCleanDuration(ms: number): string {
     const secs = ms / 1000;
     if (secs < 1.5) return "a moment";
@@ -155,6 +296,7 @@ interface AgentThoughtTimelineProps {
     thoughts: string[];
     activeTool?: { tool: string; label: string } | null;
     completedTraces?: AiToolTrace[];
+    memoryBankMeta?: MemoryBankAssembledMeta | null;
     model?: string | null;
     routedTier?: string | null;
 }
@@ -168,6 +310,7 @@ export function AgentThoughtTimeline({
     thoughts,
     activeTool = null,
     completedTraces = [],
+    memoryBankMeta = null,
     model = null,
     routedTier = null,
 }: AgentThoughtTimelineProps) {
@@ -176,13 +319,18 @@ export function AgentThoughtTimeline({
 
     const isActivelyThinking = isLive && !hasReplyStarted;
     const stepTraces = completedTraces.filter((t) => !META_TOOLS.has(t.tool));
-    const turnSteps = extractTurnSteps(completedTraces);
+    const turnSteps = extractTurnSteps(completedTraces.filter((t) => t.tool !== "memory_bank"));
+    const memoryBankSummary = extractMemoryBankSummary(completedTraces, memoryBankMeta);
     const hasRealError = turnSteps.some((s) => s.status === "error");
     const cleanThoughts = thoughts
         .map(cleanHumanThought)
         .filter((t): t is string => Boolean(t))
         .slice(0, 4);
-    const hasInspectableDetails = cleanThoughts.length > 0 || stepTraces.length > 0 || Boolean(activeTool);
+    const hasInspectableDetails =
+        cleanThoughts.length > 0 ||
+        stepTraces.length > 0 ||
+        Boolean(activeTool) ||
+        Boolean(memoryBankSummary);
 
     // Nothing to show on completed simple turns with no reasoning or tool activity
     if (!isLive && !hasInspectableDetails && (!thinkingMs || thinkingMs < 900)) {
@@ -265,6 +413,7 @@ export function AgentThoughtTimeline({
                                     Gathering what’s needed to answer clearly…
                                 </p>
                             )}
+                            {memoryBankSummary && <LibrarianCitationsBlock summary={memoryBankSummary} />}
                             {stepTraces.length > 0 && (
                                 <div className="space-y-1 border-t border-[var(--border-subtle)]/60 pt-2">
                                     {stepTraces.map((tr, i) => (
@@ -351,10 +500,11 @@ export function AgentThoughtTimeline({
                                     ))}
                                 </div>
                             )}
+                            {memoryBankSummary && <LibrarianCitationsBlock summary={memoryBankSummary} />}
                             {turnSteps.length > 0 && (
                                 <div
                                     className={
-                                        cleanThoughts.length > 0
+                                        cleanThoughts.length > 0 || memoryBankSummary
                                             ? "border-t border-[var(--border-subtle)]/60 pt-2"
                                             : ""
                                     }

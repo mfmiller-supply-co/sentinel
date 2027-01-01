@@ -15,6 +15,7 @@ pub mod infra_ops;
 pub mod launcher_api;
 pub mod launcher_services;
 pub mod lighting_engine;
+pub mod memory_bank_client;
 pub mod nas_backup;
 pub mod policy_engine;
 pub mod pwa_service;
@@ -45,7 +46,8 @@ pub use ai_guardrails::{
     GroundingAuditReport, ToolExecutionTier, ToolRiskClass, TurnExecutionGuard, tool_execution_tier,
 };
 pub use ai_memory::{
-    AgentStreamEvent, AiModelProfileView, SaveAiMemoryRequest, SaveAiModelProfileRequest,
+    AgentStreamEvent, AiModelProfileView, MemoryBankCitation, SaveAiMemoryRequest,
+    SaveAiModelProfileRequest,
 };
 pub use ai_memory_modules::{
     ImportMarkdownModuleRequest, LoadedModuleBadge, ResolvedMemoryModules, SaveMemoryModuleRequest,
@@ -55,6 +57,7 @@ pub use ai_vector::{
     AiUsageSnapshot, SystemPromptPreviewResponse, SystemPromptSectionPreview, VectorReindexReport,
     VectorSearchHit,
 };
+pub use memory_bank_client::{MemoryBankService, SentinelPointerResolver};
 
 pub use lighting_engine::{
     ADAPTIVE_LIGHTING_PREF_KEY, AdaptiveLightingConfig, AdaptiveLightingStatus, AdaptivePassReport,

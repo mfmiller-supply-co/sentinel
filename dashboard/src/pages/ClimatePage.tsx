@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DragDropProvider, DragOverlay } from "@dnd-kit/react";
 import { isSortableOperation } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
@@ -42,6 +42,7 @@ import { DeviceSchedulePanel } from "../components/DeviceSchedulePanel";
 import { Badge, Button, EmptyState, SegmentedControl } from "../components/ui";
 import { useResourceOrder } from "../hooks/useCameraOrder";
 import { describeWmoCode, useLocalWeather } from "../hooks/useLocalWeather";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 import {
     CLIMATE_DND_SENSORS,
@@ -228,6 +229,38 @@ export function ClimatePage() {
     ).length;
 
     const canReorder = thermostats.length > 1 || roomSensors.length > 1;
+
+    useEffect(() => {
+        if (activityThermostatId !== "all") {
+            const therm = thermostats.find((t) => t.id === activityThermostatId);
+            if (therm) {
+                useAppContextStore.getState().setEntity({
+                    kind: "room",
+                    id: therm.id,
+                    label: therm.name,
+                    subtitle: "Climate & HVAC",
+                });
+                return;
+            }
+        }
+        if (assigningSensor) {
+            useAppContextStore.getState().setEntity({
+                kind: "room",
+                id: assigningSensor.id,
+                label: assigningSensor.name,
+                subtitle: "Climate & HVAC",
+            });
+            return;
+        }
+        useAppContextStore.getState().setEntity(null);
+    }, [activityThermostatId, assigningSensor, thermostats]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     return (
         <div className="w-full min-w-0 space-y-5 pb-28 md:pb-10">

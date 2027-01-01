@@ -82,6 +82,19 @@ fn default_cat() -> String {
     "preference".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryBankCitation {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    #[serde(default)]
+    pub trust_tier: String,
+    pub rel_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_uri: Option<String>,
+    pub score: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentPlanStep {
     pub label: String,
@@ -106,6 +119,12 @@ pub enum AgentStreamEvent {
     ModulesLoaded {
         modules: Vec<crate::ai_memory_modules::LoadedModuleBadge>,
         total_tokens: i32,
+    },
+    MemoryBankAssembled {
+        memories_count: usize,
+        pointers_count: usize,
+        source: String,
+        citations: Vec<MemoryBankCitation>,
     },
     ToolStart {
         tool: String,

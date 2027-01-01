@@ -1,5 +1,16 @@
-import { useRef, useState } from "react";
-import { BookOpen, Check, Copy, GitBranch, Pin, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+    BookOpen,
+    Check,
+    Copy,
+    GitBranch,
+    MoreHorizontal,
+    Pin,
+    RotateCcw,
+    Sparkles,
+    Volume2,
+    VolumeX,
+} from "lucide-react";
 import type { AiToolTrace } from "../api/client";
 import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { toast } from "../store/toastStore";
@@ -22,7 +33,76 @@ export function AssistantMessageActionBar({
 }) {
     const [copied, setCopied] = useState(false);
     const [speaking, setSpeaking] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [alignMenuRight, setAlignMenuRight] = useState(false);
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const moreWrapRef = useRef<HTMLDivElement | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+
+    const hasOverflowActions = Boolean(onTogglePin || onFork || onSaveToRunbook);
+
+    const closeMenu = useCallback((restoreFocus = false) => {
+        setMenuOpen(false);
+        if (restoreFocus) {
+            window.requestAnimationFrame(() => {
+                moreWrapRef.current?.querySelector<HTMLElement>('[data-testid="msg-action-more"]')?.focus();
+            });
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!menuOpen) return;
+        const onPointerDown = (e: PointerEvent) => {
+            if (!moreWrapRef.current?.contains(e.target as Node)) {
+                setMenuOpen(false);
+            }
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeMenu(true);
+            }
+        };
+        document.addEventListener("pointerdown", onPointerDown);
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("pointerdown", onPointerDown);
+            document.removeEventListener("keydown", onKeyDown);
+        };
+    }, [closeMenu, menuOpen]);
+
+    const toggleOverflowMenu = () => {
+        if (menuOpen) {
+            closeMenu(false);
+            return;
+        }
+        if (typeof window !== "undefined" && moreWrapRef.current) {
+            const rect = moreWrapRef.current.getBoundingClientRect();
+            setAlignMenuRight(rect.left + 196 > window.innerWidth - 12);
+        }
+        setMenuOpen(true);
+    };
+
+    const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        const items = Array.from(
+            menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+        );
+        if (items.length === 0) return;
+        const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            items[(currentIdx + 1) % items.length]?.focus();
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            items[(currentIdx - 1 + items.length) % items.length]?.focus();
+        } else if (e.key === "Home") {
+            e.preventDefault();
+            items[0]?.focus();
+        } else if (e.key === "End") {
+            e.preventDefault();
+            items[items.length - 1]?.focus();
+        }
+    };
 
     const handleCopy = () => {
         if (typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -94,19 +174,24 @@ export function AssistantMessageActionBar({
     };
 
     return (
-        <div className="flex items-center gap-0.5 pt-1 text-[11px] text-[var(--text-muted)]/85">
+        <div
+            role="toolbar"
+            aria-label="Message actions"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-0.5 pt-1 text-[11px] text-[var(--text-muted)]/85"
+        >
             <HapticTapButton
                 scrollSafe
                 hapticStyle="light"
                 onClick={handleCopy}
                 title={copied ? "Copied" : "Copy response"}
                 ariaLabel={copied ? "Copied" : "Copy response"}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                dataTestId="msg-action-copy"
+                className="inline-flex h-8 min-w-8 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
             >
                 {copied ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                    <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" aria-hidden="true" />
                 ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline">{copied ? "Copied" : "Copy"}</span>
             </HapticTapButton>
@@ -118,54 +203,11 @@ export function AssistantMessageActionBar({
                     onClick={onRegenerate}
                     title="Retry response"
                     ariaLabel="Retry response"
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                    dataTestId="msg-action-retry"
+                    className="inline-flex h-8 min-w-8 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                 >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="hidden sm:inline">Retry</span>
-                </HapticTapButton>
-            )}
-
-            {onTogglePin && (
-                <HapticTapButton
-                    scrollSafe
-                    hapticStyle="light"
-                    onClick={onTogglePin}
-                    title={pinned ? "Unpin message" : "Pin message"}
-                    ariaLabel={pinned ? "Unpin message" : "Pin message"}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] active:scale-95 ${
-                        pinned ? "text-[var(--accent)]" : "hover:text-[var(--text-primary)]"
-                    }`}
-                >
-                    <Pin className={`h-3.5 w-3.5 ${pinned ? "fill-current" : ""}`} />
-                    <span className="hidden sm:inline">{pinned ? "Pinned" : "Pin"}</span>
-                </HapticTapButton>
-            )}
-
-            {onFork && (
-                <HapticTapButton
-                    scrollSafe
-                    hapticStyle="light"
-                    onClick={onFork}
-                    title="Fork chat from this message"
-                    ariaLabel="Fork chat from this message"
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                >
-                    <GitBranch className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Fork</span>
-                </HapticTapButton>
-            )}
-
-            {onSaveToRunbook && (
-                <HapticTapButton
-                    scrollSafe
-                    hapticStyle="light"
-                    onClick={onSaveToRunbook}
-                    title="Sync findings to Runbook"
-                    ariaLabel="Sync findings to Runbook"
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] active:scale-95"
-                >
-                    <BookOpen className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Runbook</span>
                 </HapticTapButton>
             )}
 
@@ -176,15 +218,104 @@ export function AssistantMessageActionBar({
                     onClick={() => void handleSpeak()}
                     title={speaking ? "Stop reading" : "Read aloud"}
                     ariaLabel={speaking ? "Stop reading" : "Read aloud"}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                    dataTestId="msg-action-read"
+                    className="inline-flex h-8 min-w-8 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                 >
                     {speaking ? (
-                        <VolumeX className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <VolumeX className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
                     ) : (
-                        <Volume2 className="h-3.5 w-3.5" />
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                     <span className="hidden sm:inline">{speaking ? "Stop" : "Read"}</span>
                 </HapticTapButton>
+            )}
+
+            {hasOverflowActions && (
+                <div ref={moreWrapRef} className="relative inline-flex">
+                    <HapticTapButton
+                        scrollSafe
+                        hapticStyle="light"
+                        onClick={toggleOverflowMenu}
+                        title="More message actions"
+                        ariaLabel="More message actions"
+                        ariaHaspopup="menu"
+                        ariaExpanded={menuOpen}
+                        dataTestId="msg-action-more"
+                        className={`inline-flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-lg px-2 transition active:scale-95 ${
+                            menuOpen || pinned
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    </HapticTapButton>
+
+                    {menuOpen && (
+                        <div
+                            ref={menuRef}
+                            role="menu"
+                            aria-label="More message actions"
+                            onKeyDown={handleMenuKeyDown}
+                            className={`sentinel-elevated-panel sentinel-popover-in absolute bottom-full z-40 mb-1.5 w-48 max-w-[calc(100vw-2rem)] space-y-0.5 rounded-xl border border-[var(--border-subtle)] p-1 shadow-xl ${
+                                alignMenuRight ? "right-0" : "left-0"
+                            }`}
+                        >
+                            {onTogglePin && (
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        closeMenu(false);
+                                        onTogglePin();
+                                    }}
+                                    className={`flex min-h-[36px] w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium transition hover:bg-[var(--bg-hover)] ${
+                                        pinned ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                    }`}
+                                >
+                                    <Pin
+                                        className={`h-3.5 w-3.5 shrink-0 ${pinned ? "fill-current" : ""}`}
+                                        aria-hidden="true"
+                                    />
+                                    <span>{pinned ? "Unpin" : "Pin"}</span>
+                                </button>
+                            )}
+                            {onFork && (
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        closeMenu(false);
+                                        onFork();
+                                    }}
+                                    className="flex min-h-[36px] w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                                >
+                                    <GitBranch
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                                        aria-hidden="true"
+                                    />
+                                    <span>Fork</span>
+                                </button>
+                            )}
+                            {onSaveToRunbook && (
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        closeMenu(false);
+                                        onSaveToRunbook();
+                                    }}
+                                    className="flex min-h-[36px] w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                                >
+                                    <BookOpen
+                                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                                        aria-hidden="true"
+                                    />
+                                    <span>Save to Runbook</span>
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
             )}
         </div>
     );

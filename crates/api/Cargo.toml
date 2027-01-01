@@ -22,6 +22,7 @@ sentinel-application = { workspace = true }
 sentinel-core = { workspace = true }
 sentinel-homekit = { workspace = true }
 sentinel-mcp = { workspace = true }
+sentinel-memory-bank = { workspace = true }
 sentinel-storage = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

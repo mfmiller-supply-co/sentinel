@@ -3,7 +3,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use sentinel_core::ActorContext;
+use sentinel_core::{ActorContext, AppContextEntityKind, AppContextPayload};
 
 use crate::AppService;
 use crate::ai_memory::AgentStreamEvent;
@@ -17,6 +17,7 @@ impl AppService {
     /// ("Add Freddy as a child and then assign him to the Nursery sensor"), full inventory listing
     /// (sensors, lights, cameras, family, automations, devices), Hatch sound machine control,
     /// room temperatures, Guest Wi-Fi QR codes, and zero-guess fail-closed execution!
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_local_zero_key_agent(
         &self,
         actor: &ActorContext,
@@ -24,10 +25,12 @@ impl AppService {
         user_text: &str,
         task_mode: bool,
         resolved_modules: &crate::ai_memory_modules::ResolvedMemoryModules,
+        app_context: Option<&AppContextPayload>,
         stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
     ) -> (String, Vec<Value>) {
-        let cleaned_user_text = strip_page_context_prefix(user_text);
-        let clauses = split_chained_clauses(cleaned_user_text);
+        let cleaned_raw = strip_page_context_prefix(user_text);
+        let cleaned_user_text = resolve_spatial_deictics(cleaned_raw, app_context);
+        let clauses = split_chained_clauses(&cleaned_user_text);
         let total_steps = clauses.len();
         let mut traces = Vec::new();
         let mut sections: Vec<String> = Vec::new();
@@ -121,18 +124,17 @@ impl AppService {
                 },
             );
             let t0 = Instant::now();
-            let res = self
-                .execute_agent_tool(
-                    actor,
-                    &rt.provider,
-                    name,
-                    &args,
-                    rt.allow_safe_auto_actions,
-                    false,
-                    Some(original_user_text),
-                    stream_tx,
-                )
-                .await;
+            let res = Box::pin(self.execute_agent_tool(
+                actor,
+                &rt.provider,
+                name,
+                &args,
+                rt.allow_safe_auto_actions,
+                false,
+                Some(original_user_text),
+                stream_tx,
+            ))
+            .await;
             let dur = t0.elapsed().as_millis() as u64;
             let trace = build_trace_entry(name, &args, &res, dur);
             let status = trace
@@ -1599,6 +1601,120 @@ fn extract_first_number(s: &str) -> Option<f64> {
     None
 }
 
+/// Resolves deictic spatial phrases (`"this room"`, `"this light"`, `"this camera"`, `"this device"`,
+/// `"here"`, etc.) against the active `app_context.entity` on word boundaries.
+pub(super) fn resolve_spatial_deictics(
+    text: &str,
+    app_context: Option<&AppContextPayload>,
+) -> String {
+    let Some(ctx) = app_context else {
+        return text.to_string();
+    };
+    let clean = ctx.sanitized();
+    let Some(ent) = clean.entity.as_ref() else {
+        return text.to_string();
+    };
+    let label = ent.label.trim();
+    if label.is_empty() || ent.kind == AppContextEntityKind::None {
+        return text.to_string();
+    }
+
+    let mut out = text.to_string();
+    let replacements: Vec<(&str, String)> = match ent.kind {
+        AppContextEntityKind::Room | AppContextEntityKind::Space => vec![
+            ("this room", label.to_string()),
+            ("this space", label.to_string()),
+            ("this light", format!("{label} light")),
+            ("this lamp", format!("{label} lamp")),
+            ("this thermostat", format!("{label} thermostat")),
+            ("this sensor", format!("{label} sensor")),
+            ("this device", label.to_string()),
+            ("here", label.to_string()),
+        ],
+        AppContextEntityKind::Camera => vec![
+            ("this camera", label.to_string()),
+            ("this doorbell", label.to_string()),
+            ("this device", label.to_string()),
+            ("here", label.to_string()),
+        ],
+        AppContextEntityKind::Device => vec![
+            ("this device", label.to_string()),
+            ("this light", label.to_string()),
+            ("this lamp", label.to_string()),
+            ("this thermostat", label.to_string()),
+            ("this sensor", label.to_string()),
+            ("this switch", label.to_string()),
+            ("this plug", label.to_string()),
+            ("here", label.to_string()),
+        ],
+        AppContextEntityKind::HouseAsset => vec![
+            ("this asset", label.to_string()),
+            ("this equipment", label.to_string()),
+            ("this system", label.to_string()),
+            ("this device", label.to_string()),
+            ("here", label.to_string()),
+        ],
+        AppContextEntityKind::RunbookPage => vec![
+            ("this runbook", format!("runbook {label}")),
+            ("this page", format!("runbook {label}")),
+            ("this doc", format!("runbook {label}")),
+            ("here", format!("runbook {label}")),
+        ],
+        AppContextEntityKind::TelemetrySection => vec![
+            ("this telemetry", label.to_string()),
+            ("this section", label.to_string()),
+            ("here", label.to_string()),
+        ],
+        AppContextEntityKind::None => Vec::new(),
+    };
+
+    for (pat, rep) in replacements {
+        out = replace_ascii_phrase_word_boundary(&out, pat, &rep);
+    }
+    out
+}
+
+fn replace_ascii_phrase_word_boundary(
+    input: &str,
+    phrase_lower: &str,
+    replacement: &str,
+) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let lower = input.to_ascii_lowercase();
+    let pat_len = phrase_lower.len();
+
+    while cursor < input.len() {
+        let Some(rel) = lower[cursor..].find(phrase_lower) else {
+            out.push_str(&input[cursor..]);
+            break;
+        };
+        let start = cursor + rel;
+        let end = start + pat_len;
+        let left_ok = start == 0
+            || !input[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let right_ok = end == input.len()
+            || !input[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+
+        if left_ok && right_ok {
+            out.push_str(&input[cursor..start]);
+            out.push_str(replacement);
+            cursor = end;
+        } else {
+            let advance = input[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&input[cursor..start + advance]);
+            cursor = start + advance;
+        }
+    }
+    out
+}
+
 fn resolve_pronouns_in_clause(clause: &str, ctx: &LocalChainContext) -> String {
     let mut out = clause.to_string();
     if let Some(ref member) = ctx.last_member {
@@ -1889,6 +2005,49 @@ mod task_chain_tests {
         assert!(
             crate::ai_memory::extract_light_query_tokens("is my light on?").is_empty(),
             "question words must not leak as a light name"
+        );
+    }
+
+    #[test]
+    fn resolves_spatial_deictics_on_word_boundaries() {
+        let room_ctx = AppContextPayload {
+            route: "/lights".to_string(),
+            page_label: "Lights".to_string(),
+            entity: Some(sentinel_core::AppContextEntity {
+                kind: AppContextEntityKind::Room,
+                id: "room-nursery".to_string(),
+                label: "Nursery".to_string(),
+                subtitle: None,
+                metadata: std::collections::BTreeMap::new(),
+            }),
+        };
+        assert_eq!(
+            resolve_spatial_deictics(
+                "turn off this light and check how hot it is here",
+                Some(&room_ctx)
+            ),
+            "turn off Nursery light and check how hot it is Nursery"
+        );
+        // Must not corrupt words like "there" or "where".
+        assert_eq!(
+            resolve_spatial_deictics("is there anything on in this room?", Some(&room_ctx)),
+            "is there anything on in Nursery?"
+        );
+
+        let cam_ctx = AppContextPayload {
+            route: "/security".to_string(),
+            page_label: "Cameras & Security".to_string(),
+            entity: Some(sentinel_core::AppContextEntity {
+                kind: AppContextEntityKind::Camera,
+                id: "cam-front".to_string(),
+                label: "Front Door".to_string(),
+                subtitle: None,
+                metadata: std::collections::BTreeMap::new(),
+            }),
+        };
+        assert_eq!(
+            resolve_spatial_deictics("snooze this camera for 30 minutes", Some(&cam_ctx)),
+            "snooze Front Door for 30 minutes"
         );
     }
 }

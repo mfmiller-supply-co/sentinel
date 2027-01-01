@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -62,6 +62,7 @@ import {
     healthTone,
 } from "../components/ui";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 type AssetTab = "overview" | "maintenance" | "manuals" | "history" | "automations";
@@ -72,6 +73,30 @@ export function HouseAssetDetailPage({ assetId }: { assetId: string }) {
     const { data: allAssets = [] } = useQuery(sentinelQueries.houseAssets(null));
     const { data: automations = [] } = useQuery(sentinelQueries.automations());
     const { data: resources = [] } = useQuery(sentinelQueries.resources());
+
+    useEffect(() => {
+        if (detail) {
+            useAppContextStore.getState().setEntity({
+                kind: "house_asset",
+                id: detail.asset.id,
+                label: detail.asset.name,
+                subtitle: detail.asset.location_text ?? detail.asset.category,
+                metadata: {
+                    system_id: detail.asset.system_id,
+                    category: detail.asset.category,
+                },
+            });
+        } else {
+            useAppContextStore.getState().setEntity(null);
+        }
+    }, [detail]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     const [activeTab, setActiveTab] = useState<AssetTab>("overview");
     const [mediaTarget, setMediaTarget] = useState<MediaPreviewTarget | null>(null);

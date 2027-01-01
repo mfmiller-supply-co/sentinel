@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
     ChevronDown,
@@ -23,6 +23,7 @@ import {
 } from "../lib/lightOrganization";
 import { presetOrbBackground, type CustomLightPreset } from "../lib/lightPresets";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 import {
     COLOR_SWATCHES,
@@ -132,6 +133,34 @@ export function RoomControlSheet({
         }
         return out;
     }, [allFloors, floorName]);
+
+    const unifiedId = unified?.id ?? null;
+    const unifiedName = unified?.name ?? null;
+    const wasOpenRef = useRef(false);
+
+    useEffect(() => {
+        if (open && unifiedId && unifiedName) {
+            wasOpenRef.current = true;
+            useAppContextStore.getState().setEntity({
+                kind: "room",
+                id: unifiedId,
+                label: unifiedName,
+                subtitle: floorName || undefined,
+            });
+        } else if (wasOpenRef.current) {
+            wasOpenRef.current = false;
+            useAppContextStore.getState().setEntity(null);
+        }
+    }, [floorName, open, unifiedId, unifiedName]);
+
+    useEffect(() => {
+        return () => {
+            if (!wasOpenRef.current) return;
+            wasOpenRef.current = false;
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     if (!open || !unified) return null;
 

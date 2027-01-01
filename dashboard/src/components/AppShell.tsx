@@ -1,4 +1,14 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+    Suspense,
+    lazy,
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from "react";
 import { useHotkey } from "@tanstack/react-hotkeys";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -16,9 +26,11 @@ import { formatRouteLabel, getLocalDeviceIdentity } from "../pwa/deviceIdentity"
 import { hydrateMobilePrefsFromServer, useMobilePrefs } from "../pwa/mobilePreferences";
 import { applyPwaUpdate, promptNativeInstall, usePwa } from "../pwa/usePwa";
 import { useAiDockStore } from "../store/aiDockStore";
+import { useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 import { useUiStore } from "../store/uiStore";
 import { useTheme } from "../theme/useTheme";
+import { describePageAiContext } from "./DesktopAiFooterBar";
 import { MobileNavSheet } from "./MobileNavSheet";
 import { PwaBanners } from "./PwaShellStatus";
 import { ToastViewport } from "./ToastViewport";
@@ -209,6 +221,10 @@ export function AppShell({
         if (pathname && useUiStore.getState().mobileMenuOpen) {
             useUiStore.getState().setMobileMenuOpen(false);
         }
+    }, [pathname]);
+
+    useLayoutEffect(() => {
+        useAppContextStore.getState().syncRoute(pathname, describePageAiContext(pathname).label);
     }, [pathname]);
 
     const clockText = useLiveClock(true);

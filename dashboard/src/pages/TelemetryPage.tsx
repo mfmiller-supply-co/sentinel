@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     Activity,
@@ -39,9 +39,19 @@ import {
 } from "../api/telemetryObsApi";
 import { Badge, Button, PageHeader, Section, SegmentedControl, formatBytes } from "../components/ui";
 import { UptimeBoardPanel } from "../components/UptimeBoardPanel";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 type SectionTab = "all" | "uptime" | "compute" | "network" | "power" | "targets";
+
+const TELEMETRY_SECTION_LABELS: Record<SectionTab, string> = {
+    all: "All Telemetry",
+    uptime: "Uptime Monitors",
+    compute: "Compute Hosts",
+    network: "Network & Wi-Fi",
+    power: "Power & UPS",
+    targets: "Scrape Targets",
+};
 
 const HOST_CHART_COLORS = [
     "var(--chart-1)",
@@ -286,6 +296,21 @@ export function TelemetryPage() {
     const [selectedHost, setSelectedHost] = useState<string>("all");
     const [grafanaMenuOpen, setGrafanaMenuOpen] = useState(false);
     const [configOpen, setConfigOpen] = useState(false);
+
+    useEffect(() => {
+        useAppContextStore.getState().setEntity({
+            kind: "telemetry_section",
+            id: sectionTab,
+            label: TELEMETRY_SECTION_LABELS[sectionTab],
+        });
+    }, [sectionTab]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     const overviewQuery = useQuery({
         queryKey: ["telemetry-overview", range],

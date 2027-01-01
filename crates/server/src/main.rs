@@ -941,6 +941,7 @@ streamable_http_enabled = true
             }
 
             let cancel = CancellationToken::new();
+            let supervisor_app = app.clone();
             let mut supervisor = RuntimeSupervisor::new(
                 app.clone(),
                 RuntimeConfig {
@@ -954,6 +955,14 @@ streamable_http_enabled = true
                 cancel.clone(),
             );
             supervisor.start().await?;
+
+            let memory_bank_scheduler = if !demo_mode {
+                supervisor_app
+                    .spawn_memory_bank_scheduler(cancel.clone())
+                    .await
+            } else {
+                None
+            };
 
             let guest_listen_addr = cfg
                 .guest
@@ -1052,6 +1061,9 @@ streamable_http_enabled = true
 
             if let Some(gt) = guest_task {
                 let _ = gt.await;
+            }
+            if let Some(mb_sched) = memory_bank_scheduler {
+                let _ = mb_sched.await;
             }
             supervisor.shutdown().await;
             if let Err(err) = app_shutdown.store().database().checkpoint_wal().await {

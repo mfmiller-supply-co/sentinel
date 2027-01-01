@@ -83,6 +83,7 @@ import {
 } from "../lib/lightPresets";
 import { readFavorites, recordRecentResource, toggleFavoriteResource } from "../navigation/registry";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 function hasWifiSetupSupport(r: Resource, descriptor?: IntegrationDescriptor | null): boolean {
@@ -1113,8 +1114,23 @@ export function ResourceDetailPage({ resourceId }: { resourceId: string }) {
     useEffect(() => {
         if (resource) {
             recordRecentResource(resource.id, resource.name);
+            useAppContextStore.getState().setEntity({
+                kind: "device",
+                id: resource.id,
+                label: resource.name,
+                subtitle: String(resource.kind),
+            });
+        } else {
+            useAppContextStore.getState().setEntity(null);
         }
     }, [resource]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     const execMutation = useMutation({
         mutationFn: (payload: {

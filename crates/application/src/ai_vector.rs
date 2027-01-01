@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use sentinel_core::{ActorContext, ActorId, DomainError, DomainResult};
+use sentinel_core::{ActorContext, ActorId, AppContextPayload, DomainError, DomainResult};
 use sentinel_storage::{
     AiVectorChunkRecord, UpsertAiMemory, UpsertAiVectorChunk, VectorIndexStats,
     cosine_similarity_packed, pack_f32_embedding, unpack_f32_embedding,
@@ -1793,6 +1793,7 @@ impl AppService {
     /// 1. Indexes the new chat Q&A exchange into `ai_vector_chunks` for cross-session recall.
     /// 2. Distills durable household preferences/facts into `ai_memories` (with deduplication).
     /// 3. Maintains a rolling conversation summary once a thread exceeds 18 messages.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_post_turn_knowledge_pipeline(
         &self,
         actor: ActorContext,
@@ -1800,6 +1801,7 @@ impl AppService {
         session_title: String,
         user_text: String,
         assistant_text: String,
+        app_context: Option<AppContextPayload>,
         rt: EffectiveModelRuntime,
     ) {
         let app = self.clone();
@@ -1834,7 +1836,9 @@ impl AppService {
                             metadata: json!({
                                 "actor_id": actor.actor_id.to_string(),
                                 "session_id": session_id,
-                                "route": "/assistant",
+                                "route": app_context
+                                    .as_ref()
+                                    .map_or("/assistant", |c| c.route.as_str()),
                             }),
                         })
                         .await;
@@ -1844,6 +1848,22 @@ impl AppService {
             // 2. Auto-Memory Distillation (explicit cues + lightweight LLM extraction)
             app.distill_turn_memories(&actor, &rt, &user_text, &assistant_text)
                 .await;
+
+            // 2b. Living Memory Bank auto-ingestion (Markdown + graph + sidecar/embedded fallback)
+            if !is_trivial_chat_turn(&user_text)
+                && let Err(err) = app
+                    .memory_bank()
+                    .ingest(
+                        &actor,
+                        &user_text,
+                        Some(&assistant_text),
+                        app_context.as_ref(),
+                        "chat_turn",
+                    )
+                    .await
+            {
+                tracing::debug!(error = %err, "post-turn living memory bank ingest skipped");
+            }
 
             // 3. Rolling Thread Compaction for long conversations
             app.maybe_compact_chat_session(&rt, &session_id, &session_title)
@@ -1859,28 +1879,7 @@ impl AppService {
         assistant_text: &str,
     ) {
         let trimmed = user_text.trim();
-        if trimmed.len() < 14 {
-            return;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        let word_count = trimmed.split_whitespace().count();
-        // Skip trivial social filler or pure greetings
-        if word_count <= 2
-            || matches!(
-                lower.trim_end_matches(['!', '.', '?']),
-                "hi" | "hello"
-                    | "hey"
-                    | "thanks"
-                    | "thank you"
-                    | "ok"
-                    | "okay"
-                    | "cool"
-                    | "got it"
-                    | "yes"
-                    | "no"
-                    | "sure"
-            )
-        {
+        if is_trivial_chat_turn(trimmed) {
             return;
         }
 
@@ -2303,6 +2302,30 @@ impl AppService {
             }
         });
     }
+}
+
+fn is_trivial_chat_turn(user_text: &str) -> bool {
+    let trimmed = user_text.trim();
+    if trimmed.len() < 14 {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let word_count = trimmed.split_whitespace().count();
+    word_count <= 2
+        || matches!(
+            lower.trim_end_matches(['!', '.', '?']),
+            "hi" | "hello"
+                | "hey"
+                | "thanks"
+                | "thank you"
+                | "ok"
+                | "okay"
+                | "cool"
+                | "got it"
+                | "yes"
+                | "no"
+                | "sure"
+        )
 }
 
 fn extract_durable_facts_deterministic(user_text: &str) -> Vec<(String, String, String, bool)> {

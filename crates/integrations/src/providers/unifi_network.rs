@@ -1296,8 +1296,10 @@ impl IntegrationProvider for UniFiNetworkProvider {
                 let is_gateway = dev_type == "udm" || dev_type == "ugw" || dev_type == "uxg";
                 let is_switch = dev_type == "usw";
                 let net_cap = if is_gateway {
-                    Capability::new(CapabilityKind::NetworkConnectivity)
-                        .with_commands(["network.set_client_vlan_override", "network.power_cycle_poe_port"])
+                    Capability::new(CapabilityKind::NetworkConnectivity).with_commands([
+                        "network.set_client_vlan_override",
+                        "network.power_cycle_poe_port",
+                    ])
                 } else if is_switch {
                     Capability::new(CapabilityKind::NetworkConnectivity)
                         .with_commands(["network.power_cycle_poe_port"])

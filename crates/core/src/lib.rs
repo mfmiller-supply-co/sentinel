@@ -1,3 +1,4 @@
+pub mod ai_context;
 pub mod auth;
 pub mod automation;
 pub mod command;
@@ -12,6 +13,7 @@ pub mod resource;
 pub mod runtime;
 pub mod telemetry;
 
+pub use ai_context::{AppContextEntity, AppContextEntityKind, AppContextPayload};
 pub use auth::{
     ALL_ROLE_SECTIONS, AccessTokenSummary, ActorContext, PermissionScope, RoleDefinition,
     TransportKind,

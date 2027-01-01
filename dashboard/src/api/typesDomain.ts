@@ -1,6 +1,42 @@
 import type { components } from "./generated";
 import type { CameraBookmark } from "./typesCore";
 
+export type AppContextEntityKind = components["schemas"]["AppContextEntityKind"];
+export type AppContextEntity = components["schemas"]["AppContextEntity"];
+export type AppContextPayload = components["schemas"]["AppContextPayload"];
+
+export type MemoryKind = components["schemas"]["MemoryKind"];
+export type MemoryStatus = components["schemas"]["MemoryStatus"];
+export type TrustTier = components["schemas"]["TrustTier"];
+export type EdgeRelation = components["schemas"]["EdgeRelation"];
+export type NoteLink = components["schemas"]["NoteLink"];
+export type SmartPointer = components["schemas"]["SmartPointer"];
+export type MemoryNoteSummary = components["schemas"]["MemoryNoteSummary"];
+export type MemoryBankNoteDetail = components["schemas"]["MemoryBankNoteDetail"];
+export type MemoryBankListResponse = components["schemas"]["MemoryBankListResponse"];
+export type MemoryBankArchiveResponse = components["schemas"]["MemoryBankArchiveResponse"];
+export type GraphNode = components["schemas"]["GraphNode"];
+export type MemoryEdge = components["schemas"]["MemoryEdge"];
+export type MemoryBankGraphResponse = components["schemas"]["MemoryBankGraphResponse"];
+export type MemoryBankHealthDto = components["schemas"]["MemoryBankHealthDto"];
+export type MemoryBankPinRequest = components["schemas"]["MemoryBankPinRequest"];
+export type MemoryBankRestoreRequest = components["schemas"]["MemoryBankRestoreRequest"];
+export type MemoryBankSleepCycleRequest = components["schemas"]["MemoryBankSleepCycleRequest"];
+export type MemoryBankSleepCycleReport = components["schemas"]["MemoryBankSleepCycleReport"];
+export type ArchivedItemSummary = components["schemas"]["ArchivedItemSummary"];
+export type MaintenanceRunRecord = components["schemas"]["MaintenanceRunRecord"];
+export type MemoryBankSleepRunsResponse = components["schemas"]["MemoryBankSleepRunsResponse"];
+export type MemoryBankReindexRequest = components["schemas"]["MemoryBankReindexRequest"];
+export type MemoryBankReindexReport = components["schemas"]["MemoryBankReindexReport"];
+export type MemoryBankCitation = components["schemas"]["MemoryBankCitation"];
+
+export interface MemoryBankAssembledMeta {
+    memories_count: number;
+    pointers_count: number;
+    source: string;
+    citations: MemoryBankCitation[];
+}
+
 export type SetupFlowDescriptor = components["schemas"]["SetupFlowDescriptor"];
 
 export interface UiFieldSchema {
@@ -199,6 +235,7 @@ export type AgentStreamEvent =
     | { type: "thinking"; text: string; elapsed_ms: number }
     | { type: "plan"; title: string; steps: Array<{ label: string; status: string }> }
     | { type: "modules_loaded"; modules: LoadedModuleBadge[]; total_tokens: number }
+    | ({ type: "memory_bank_assembled" } & MemoryBankAssembledMeta)
     | { type: "tool_start"; tool: string; label: string }
     | {
           type: "tool_done";
@@ -211,6 +248,8 @@ export type AgentStreamEvent =
     | { type: "delta"; text: string }
     | { type: "done"; response: AgentChatTurnResponse }
     | { type: "error"; message: string };
+
+export type AiChatStreamEvent = AgentStreamEvent;
 
 export interface AiProviderTestResult {
     ok: boolean;

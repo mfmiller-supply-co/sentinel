@@ -34,7 +34,7 @@ use sentinel_application::{
     SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
     strip_markdown_for_speech,
 };
-use sentinel_core::{CommandRequest, CorrelationId, ResourceId, ResourceKind};
+use sentinel_core::{AppContextPayload, CommandRequest, CorrelationId, ResourceId, ResourceKind};
 use sentinel_storage::{
     AiChatMessageRecord, AiChatSessionRecord, AiMemoryModuleRecord, AiMemoryRecord,
 };
@@ -159,6 +159,7 @@ pub fn ai_router() -> Router<ApiState> {
         )
         .route("/shortcuts/ask", post(post_shortcut_ask))
         .route("/shortcuts/action", post(post_shortcut_action))
+        .merge(crate::memory_bank_routes::memory_bank_router())
 }
 
 async fn get_ai_config(
@@ -572,6 +573,8 @@ struct SendChatMessageBody {
     task_mode: bool,
     #[serde(default)]
     attachment_ids: Vec<String>,
+    #[serde(default)]
+    app_context: Option<AppContextPayload>,
 }
 
 async fn post_chat_upload(
@@ -661,6 +664,7 @@ async fn post_chat_message(
             &body.pinned_modules,
             body.task_mode,
             &body.attachment_ids,
+            body.app_context.as_ref(),
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
@@ -686,6 +690,7 @@ async fn post_chat_message_stream(
             &body.pinned_modules,
             body.task_mode,
             &body.attachment_ids,
+            body.app_context.as_ref(),
             tx,
         )
         .await;
@@ -959,6 +964,7 @@ async fn post_shortcut_ask(
             &[],
             body.task_mode,
             &[],
+            None,
         )
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;

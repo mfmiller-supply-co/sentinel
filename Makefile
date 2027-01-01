@@ -1,4 +1,4 @@
-.PHONY: dev-backend dev-frontend build test fmt fmt-check lint openapi contracts e2e release ci
+.PHONY: dev-backend dev-frontend build test fmt fmt-check lint openapi contracts e2e release release-memoryd ci
 
 dev-backend:
 	cargo run -p sentinel-server -- serve --dev-seed
@@ -37,7 +37,10 @@ build-frontend:
 	pnpm --dir dashboard run build
 
 release: build-frontend
-	cargo build --release -p sentinel-server
+	cargo build --release -p sentinel-server --bin sentinel -p sentinel-memory-bank --bin sentinel-memoryd
+
+release-memoryd:
+	cargo build --release -p sentinel-memory-bank --bin sentinel-memoryd
 
 e2e:
 	pnpm --dir dashboard run test:e2e

@@ -45,6 +45,7 @@ import {
     getCategoryColorVar,
 } from "../components/RunbookTags";
 import { Badge, Button, KbdChord, ModalDialog } from "../components/ui";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 const STANDARD_CATEGORIES = [
@@ -502,6 +503,29 @@ export function RunbookPage({ initialSlug }: { initialSlug?: string }) {
     });
 
     const page = pageQuery.data ?? null;
+
+    const pageTitle = page?.title ?? null;
+    const pageCategory = page?.category ?? undefined;
+
+    useEffect(() => {
+        if (activeSlug) {
+            useAppContextStore.getState().setEntity({
+                kind: "runbook_page",
+                id: activeSlug,
+                label: pageTitle ?? activeSlug,
+                subtitle: pageCategory,
+            });
+        } else {
+            useAppContextStore.getState().setEntity(null);
+        }
+    }, [activeSlug, pageCategory, pageTitle]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     // Sequential Prev / Next navigation across the ordered runbook
     const { prevPage, nextPage } = useMemo(() => {

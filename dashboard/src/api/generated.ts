@@ -4,6 +4,182 @@
  */
 
 export interface paths {
+    "/api/v1/ai/memory-bank/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory_bank_archive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_bank_graph"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/graph/neighborhood/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_bank_graph_neighborhood"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_bank_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory_bank_memories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/memories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_bank_memory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/memories/{id}/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_pin_memory_bank_memory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/memories/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_restore_memory_bank_memory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_memory_bank_reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/sleep-cycle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_memory_bank_sleep_cycle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/memory-bank/sleep-cycles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory_bank_sleep_cycles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -978,6 +1154,29 @@ export interface components {
             message: string;
             reason?: string | null;
         };
+        /** @description Active entity currently inspected on the active UI route. */
+        AppContextEntity: {
+            id: string;
+            kind: components["schemas"]["AppContextEntityKind"];
+            label: string;
+            metadata?: {
+                [key: string]: string;
+            };
+            subtitle?: string | null;
+        };
+        /**
+         * @description Kind of household or infrastructure entity currently focused in the UI.
+         * @enum {string}
+         */
+        AppContextEntityKind: "room" | "device" | "camera" | "telemetry_section" | "house_asset" | "runbook_page" | "space" | "none";
+        /** @description Structured spatial UI context attached to an assistant turn. */
+        AppContextPayload: {
+            entity?: components["schemas"]["AppContextEntity"] | null;
+            /** @description Human-readable page label (e.g. "Cameras & Security", "Telemetry"). */
+            page_label: string;
+            /** @description Canonical route path where context originated (e.g. "/security", "/house/assets/hvac-1"). */
+            route: string;
+        };
         /**
          * @description How this resource relates to Apple Home, reinforcing Sentinel's positioning:
          *     prefer native Apple Home / Matter integrations and only bridge what lacks native support.
@@ -1046,6 +1245,26 @@ export interface components {
             generated_at: string;
             lanes: components["schemas"]["ArchitectureBusLaneDto"][];
             providers: components["schemas"]["ArchitectureProviderNodeDto"][];
+        };
+        /** @description Summary of a note archived during a sleep cycle. */
+        ArchivedItemSummary: {
+            /** @description Exact archive reason (`low_salience_decay`, `superseded_by:...`, `stale_episode`, `noise_low_signal`). */
+            archive_reason: string;
+            /** @description RFC3339 archive timestamp. */
+            archived_at: string;
+            /** @description Note ID. */
+            id: string;
+            /** @description Note kind. */
+            kind: components["schemas"]["MemoryKind"];
+            /** @description Target relative path under `archive/YYYY-MM/`. */
+            rel_path: string;
+            /**
+             * Format: double
+             * @description Salience at time of archiving.
+             */
+            salience: number;
+            /** @description Note title. */
+            title: string;
         };
         AuditRecordDto: {
             action: string;
@@ -1358,6 +1577,11 @@ export interface components {
             would_execute: boolean;
         };
         /**
+         * @description Typed relationship between two nodes in the Memory Bank knowledge graph.
+         * @enum {string}
+         */
+        EdgeRelation: "mentions" | "belongs_to" | "prefers" | "points_to" | "co_recalled_with" | "supersedes" | "fixed_by";
+        /**
          * Format: uuid
          * @description Identity of a domain event.
          */
@@ -1379,6 +1603,34 @@ export interface components {
         };
         /** @enum {string} */
         FailurePolicy: "stop" | "continue";
+        /** @description Lightweight graph node representation for graph inspection endpoints. */
+        GraphNode: {
+            /** @description Authoritative flag. */
+            authoritative: boolean;
+            /** @description Canonical note ID. */
+            id: string;
+            /** @description Node kind. */
+            kind: components["schemas"]["MemoryKind"];
+            /** @description Pinned flag. */
+            pinned: boolean;
+            /** @description Optional smart pointer URI. */
+            pointer_uri?: string | null;
+            /** @description Relative path in vault. */
+            rel_path: string;
+            /**
+             * Format: double
+             * @description Salience score in `[0.0, 1.0]`.
+             */
+            salience: number;
+            /** @description Visibility scope. */
+            scope: string;
+            /** @description Lifecycle status. */
+            status: components["schemas"]["MemoryStatus"];
+            /** @description Display title. */
+            title: string;
+            /** @description Trust tier. */
+            trust_tier: components["schemas"]["TrustTier"];
+        };
         HealthResponse: {
             build_sha?: string | null;
             build_time?: string | null;
@@ -1511,6 +1763,235 @@ export interface components {
             /** Format: int64 */
             state_version: number;
         };
+        /** @description Persisted historical sleep-cycle record (`GET /v1/maintenance/runs`). */
+        MaintenanceRunRecord: {
+            /** @description Number of archived notes. */
+            archived_count: number;
+            /** @description IDs of notes archived during this run. */
+            archived_ids: string[];
+            /** @description RFC3339 creation timestamp. */
+            created_at: string;
+            /** @description Number of decayed notes. */
+            decayed_count: number;
+            /** @description Relative path to the Markdown digest. */
+            digest_rel_path: string;
+            /** @description Number of reinforced co-occurrence edges. */
+            edges_reinforced: number;
+            /** @description Run ID. */
+            id: string;
+            /** @description Number of reviewed notes. */
+            reviewed_count: number;
+            /** @description Run date (`YYYY-MM-DD`). */
+            run_date: string;
+            /** @description Number of strengthened notes. */
+            strengthened_count: number;
+            /** @description Rendered Markdown digest summary. */
+            summary_markdown: string;
+            /** @description Trigger source (`"scheduler"` or `"manual"`). */
+            trigger_source: string;
+        };
+        MemoryBankArchiveResponse: {
+            items: components["schemas"]["MemoryNoteSummary"][];
+            total: number;
+        };
+        MemoryBankCitation: {
+            id: string;
+            kind: string;
+            pointer_uri?: string | null;
+            rel_path: string;
+            /** Format: double */
+            score: number;
+            title: string;
+            trust_tier?: string;
+        };
+        MemoryBankGraphResponse: {
+            center_id?: string | null;
+            edges: components["schemas"]["MemoryEdge"][];
+            nodes: components["schemas"]["GraphNode"][];
+        };
+        MemoryBankHealthDto: {
+            active_count: number;
+            archived_count: number;
+            auth_required: boolean;
+            edge_count: number;
+            fallback_active: boolean;
+            last_sleep_cycle_at?: string | null;
+            mode: string;
+            ok: boolean;
+            pinned_count: number;
+            sidecar_url_configured: boolean;
+            superseded_count: number;
+            vault_dir: string;
+            version: string;
+        };
+        MemoryBankListResponse: {
+            memories: components["schemas"]["MemoryNoteSummary"][];
+            total: number;
+        };
+        MemoryBankNoteDetail: {
+            /** Format: int64 */
+            access_count: number;
+            archive_reason?: string | null;
+            archived_at?: string | null;
+            authoritative: boolean;
+            body: string;
+            /** Format: double */
+            confidence: number;
+            created_at: string;
+            entities: string[];
+            extra?: {
+                [key: string]: unknown;
+            };
+            id: string;
+            kind: components["schemas"]["MemoryKind"];
+            last_accessed_at?: string | null;
+            last_decayed_at?: string | null;
+            links: components["schemas"]["NoteLink"][];
+            pinned: boolean;
+            pointer_uri?: string | null;
+            rel_path: string;
+            resolved_pointer?: components["schemas"]["SmartPointer"] | null;
+            routes: string[];
+            /** Format: double */
+            salience: number;
+            scope: string;
+            status: components["schemas"]["MemoryStatus"];
+            superseded_by?: string | null;
+            tags: string[];
+            title: string;
+            trust_tier: components["schemas"]["TrustTier"];
+            updated_at: string;
+        };
+        MemoryBankPinRequest: {
+            pinned: boolean;
+        };
+        MemoryBankReindexReport: {
+            /** Format: int64 */
+            duration_ms: number;
+            inserted: number;
+            moved: number;
+            pruned: number;
+            scanned_files: number;
+            unchanged: number;
+            updated: number;
+        };
+        MemoryBankReindexRequest: {
+            force?: boolean | null;
+        };
+        MemoryBankRestoreRequest: {
+            pin?: boolean | null;
+        };
+        MemoryBankSleepCycleReport: {
+            archived_count: number;
+            archived_items: components["schemas"]["ArchivedItemSummary"][];
+            decayed_count: number;
+            digest_rel_path: string;
+            dry_run: boolean;
+            edges_reinforced: number;
+            reviewed_count: number;
+            run_date: string;
+            run_id: string;
+            strengthened_count: number;
+            summary_markdown: string;
+            trigger_source: string;
+        };
+        MemoryBankSleepCycleRequest: {
+            dry_run?: boolean | null;
+        };
+        MemoryBankSleepRunsResponse: {
+            runs: components["schemas"]["MaintenanceRunRecord"][];
+        };
+        /** @description Directed weighted edge stored in the SQLite knowledge graph. */
+        MemoryEdge: {
+            /**
+             * Format: int64
+             * @description Number of corroborating observations / co-recalls.
+             */
+            evidence_count: number;
+            /** @description Edge row identifier. */
+            id: string;
+            /** @description Provenance (`"explicit"`, `"co_recall"`, `"ingest"`, `"contradiction"`). */
+            provenance: string;
+            /** @description Semantic edge relation. */
+            relation: components["schemas"]["EdgeRelation"];
+            /** @description Source memory note ID. */
+            source_id: string;
+            /** @description Target memory note ID. */
+            target_id: string;
+            /** @description RFC3339 update timestamp. */
+            updated_at: string;
+            /**
+             * Format: double
+             * @description Edge weight.
+             */
+            weight: number;
+        };
+        /**
+         * @description Classification of a memory note in the Living Memory Bank.
+         * @enum {string}
+         */
+        MemoryKind: "fact" | "entity" | "procedure" | "episode" | "pointer";
+        /** @description Compact summary of a memory note for list and archive review responses. */
+        MemoryNoteSummary: {
+            /**
+             * Format: int64
+             * @description Recall count.
+             */
+            access_count: number;
+            /** @description Exact archive reason if archived. */
+            archive_reason?: string | null;
+            /** @description RFC3339 archive timestamp if archived. */
+            archived_at?: string | null;
+            /** @description Authoritative flag. */
+            authoritative: boolean;
+            /** @description Short body preview snippet. */
+            body_preview: string;
+            /**
+             * Format: double
+             * @description Confidence score in `[0.0, 1.0]`.
+             */
+            confidence: number;
+            /** @description Associated entities. */
+            entities: string[];
+            /** @description Stable canonical identifier. */
+            id: string;
+            /** @description Classification kind. */
+            kind: components["schemas"]["MemoryKind"];
+            /** @description RFC3339 last accessed timestamp. */
+            last_accessed_at?: string | null;
+            /** @description Pinned flag. */
+            pinned: boolean;
+            /** @description Optional smart pointer URI. */
+            pointer_uri?: string | null;
+            /** @description Relative path inside the vault directory. */
+            rel_path: string;
+            /** @description Associated UI routes. */
+            routes: string[];
+            /**
+             * Format: double
+             * @description Current salience score in `[0.0, 1.0]`.
+             */
+            salience: number;
+            /** @description Visibility scope. */
+            scope: string;
+            /** @description Lifecycle status. */
+            status: components["schemas"]["MemoryStatus"];
+            /** @description Superseding note ID if superseded. */
+            superseded_by?: string | null;
+            /** @description Topic tags. */
+            tags: string[];
+            /** @description Human-readable title. */
+            title: string;
+            /** @description Trust/provenance tier. */
+            trust_tier: components["schemas"]["TrustTier"];
+            /** @description RFC3339 last updated timestamp. */
+            updated_at: string;
+        };
+        /**
+         * @description Lifecycle status of a memory note.
+         * @enum {string}
+         */
+        MemoryStatus: "active" | "pinned" | "archived" | "superseded";
         MetricValue: {
             /** @enum {string} */
             kind: "number";
@@ -1557,6 +2038,18 @@ export interface components {
             vlan_id?: number | null;
             vlan_name?: string | null;
             wired?: boolean;
+        };
+        /** @description Outgoing weighted edge declaration stored in YAML frontmatter `links`. */
+        NoteLink: {
+            /** @description Semantic edge relation. */
+            rel?: components["schemas"]["EdgeRelation"];
+            /** @description Target memory note ID (e.g. `"entity:furnace"`). */
+            target: string;
+            /**
+             * Format: double
+             * @description Edge weight (typically `0.1..=5.0`).
+             */
+            weight?: number;
         };
         PairHapIntegrationRequest: {
             host: string;
@@ -1719,6 +2212,25 @@ export interface components {
             method?: string | null;
             title: string;
             ui_schema?: unknown;
+        };
+        /** @description Resolved smart pointer entry returned by Librarian assembly or pointer resolution. */
+        SmartPointer: {
+            /** @description Additional structured metadata from live resolution. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** @description Backing memory note ID. */
+            note_id: string;
+            /** @description Backing Markdown path. */
+            rel_path: string;
+            /** @description Resolved application route, if available. */
+            resolved_route?: string | null;
+            /** @description Resolved live summary from the pointer resolver, if available. */
+            resolved_summary?: string | null;
+            /** @description Display title. */
+            title: string;
+            /** @description Smart pointer URI (`pointer://runbook/...`, `pointer://house/asset/...`, `pointer://telemetry/...`). */
+            uri: string;
         };
         Space: {
             /** Format: date-time */
@@ -1899,6 +2411,11 @@ export interface components {
          * @enum {string}
          */
         TrustState: "discovered" | "identified" | "enrolled" | "authorized" | "restricted" | "quarantined" | "revoked";
+        /**
+         * @description Epistemic provenance and confidence weight tier for a memory note.
+         * @enum {string}
+         */
+        TrustTier: "authoritative" | "verified" | "observed" | "agent_draft" | "unverified";
         UpdateResourceAssignmentRequest: {
             assigned_user_ids?: string[];
             custom_aliases?: string[];
@@ -2100,6 +2617,251 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_memory_bank_archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankArchiveResponse"];
+                };
+            };
+        };
+    };
+    get_memory_bank_graph: {
+        parameters: {
+            query?: {
+                include_archived?: boolean | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankGraphResponse"];
+                };
+            };
+        };
+    };
+    get_memory_bank_graph_neighborhood: {
+        parameters: {
+            query?: {
+                hops?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankGraphResponse"];
+                };
+            };
+        };
+    };
+    get_memory_bank_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankHealthDto"];
+                };
+            };
+        };
+    };
+    list_memory_bank_memories: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                kind?: string | null;
+                q?: string | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankListResponse"];
+                };
+            };
+        };
+    };
+    get_memory_bank_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankNoteDetail"];
+                };
+            };
+        };
+    };
+    post_pin_memory_bank_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryBankPinRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankNoteDetail"];
+                };
+            };
+        };
+    };
+    post_restore_memory_bank_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryBankRestoreRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankNoteDetail"];
+                };
+            };
+        };
+    };
+    post_memory_bank_reindex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryBankReindexRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankReindexReport"];
+                };
+            };
+        };
+    };
+    post_memory_bank_sleep_cycle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryBankSleepCycleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankSleepCycleReport"];
+                };
+            };
+        };
+    };
+    list_memory_bank_sleep_cycles: {
+        parameters: {
+            query?: {
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryBankSleepRunsResponse"];
+                };
+            };
+        };
+    };
     list_audit: {
         parameters: {
             query?: never;

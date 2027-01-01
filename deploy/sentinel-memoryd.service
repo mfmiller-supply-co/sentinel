@@ -1,0 +1,29 @@
+[Unit]
+Description=Sentinel Living Memory Bank Sidecar (REST + Streamable HTTP MCP)
+Documentation=https://github.com/mfmiller-supply-co/sentinel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=SENTINEL_MEMORY_BIND=127.0.0.1:8787
+Environment=SENTINEL_MEMORY_BANK_DIR=%h/.local/share/sentinel/memory-bank
+Environment=SENTINEL_MEMORY_FALLBACK_DIR=%h/.local/share/sentinel/memory-bank-fallback
+Environment=SENTINEL_MEMORY_SLEEP_TIME=03:15
+EnvironmentFile=-%h/.config/sentinel/memoryd.env
+ExecStart=/usr/local/bin/sentinel-memoryd serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryHigh=384M
+MemoryMax=512M
+CPUQuota=150%
+TasksMax=128
+
+[Install]
+WantedBy=default.target

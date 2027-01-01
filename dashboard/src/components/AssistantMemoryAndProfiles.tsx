@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     AlertTriangle,
+    Archive,
+    BookMarked,
     Brain,
     Check,
     CheckCircle2,
@@ -10,6 +12,8 @@ import {
     Eye,
     KeyRound,
     Loader2,
+    Moon,
+    Network,
     Plus,
     RefreshCw,
     Sparkles,
@@ -17,8 +21,15 @@ import {
     Trash2,
 } from "lucide-react";
 import { api, type AiConfigView, type AiModelProfileView, type AiProviderTestResult } from "../api/client";
+import { memoryBankApi, memoryBankKeys } from "../api/memoryBankApi";
 import { toast } from "../store/toastStore";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
+import {
+    MemoryBankActivePanel,
+    MemoryBankArchivePanel,
+    MemoryBankSleepDigestPanel,
+} from "./MemoryBankPanels";
+import { MemoryGraphInspector } from "./MemoryGraphInspector";
 import { MemoryModulesPanel } from "./MemoryModulesPanel";
 import { Badge, Button, IosSwitch, ModalDialog } from "./ui";
 
@@ -143,6 +154,16 @@ function formatMemoryKeyLabel(key: string): string {
     return clean.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+type BrainDrawerTab =
+    | "bank-active"
+    | "bank-archive"
+    | "bank-sleep"
+    | "bank-graph"
+    | "vector"
+    | "modules"
+    | "list"
+    | "add";
+
 export function MemoryManagerModal({
     open,
     onOpenChange,
@@ -155,7 +176,9 @@ export function MemoryManagerModal({
     onTogglePin?: (slug: string) => void;
 }) {
     const qc = useQueryClient();
-    const [view, setView] = useState<"vector" | "modules" | "list" | "add">("vector");
+    const tabIdPrefix = useId();
+    const tabListRef = useRef<HTMLDivElement | null>(null);
+    const [view, setView] = useState<BrainDrawerTab>("bank-active");
     const [category, setCategory] = useState<string>("alias");
     const [customKey, setCustomKey] = useState("");
     const [showAdvancedKey, setShowAdvancedKey] = useState(false);
@@ -165,6 +188,13 @@ export function MemoryManagerModal({
     const { data: memories = [] } = useQuery({
         queryKey: ["ai-memories"],
         queryFn: () => api.listAiMemories(),
+        enabled: open,
+        staleTime: 10_000,
+    });
+
+    const { data: bankHealth } = useQuery({
+        queryKey: memoryBankKeys.health(),
+        queryFn: () => memoryBankApi.getHealth(),
         enabled: open,
         staleTime: 10_000,
     });
@@ -216,6 +246,66 @@ export function MemoryManagerModal({
     const learnedHabits = memories.filter((m) => m.source === "learned_habit");
     const activeCatMeta = MEMORY_CATEGORIES.find((c) => c.id === category) ?? MEMORY_CATEGORIES[0];
 
+    const drawerTabs: Array<{
+        id: BrainDrawerTab;
+        label: string;
+        icon: typeof Database;
+        count?: number;
+    }> = [
+        {
+            id: "bank-active",
+            label: "Active Bank",
+            icon: BookMarked,
+            count: bankHealth ? bankHealth.active_count + bankHealth.pinned_count : undefined,
+        },
+        {
+            id: "bank-archive",
+            label: "Review Archive",
+            icon: Archive,
+            count: bankHealth?.archived_count,
+        },
+        {
+            id: "bank-sleep",
+            label: "Sleep Digest",
+            icon: Moon,
+        },
+        {
+            id: "bank-graph",
+            label: "Memory Graph",
+            icon: Network,
+        },
+        { id: "vector", label: "Vector DB", icon: Database },
+        { id: "modules", label: "Modules", icon: Sparkles },
+        { id: "list", label: "Facts", icon: Brain, count: memories.length },
+        { id: "add", label: "Teach", icon: Plus },
+    ];
+
+    const selectTab = (nextId: BrainDrawerTab, btn?: HTMLButtonElement | null) => {
+        setView(nextId);
+        if (btn && typeof btn.scrollIntoView === "function") {
+            btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+    };
+
+    const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        const idx = drawerTabs.findIndex((t) => t.id === view);
+        if (idx < 0) return;
+        let nextIdx = idx;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % drawerTabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + drawerTabs.length) % drawerTabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = drawerTabs.length - 1;
+        else return;
+        e.preventDefault();
+        const nextTab = drawerTabs[nextIdx];
+        if (!nextTab) return;
+        const btn = tabListRef.current?.querySelector<HTMLButtonElement>(
+            `#${CSS.escape(`${tabIdPrefix}-tab-${nextTab.id}`)}`,
+        );
+        btn?.focus();
+        selectTab(nextTab.id, btn);
+    };
+
     return (
         <ModalDialog
             open={open}
@@ -224,310 +314,311 @@ export function MemoryManagerModal({
             onOpenChange={onOpenChange}
             title="Neural Core & Memory"
         >
-            <div className="space-y-4">
-                {/* Clean 4-Tab Segmented Switcher: Vector DB, Brain Modules, Facts, Teach */}
-                <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1 sm:grid-cols-4">
-                    <button
-                        type="button"
-                        onClick={() => setView("vector")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
-                            view === "vector"
-                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Vector DB</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setView("modules")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
-                            view === "modules"
-                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Modules</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setView("list")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
-                            view === "list"
-                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Facts ({memories.length})</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setView("add")}
-                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition sm:text-[12.5px] ${
-                            view === "add"
-                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>Teach</span>
-                    </button>
+            <div className="min-w-0 space-y-4">
+                {/* Single-row Horizontally Scrollable Tablist (zero wrap & zero 375px overflow) */}
+                <div
+                    ref={tabListRef}
+                    role="tablist"
+                    aria-label="Brain and Memory Bank views"
+                    onKeyDown={handleTabListKeyDown}
+                    className="no-scrollbar flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1"
+                >
+                    {drawerTabs.map((t) => {
+                        const Icon = t.icon;
+                        const selected = view === t.id;
+                        return (
+                            <button
+                                key={t.id}
+                                id={`${tabIdPrefix}-tab-${t.id}`}
+                                type="button"
+                                role="tab"
+                                aria-selected={selected}
+                                tabIndex={selected ? 0 : -1}
+                                data-testid={`brain-tab-${t.id}`}
+                                onClick={(e) => selectTab(t.id, e.currentTarget)}
+                                className={`relative flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold transition ${
+                                    selected
+                                        ? "border-b-2 border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <Icon
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                                    aria-hidden="true"
+                                />
+                                <span className="whitespace-nowrap">{t.label}</span>
+                                {t.count !== undefined && (
+                                    <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+                                        {t.count}
+                                    </span>
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
 
-                {view === "vector" ? (
-                    <AssistantKnowledgePanel />
-                ) : view === "modules" ? (
-                    <MemoryModulesPanel pinnedSlugs={pinnedSlugs} onTogglePin={onTogglePin} />
-                ) : view === "add" ? (
-                    <div className="space-y-4">
-                        {/* Category Pills */}
-                        <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                                Type
+                <div role="tabpanel" aria-labelledby={`${tabIdPrefix}-tab-${view}`} className="min-w-0">
+                    {view === "bank-active" ? (
+                        <MemoryBankActivePanel />
+                    ) : view === "bank-archive" ? (
+                        <MemoryBankArchivePanel />
+                    ) : view === "bank-sleep" ? (
+                        <MemoryBankSleepDigestPanel />
+                    ) : view === "bank-graph" ? (
+                        <MemoryGraphInspector />
+                    ) : view === "vector" ? (
+                        <AssistantKnowledgePanel />
+                    ) : view === "modules" ? (
+                        <MemoryModulesPanel pinnedSlugs={pinnedSlugs} onTogglePin={onTogglePin} />
+                    ) : view === "add" ? (
+                        <div className="space-y-4">
+                            {/* Category Pills */}
+                            <div className="space-y-1.5">
+                                <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                    Type
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {MEMORY_CATEGORIES.map((c) => {
+                                        const active = category === c.id;
+                                        return (
+                                            <button
+                                                key={c.id}
+                                                type="button"
+                                                onClick={() => setCategory(c.id)}
+                                                className={`h-9 cursor-pointer rounded-xl border px-3 text-[12.5px] font-semibold transition ${
+                                                    active
+                                                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                                }`}
+                                            >
+                                                {c.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
                             </div>
-                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                                {MEMORY_CATEGORIES.map((c) => {
-                                    const active = category === c.id;
-                                    return (
+
+                            {/* Natural-Language Instruction Input */}
+                            <div className="space-y-1.5">
+                                <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                    What should Sentinel remember?
+                                </div>
+                                <textarea
+                                    rows={3}
+                                    value={content}
+                                    onChange={(e) => setContent(e.target.value)}
+                                    placeholder={activeCatMeta.placeholder}
+                                    className="w-full resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 py-3 text-[16px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-[13.5px]"
+                                />
+                            </div>
+
+                            {/* One-Tap Quick Examples */}
+                            <div className="space-y-1.5">
+                                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                                    Quick templates
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {MEMORY_STARTERS.map((st) => (
                                         <button
-                                            key={c.id}
+                                            key={st.label}
                                             type="button"
-                                            onClick={() => setCategory(c.id)}
-                                            className={`h-9 cursor-pointer rounded-xl border px-3 text-[12.5px] font-semibold transition ${
-                                                active
-                                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                            }`}
+                                            onClick={() => {
+                                                setCategory(st.category);
+                                                setCustomKey(st.key);
+                                                setContent(st.text);
+                                            }}
+                                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
                                         >
-                                            {c.label}
+                                            <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                                            <span>{st.label}</span>
                                         </button>
-                                    );
-                                })}
+                                    ))}
+                                </div>
                             </div>
-                        </div>
 
-                        {/* Natural-Language Instruction Input */}
-                        <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                                What should Sentinel remember?
-                            </div>
-                            <textarea
-                                rows={3}
-                                value={content}
-                                onChange={(e) => setContent(e.target.value)}
-                                placeholder={activeCatMeta.placeholder}
-                                className="w-full resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 py-3 text-[16px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-[13.5px]"
-                            />
-                        </div>
+                            {/* Household Toggle + Optional Custom Key */}
+                            <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 px-3.5 py-3">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                                            Apply to whole household
+                                        </div>
+                                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                                            Shared across everyone instead of just your account
+                                        </div>
+                                    </div>
+                                    <IosSwitch
+                                        checked={householdWide}
+                                        onChange={setHouseholdWide}
+                                        ariaLabel="Apply memory to whole household"
+                                    />
+                                </div>
 
-                        {/* One-Tap Quick Examples */}
-                        <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                                Quick templates
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                                {MEMORY_STARTERS.map((st) => (
+                                <div className="border-t border-[var(--border-subtle)]/50 pt-2">
                                     <button
-                                        key={st.label}
                                         type="button"
-                                        onClick={() => {
-                                            setCategory(st.category);
-                                            setCustomKey(st.key);
-                                            setContent(st.text);
-                                        }}
-                                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                                        onClick={() => setShowAdvancedKey((v) => !v)}
+                                        className="cursor-pointer text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                     >
-                                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                                        <span>{st.label}</span>
+                                        {showAdvancedKey ? "Hide custom key" : "Advanced: set custom key"}
                                     </button>
-                                ))}
+                                    {showAdvancedKey && (
+                                        <input
+                                            type="text"
+                                            value={customKey}
+                                            onChange={(e) => setCustomKey(e.target.value)}
+                                            placeholder="Auto-generated (e.g. alias:my_lights)"
+                                            className="mt-2 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                        />
+                                    )}
+                                </div>
                             </div>
-                        </div>
 
-                        {/* Household Toggle + Optional Custom Key */}
-                        <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 px-3.5 py-3">
-                            <div className="flex items-center justify-between gap-3">
+                            <Button
+                                variant="primary"
+                                disabled={saveMut.isPending || content.trim().length < 3}
+                                onClick={() => saveMut.mutate()}
+                                className="w-full justify-center py-2.5"
+                            >
+                                {saveMut.isPending ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                    <Plus className="h-4 w-4" />
+                                )}
+                                <span>Save to Memory</span>
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 py-2.5">
                                 <div className="min-w-0">
-                                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                                        Apply to whole household
+                                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                        Behavioral Habit Scanner
                                     </div>
                                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                                        Shared across everyone instead of just your account
+                                        Learn room shorthands from your manual toggles
                                     </div>
                                 </div>
-                                <IosSwitch
-                                    checked={householdWide}
-                                    onChange={setHouseholdWide}
-                                    ariaLabel="Apply memory to whole household"
-                                />
-                            </div>
-
-                            <div className="border-t border-[var(--border-subtle)]/50 pt-2">
                                 <button
                                     type="button"
-                                    onClick={() => setShowAdvancedKey((v) => !v)}
-                                    className="cursor-pointer text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    disabled={learnMut.isPending}
+                                    onClick={() => learnMut.mutate()}
+                                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95"
                                 >
-                                    {showAdvancedKey ? "Hide custom key" : "Advanced: set custom key"}
-                                </button>
-                                {showAdvancedKey && (
-                                    <input
-                                        type="text"
-                                        value={customKey}
-                                        onChange={(e) => setCustomKey(e.target.value)}
-                                        placeholder="Auto-generated (e.g. alias:my_lights)"
-                                        className="mt-2 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                    <RefreshCw
+                                        className={`h-3.5 w-3.5 text-[var(--accent)] ${learnMut.isPending ? "animate-spin" : ""}`}
                                     />
-                                )}
+                                    <span>Scan</span>
+                                </button>
                             </div>
-                        </div>
 
-                        <Button
-                            variant="primary"
-                            disabled={saveMut.isPending || content.trim().length < 3}
-                            onClick={() => saveMut.mutate()}
-                            className="w-full justify-center py-2.5"
-                        >
-                            {saveMut.isPending ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
+                            {memories.length === 0 ? (
+                                <div className="space-y-3 rounded-2xl border border-dashed border-[var(--border-subtle)] px-5 py-8 text-center">
+                                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        <Brain className="h-5 w-5" />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                                            No facts or habits yet
+                                        </div>
+                                        <p className="mx-auto max-w-sm text-[12.5px] leading-relaxed text-[var(--text-muted)]">
+                                            Tap <strong>Scan</strong> above or switch to{" "}
+                                            <strong>Teach</strong> to add a shorthand like{" "}
+                                            <em>“my lights means bedroom”</em>.
+                                        </p>
+                                    </div>
+                                    <div className="pt-1">
+                                        <Button size="sm" variant="primary" onClick={() => setView("add")}>
+                                            <Plus className="h-3.5 w-3.5" />
+                                            <span>Teach Sentinel</span>
+                                        </Button>
+                                    </div>
+                                </div>
                             ) : (
-                                <Plus className="h-4 w-4" />
+                                <div className="space-y-4">
+                                    {explicitMemories.length > 0 && (
+                                        <div className="space-y-2">
+                                            <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                                <span>Your Rules &amp; Shorthands</span>
+                                                <span>Always prioritized</span>
+                                            </div>
+                                            <div className="space-y-2">
+                                                {explicitMemories.map((m) => (
+                                                    <div
+                                                        key={m.id}
+                                                        className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3.5"
+                                                    >
+                                                        <div className="min-w-0 space-y-1.5">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <Badge tone="accent">{m.category}</Badge>
+                                                                <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                                                    {formatMemoryKeyLabel(m.memory_key)}
+                                                                </span>
+                                                            </div>
+                                                            <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                                                                {m.content}
+                                                            </p>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => deleteMut.mutate(m.id)}
+                                                            aria-label={`Delete memory ${m.memory_key}`}
+                                                            className="shrink-0 cursor-pointer rounded-xl p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-400"
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {learnedHabits.length > 0 && (
+                                        <div className="space-y-2">
+                                            <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                                <span>Learned Automatically</span>
+                                                <span>From your activity</span>
+                                            </div>
+                                            <div className="space-y-2">
+                                                {learnedHabits.map((m) => (
+                                                    <div
+                                                        key={m.id}
+                                                        className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 p-3.5"
+                                                    >
+                                                        <div className="min-w-0 space-y-1.5">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <Badge tone="info">
+                                                                    Observed {m.evidence_count}×
+                                                                </Badge>
+                                                                <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                                                    {formatMemoryKeyLabel(m.memory_key)}
+                                                                </span>
+                                                                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                                    {Math.round(m.confidence * 100)}%
+                                                                </span>
+                                                            </div>
+                                                            <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                                                                {m.content}
+                                                            </p>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => deleteMut.mutate(m.id)}
+                                                            aria-label={`Delete habit ${m.memory_key}`}
+                                                            className="shrink-0 cursor-pointer rounded-xl p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-400"
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
                             )}
-                            <span>Save to Memory</span>
-                        </Button>
-                    </div>
-                ) : (
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3.5 py-2.5">
-                            <div className="min-w-0">
-                                <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                    Behavioral Habit Scanner
-                                </div>
-                                <div className="text-[11.5px] text-[var(--text-muted)]">
-                                    Learn room shorthands from your manual toggles
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                disabled={learnMut.isPending}
-                                onClick={() => learnMut.mutate()}
-                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 active:scale-95"
-                            >
-                                <RefreshCw
-                                    className={`h-3.5 w-3.5 text-[var(--accent)] ${learnMut.isPending ? "animate-spin" : ""}`}
-                                />
-                                <span>Scan</span>
-                            </button>
                         </div>
-
-                        {memories.length === 0 ? (
-                            <div className="space-y-3 rounded-2xl border border-dashed border-[var(--border-subtle)] px-5 py-8 text-center">
-                                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                    <Brain className="h-5 w-5" />
-                                </div>
-                                <div className="space-y-1">
-                                    <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                                        No facts or habits yet
-                                    </div>
-                                    <p className="mx-auto max-w-sm text-[12.5px] leading-relaxed text-[var(--text-muted)]">
-                                        Tap <strong>Scan</strong> above or switch to <strong>Teach</strong> to
-                                        add a shorthand like <em>“my lights means bedroom”</em>.
-                                    </p>
-                                </div>
-                                <div className="pt-1">
-                                    <Button size="sm" variant="primary" onClick={() => setView("add")}>
-                                        <Plus className="h-3.5 w-3.5" />
-                                        <span>Teach Sentinel</span>
-                                    </Button>
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="space-y-4">
-                                {explicitMemories.length > 0 && (
-                                    <div className="space-y-2">
-                                        <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                                            <span>Your Rules &amp; Shorthands</span>
-                                            <span>Always prioritized</span>
-                                        </div>
-                                        <div className="space-y-2">
-                                            {explicitMemories.map((m) => (
-                                                <div
-                                                    key={m.id}
-                                                    className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3.5"
-                                                >
-                                                    <div className="min-w-0 space-y-1.5">
-                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                            <Badge tone="accent">{m.category}</Badge>
-                                                            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                                                {formatMemoryKeyLabel(m.memory_key)}
-                                                            </span>
-                                                        </div>
-                                                        <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                                                            {m.content}
-                                                        </p>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => deleteMut.mutate(m.id)}
-                                                        aria-label={`Delete memory ${m.memory_key}`}
-                                                        className="shrink-0 cursor-pointer rounded-xl p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-400"
-                                                    >
-                                                        <Trash2 className="h-4 w-4" />
-                                                    </button>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {learnedHabits.length > 0 && (
-                                    <div className="space-y-2">
-                                        <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                                            <span>Learned Automatically</span>
-                                            <span>From your activity</span>
-                                        </div>
-                                        <div className="space-y-2">
-                                            {learnedHabits.map((m) => (
-                                                <div
-                                                    key={m.id}
-                                                    className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/55 p-3.5"
-                                                >
-                                                    <div className="min-w-0 space-y-1.5">
-                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                            <Badge tone="info">
-                                                                Observed {m.evidence_count}×
-                                                            </Badge>
-                                                            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                                                {formatMemoryKeyLabel(m.memory_key)}
-                                                            </span>
-                                                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                                {Math.round(m.confidence * 100)}%
-                                                            </span>
-                                                        </div>
-                                                        <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                                                            {m.content}
-                                                        </p>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => deleteMut.mutate(m.id)}
-                                                        aria-label={`Delete habit ${m.memory_key}`}
-                                                        className="shrink-0 cursor-pointer rounded-xl p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-400"
-                                                    >
-                                                        <Trash2 className="h-4 w-4" />
-                                                    </button>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                    </div>
-                )}
+                    )}
+                </div>
             </div>
         </ModalDialog>
     );

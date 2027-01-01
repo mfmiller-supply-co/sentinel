@@ -14,8 +14,15 @@ import {
     Square,
     X,
 } from "lucide-react";
-import { api, type AiChatMessage, type AiToolTrace, type LoadedModuleBadge } from "../api/client";
+import {
+    api,
+    type AiChatMessage,
+    type AiToolTrace,
+    type LoadedModuleBadge,
+    type MemoryBankAssembledMeta,
+} from "../api/client";
 import { useAiDockStore } from "../store/aiDockStore";
+import { useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 import { AgentMarkdownMessage } from "./AgentMarkdownMessage";
 import { AgentThoughtTimeline, SmoothStreamingReply, extractThinkingSummary } from "./AgentThoughtTimeline";
@@ -32,6 +39,7 @@ interface TabStreamState {
     thoughts: string[];
     activeTool: { tool: string; label: string } | null;
     loadedModules: LoadedModuleBadge[];
+    memoryBankMeta: MemoryBankAssembledMeta | null;
     traces: AiToolTrace[];
     deltaText: string;
 }
@@ -81,6 +89,12 @@ export function DesktopAiChatWindow({
     const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) ?? tabs[0], [activeTabId, tabs]);
     const activeSessionId = activeTab?.sessionId ?? null;
     const pageCtx = useMemo(() => describePageAiContext(pathname), [pathname]);
+    const spatialPageLabel = useAppContextStore((s) => s.pageLabel);
+    const spatialEntity = useAppContextStore((s) => s.entity);
+    const dockContextLabel = useMemo(() => {
+        const baseLabel = spatialPageLabel || pageCtx.label;
+        return spatialEntity ? `${baseLabel} · ${spatialEntity.label}` : baseLabel;
+    }, [pageCtx.label, spatialEntity, spatialPageLabel]);
     const isOnAssistantPage = pathname.startsWith("/assistant");
 
     const [input, setInput] = useState("");
@@ -213,6 +227,7 @@ export function DesktopAiChatWindow({
                     thoughts: [],
                     activeTool: null,
                     loadedModules: [],
+                    memoryBankMeta: null,
                     traces: [],
                     deltaText: "",
                 },
@@ -238,14 +253,14 @@ export function DesktopAiChatWindow({
                     }
                 }
 
-                const payloadMessage = includePageContext
-                    ? `[Page context: User is currently viewing "${pageCtx.label}" (${pathname}) — ${pageCtx.summary}]\n\n${text}`
-                    : text;
+                const appContext = includePageContext
+                    ? useAppContextStore.getState().getDockPayload(pathname, pageCtx.label)
+                    : null;
 
                 let receivedDone = false;
                 await api.streamAiChatMessage(
                     sessionId,
-                    payloadMessage,
+                    text,
                     null,
                     (ev) => {
                         if (ev.type === "done") {
@@ -285,6 +300,20 @@ export function DesktopAiChatWindow({
                             }
                             if (ev.type === "modules_loaded") {
                                 return { ...prev, [tabId]: { ...cur, loadedModules: ev.modules } };
+                            }
+                            if (ev.type === "memory_bank_assembled") {
+                                return {
+                                    ...prev,
+                                    [tabId]: {
+                                        ...cur,
+                                        memoryBankMeta: {
+                                            memories_count: ev.memories_count,
+                                            pointers_count: ev.pointers_count,
+                                            source: ev.source,
+                                            citations: ev.citations,
+                                        },
+                                    },
+                                };
                             }
                             if (ev.type === "tool_start") {
                                 return {
@@ -327,6 +356,9 @@ export function DesktopAiChatWindow({
                     includePageContext && pageCtx.pinnedModules.length > 0
                         ? pageCtx.pinnedModules
                         : undefined,
+                    false,
+                    undefined,
+                    appContext,
                 );
 
                 if (!receivedDone) {
@@ -354,7 +386,6 @@ export function DesktopAiChatWindow({
             input,
             pageCtx.label,
             pageCtx.pinnedModules,
-            pageCtx.summary,
             pathname,
             qc,
             setTabStreaming,
@@ -399,7 +430,7 @@ export function DesktopAiChatWindow({
                             }`}
                         >
                             <Compass className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{pageCtx.label}</span>
+                            <span className="truncate">{dockContextLabel}</span>
                         </button>
                     </div>
                 </div>
@@ -617,6 +648,7 @@ export function DesktopAiChatWindow({
                                                 thoughts={activeStream.thoughts}
                                                 activeTool={activeStream.activeTool}
                                                 completedTraces={activeStream.traces}
+                                                memoryBankMeta={activeStream.memoryBankMeta}
                                             />
                                             {activeStream.deltaText && (
                                                 <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
@@ -704,7 +736,7 @@ export function DesktopAiChatWindow({
                                 void handleSend();
                             }
                         }}
-                        placeholder={`Message Sentinel (${pageCtx.label})…`}
+                        placeholder={`Message Sentinel (${dockContextLabel})…`}
                         className="max-h-28 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                     />
                     {activeStream ? (

@@ -93,6 +93,8 @@ pub struct AppService {
     pub(super) session_ttl_hours: i64,
     pub(super) house_storage: Arc<crate::house_files::HouseStorageConfig>,
     pub(super) runbook_dir: Arc<PathBuf>,
+    pub(super) runbook_dir_shared: Arc<std::sync::RwLock<PathBuf>>,
+    pub(super) memory_bank: Arc<crate::memory_bank_client::MemoryBankService>,
     pub(super) webauthn_challenges: Arc<WebAuthnChallengeStore>,
     pub(super) push_http: reqwest::Client,
     pub(super) weather: Arc<WeatherProvider>,
@@ -119,7 +121,14 @@ impl AppService {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let weather = Arc::new(WeatherProvider::new());
-        let runbook_dir = Arc::new(crate::runbook::resolve_default_runbook_dir());
+        let runbook_path = crate::runbook::resolve_default_runbook_dir();
+        let runbook_dir_shared = Arc::new(std::sync::RwLock::new(runbook_path.clone()));
+        let runbook_dir = Arc::new(runbook_path);
+        let memory_bank = Arc::new(crate::memory_bank_client::MemoryBankService::new(
+            &store,
+            runbook_dir_shared.clone(),
+            None,
+        ));
         Self {
             store,
             registry,
@@ -133,6 +142,8 @@ impl AppService {
             session_ttl_hours: session_ttl_hours.max(1),
             house_storage,
             runbook_dir,
+            runbook_dir_shared,
+            memory_bank,
             webauthn_challenges: Arc::new(WebAuthnChallengeStore::default()),
             push_http,
             weather,
@@ -151,8 +162,49 @@ impl AppService {
 
     #[must_use]
     pub fn with_runbook_dir(mut self, runbook_dir: PathBuf) -> Self {
+        if let Ok(mut guard) = self.runbook_dir_shared.write() {
+            *guard = runbook_dir.clone();
+        }
         self.runbook_dir = Arc::new(runbook_dir);
         self
+    }
+
+    #[must_use]
+    pub fn with_memory_bank_dir(mut self, memory_bank_dir: PathBuf) -> Self {
+        self.memory_bank = Arc::new(crate::memory_bank_client::MemoryBankService::new(
+            &self.store,
+            self.runbook_dir_shared.clone(),
+            Some(memory_bank_dir),
+        ));
+        self
+    }
+
+    #[must_use]
+    pub fn with_memory_bank_sidecar(mut self, url: Option<String>, token: Option<String>) -> Self {
+        let mut svc = (*self.memory_bank).clone();
+        svc = svc.with_sidecar(url, token);
+        self.memory_bank = Arc::new(svc);
+        self
+    }
+
+    #[must_use]
+    pub fn memory_bank(&self) -> &Arc<crate::memory_bank_client::MemoryBankService> {
+        &self.memory_bank
+    }
+
+    /// Spawns the nightly sleep-cycle scheduler for the embedded Living Memory Bank engine
+    /// when no external `sentinel-memoryd` sidecar URL is configured.
+    pub async fn spawn_memory_bank_scheduler(
+        &self,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        match self.memory_bank.spawn_embedded_scheduler(shutdown).await {
+            Ok(handle) => handle,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to start embedded memory bank sleep scheduler");
+                None
+            }
+        }
     }
 
     #[must_use]

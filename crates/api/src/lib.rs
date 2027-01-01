@@ -14,6 +14,7 @@ mod lighting_routes;
 mod matter_routes;
 mod media_cache;
 mod media_routes;
+mod memory_bank_routes;
 mod policy_routes;
 mod runbook_routes;
 mod static_assets;
@@ -29,6 +30,12 @@ mod ws;
 
 pub use api_types::*;
 pub use guest_routes::GuestListenerInfo;
+pub use memory_bank_routes::{
+    MemoryBankArchiveResponse, MemoryBankGraphResponse, MemoryBankHealthDto,
+    MemoryBankListResponse, MemoryBankNoteDetail, MemoryBankPinRequest, MemoryBankReindexReport,
+    MemoryBankReindexRequest, MemoryBankRestoreRequest, MemoryBankSleepCycleReport,
+    MemoryBankSleepCycleRequest, MemoryBankSleepRunsResponse,
+};
 
 #[allow(unused_imports)]
 pub(crate) use auth_helpers::{
@@ -38,7 +45,7 @@ pub(crate) use auth_helpers::{
 pub(crate) use static_assets::{serve_embedded_dashboard, serve_guest_only_assets};
 pub(crate) use {
     auth_routes::*, core_routes::*, lifx_hue_routes::*, matter_routes::*, media_routes::*,
-    system_routes::*, telemetry_routes::*, vision_routes::*,
+    memory_bank_routes::*, system_routes::*, telemetry_routes::*, vision_routes::*,
 };
 
 use std::sync::Arc;
@@ -63,25 +70,31 @@ use crate::camera_hub::CameraStreamHub;
 use crate::media_cache::{ClipCache, SnapshotFrameCache};
 
 use sentinel_application::{
-    AuthSessionInfo, CreatedToken, DatabaseHealthSummary, HouseholdMemberSummary, RoleSummary,
-    SaveHouseholdMemberRequest, SaveRoleRequest, SecurityPosture, SystemDiagnostics,
-    UpdateResourceAssignmentRequest, UpdateUserProfileRequest, UserAccountSummary,
+    AuthSessionInfo, CreatedToken, DatabaseHealthSummary, HouseholdMemberSummary,
+    MemoryBankCitation, RoleSummary, SaveHouseholdMemberRequest, SaveRoleRequest, SecurityPosture,
+    SystemDiagnostics, UpdateResourceAssignmentRequest, UpdateUserProfileRequest,
+    UserAccountSummary,
 };
 use sentinel_core::{
-    AccessTokenSummary, ActorContext, AppleHomeMode, AutomationAction, AutomationCondition,
-    AutomationDefinition, AutomationRun, AutomationRunStatus, AutomationStatsSummary,
-    AutomationTrigger, Capability, CapabilityKind, CommandDescriptor, CommandExecution,
-    CommandRequest, CommandStatus, CompareOp, DetectionKind, DiscoveredNetworkDevice, DomainEvent,
-    DryRunIssue, DryRunResult, EventSeverity, ExecutionLocality, ExecutionPolicy, FailurePolicy,
-    IntegrationDescriptor, IntegrationHealthStatus, IntegrationInstance, LatencyDistribution,
-    LiveResourceState, MetricValue, NativeAppleHomeSupport, NetworkRequirement,
-    NormalizedLanClient, PermissionScope, Relationship, RelationshipKind, Resource,
-    ResourceFreshnessSummary, ResourceHealth, ResourceKind, RuntimeErrorEntry,
-    RuntimeIntrospection, SetupFlowDescriptor, Space, SpaceKind, StateFreshness, StreamEndpoint,
-    StreamSource, SubscriptionFilter, SupervisedTaskInfo, TaskLifecycleState, TelemetrySample,
-    TransportKind, TrustState, WsClientMessage, WsServerMessage,
+    AccessTokenSummary, ActorContext, AppContextEntity, AppContextEntityKind, AppContextPayload,
+    AppleHomeMode, AutomationAction, AutomationCondition, AutomationDefinition, AutomationRun,
+    AutomationRunStatus, AutomationStatsSummary, AutomationTrigger, Capability, CapabilityKind,
+    CommandDescriptor, CommandExecution, CommandRequest, CommandStatus, CompareOp, DetectionKind,
+    DiscoveredNetworkDevice, DomainEvent, DryRunIssue, DryRunResult, EventSeverity,
+    ExecutionLocality, ExecutionPolicy, FailurePolicy, IntegrationDescriptor,
+    IntegrationHealthStatus, IntegrationInstance, LatencyDistribution, LiveResourceState,
+    MetricValue, NativeAppleHomeSupport, NetworkRequirement, NormalizedLanClient, PermissionScope,
+    Relationship, RelationshipKind, Resource, ResourceFreshnessSummary, ResourceHealth,
+    ResourceKind, RuntimeErrorEntry, RuntimeIntrospection, SetupFlowDescriptor, Space, SpaceKind,
+    StateFreshness, StreamEndpoint, StreamSource, SubscriptionFilter, SupervisedTaskInfo,
+    TaskLifecycleState, TelemetrySample, TransportKind, TrustState, WsClientMessage,
+    WsServerMessage,
 };
 use sentinel_homekit::HomeKitStatus;
+use sentinel_memory_bank::{
+    ArchivedItemSummary, EdgeRelation, GraphNode, MaintenanceRunRecord, MemoryEdge, MemoryKind,
+    MemoryNoteSummary, MemoryStatus, NoteLink, SmartPointer, TrustTier,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -160,6 +173,17 @@ use sentinel_homekit::HomeKitStatus;
         post_system_backup,
         list_preferences,
         put_preference,
+        get_memory_bank_health,
+        list_memory_bank_memories,
+        get_memory_bank_memory,
+        post_pin_memory_bank_memory,
+        post_restore_memory_bank_memory,
+        list_memory_bank_archive,
+        get_memory_bank_graph,
+        get_memory_bank_graph_neighborhood,
+        list_memory_bank_sleep_cycles,
+        post_memory_bank_sleep_cycle,
+        post_memory_bank_reindex,
     ),
     components(schemas(
         ApiErrorEnvelope,
@@ -266,6 +290,33 @@ use sentinel_homekit::HomeKitStatus;
         ArchitectureMetricSummaryDto,
         ArchitectureConsumerNodeDto,
         ArchitectureEdgeDto,
+        AppContextEntityKind,
+        AppContextEntity,
+        AppContextPayload,
+        MemoryBankCitation,
+        MemoryKind,
+        MemoryStatus,
+        TrustTier,
+        EdgeRelation,
+        NoteLink,
+        MemoryNoteSummary,
+        MemoryEdge,
+        GraphNode,
+        SmartPointer,
+        ArchivedItemSummary,
+        MaintenanceRunRecord,
+        MemoryBankHealthDto,
+        MemoryBankListResponse,
+        MemoryBankNoteDetail,
+        MemoryBankArchiveResponse,
+        MemoryBankGraphResponse,
+        MemoryBankSleepRunsResponse,
+        MemoryBankSleepCycleReport,
+        MemoryBankReindexReport,
+        MemoryBankPinRequest,
+        MemoryBankRestoreRequest,
+        MemoryBankSleepCycleRequest,
+        MemoryBankReindexRequest,
     ))
 )]
 pub struct ApiDoc;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -6,6 +6,7 @@ import { Check, Plus, Search, Users } from "lucide-react";
 import { api, type Space, type SpaceKind } from "../api/client";
 import { AssignedMembersPills } from "../components/DeviceAssignmentEditor";
 import { Badge, Button, ModalDialog, PageHeader, Section } from "../components/ui";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 export function SpacesPage() {
@@ -21,6 +22,26 @@ export function SpacesPage() {
     const [assignSpace, setAssignSpace] = useState<Space | null>(null);
     const [deviceSearch, setDeviceSearch] = useState("");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+    useEffect(() => {
+        if (assignSpace) {
+            useAppContextStore.getState().setEntity({
+                kind: "space",
+                id: assignSpace.id,
+                label: assignSpace.name,
+                subtitle: assignSpace.kind,
+            });
+        } else {
+            useAppContextStore.getState().setEntity(null);
+        }
+    }, [assignSpace]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     const createSpace = useMutation({
         mutationFn: api.createSpace,

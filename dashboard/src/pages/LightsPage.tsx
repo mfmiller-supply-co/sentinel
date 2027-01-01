@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { DragDropProvider, DragOverlay, KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { isSortableOperation, useSortable } from "@dnd-kit/react/sortable";
 import { move } from "@dnd-kit/helpers";
@@ -115,6 +115,7 @@ import { useResourceOrder } from "../hooks/useCameraOrder";
 import { useOptimisticValue } from "../hooks/useOptimisticValue";
 import { recordTouchTapStart, shouldSuppressTouchClick, trackTouchTapMove } from "../lib/touchScrollGuard";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { isAssistantOrApiRoute, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 const LIGHT_DND_SENSORS = [
@@ -1832,6 +1833,31 @@ export function LightsPage() {
     };
 
     const activeSheetRoom = sheetRoomKey ? (unifiedRooms.find((u) => u.key === sheetRoomKey) ?? null) : null;
+
+    useEffect(() => {
+        if (activeSheetRoom) return;
+        if (activeRoomFilter !== "__all__" && activeRoomFilter !== "__other__") {
+            const room = unifiedRooms.find((r) => r.key === activeRoomFilter);
+            if (room) {
+                const floor = floorMap[room.key] ?? inferDefaultFloorForRoom(room.name);
+                useAppContextStore.getState().setEntity({
+                    kind: "room",
+                    id: room.id,
+                    label: room.name,
+                    subtitle: floor || undefined,
+                });
+                return;
+            }
+        }
+        useAppContextStore.getState().setEntity(null);
+    }, [activeRoomFilter, activeSheetRoom, floorMap, unifiedRooms]);
+
+    useEffect(() => {
+        return () => {
+            if (typeof window !== "undefined" && isAssistantOrApiRoute(window.location.pathname)) return;
+            useAppContextStore.getState().setEntity(null);
+        };
+    }, []);
 
     return (
         <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden pb-6 sm:space-y-5">

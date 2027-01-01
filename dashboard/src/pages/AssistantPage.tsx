@@ -31,7 +31,6 @@ import {
     ShieldCheck,
     Sparkles,
     SquarePen,
-    Sun,
     Trash2,
     Volume2,
     VolumeX,
@@ -47,6 +46,7 @@ import {
     type AiMemoryRecord,
     type AiToolTrace,
     type LoadedModuleBadge,
+    type MemoryBankAssembledMeta,
 } from "../api/client";
 import {
     MemoryManagerModal,
@@ -86,6 +86,7 @@ import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { updateMobilePrefs, useMobilePrefs } from "../pwa/mobilePreferences";
 import { hapticTap } from "../pwa/nativeCapabilities";
+import { buildContextFingerprint, useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 
 interface QuickPromptItem {
@@ -178,6 +179,7 @@ interface LiveStreamState {
     thinkingMs: number | null;
     thoughts: string[];
     loadedModules: LoadedModuleBadge[];
+    memoryBankMeta: MemoryBankAssembledMeta | null;
     activeTool: { tool: string; label: string } | null;
     plan?: { title: string; steps: Array<{ label: string; status: string }> } | null;
     completedTraces: AiToolTrace[];
@@ -698,6 +700,21 @@ export function AssistantPage() {
         staleTime: 60_000,
         retry: false,
     });
+    const spatialRoute = useAppContextStore((s) => s.spatialRoute);
+    const spatialPageLabel = useAppContextStore((s) => s.pageLabel);
+    const spatialEntity = useAppContextStore((s) => s.entity);
+    const dismissedContextKey = useAppContextStore((s) => s.dismissedContextKey);
+    const dismissSpatialChip = useAppContextStore((s) => s.dismissChip);
+
+    const spatialContextChip = useMemo(() => {
+        if (!spatialRoute) return null;
+        const fp = buildContextFingerprint(spatialRoute, spatialEntity);
+        if (dismissedContextKey === fp) return null;
+        return {
+            label: spatialEntity ? `${spatialPageLabel} · ${spatialEntity.label}` : spatialPageLabel,
+            route: spatialRoute,
+        };
+    }, [dismissedContextKey, spatialEntity, spatialPageLabel, spatialRoute]);
     const { data: shortcutsData } = useQuery({
         queryKey: ["ai-prompt-shortcuts"],
         queryFn: () => aiKnowledgeApi.listPromptShortcuts(),
@@ -742,27 +759,6 @@ export function AssistantPage() {
             toast.ok(vars.pinned ? "Pinned message" : "Unpinned message");
         },
         onError: () => toast.err("Could not update pin"),
-    });
-
-    const toggleBriefingMut = useMutation({
-        mutationFn: (enabled: boolean) =>
-            aiKnowledgeApi.updateBriefingSchedule({
-                enabled,
-                morning_time: briefingSchedule?.morning_time ?? "07:00",
-                evening_enabled: briefingSchedule?.evening_enabled ?? false,
-                evening_time: briefingSchedule?.evening_time ?? "21:00",
-                send_push: briefingSchedule?.send_push ?? true,
-            }),
-        onSuccess: (cfg) => {
-            hapticTap("light");
-            qc.setQueryData(["ai-briefing-schedule"], cfg);
-            toast.ok(
-                cfg.enabled
-                    ? `Daily Briefing scheduled for ${cfg.morning_time}`
-                    : "Daily Briefing schedule paused",
-            );
-        },
-        onError: () => toast.err("Could not update Daily Briefing schedule"),
     });
 
     const { data: aiConfig } = useQuery({
@@ -1124,6 +1120,8 @@ export function AssistantPage() {
                 textareaRef.current.style.height = "auto";
             }
 
+            const activeAppContext = useAppContextStore.getState().getActivePayload();
+
             const ctrl = new AbortController();
             abortRef.current = ctrl;
             setLiveStream({
@@ -1134,6 +1132,7 @@ export function AssistantPage() {
                 thinkingMs: null,
                 thoughts: [],
                 loadedModules: [],
+                memoryBankMeta: null,
                 activeTool: null,
                 completedTraces: [],
                 learnedMemories: [],
@@ -1183,6 +1182,20 @@ export function AssistantPage() {
                             );
                         } else if (ev.type === "modules_loaded") {
                             setLiveStream((prev) => (prev ? { ...prev, loadedModules: ev.modules } : prev));
+                        } else if (ev.type === "memory_bank_assembled") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          memoryBankMeta: {
+                                              memories_count: ev.memories_count,
+                                              pointers_count: ev.pointers_count,
+                                              source: ev.source,
+                                              citations: ev.citations,
+                                          },
+                                      }
+                                    : prev,
+                            );
                         } else if (ev.type === "tool_start") {
                             setLiveStream((prev) =>
                                 prev
@@ -1264,6 +1277,7 @@ export function AssistantPage() {
                     pinnedModules,
                     taskMode,
                     attachmentIds,
+                    activeAppContext,
                 );
             } catch (err) {
                 if (!ctrl.signal.aborted) {
@@ -2676,6 +2690,7 @@ export function AssistantPage() {
                                                         thoughts={liveStream.thoughts}
                                                         activeTool={liveStream.activeTool}
                                                         completedTraces={liveStream.completedTraces}
+                                                        memoryBankMeta={liveStream.memoryBankMeta}
                                                     />
 
                                                     {liveStream.plan && liveStream.plan.steps.length > 0 && (
@@ -2865,18 +2880,19 @@ export function AssistantPage() {
                             setUploadedFiles((prev) => prev.filter((u) => u.upload_id !== id))
                         }
                         focusMode={focusMode}
-                        onCycleFocusMode={() => {
+                        onSetFocusMode={(mode) => {
                             hapticTap("light");
-                            setFocusMode((cur) =>
-                                cur === null
-                                    ? "sre"
-                                    : cur === "sre"
-                                      ? "home"
-                                      : cur === "home"
-                                        ? "concise"
-                                        : null,
-                            );
+                            setFocusMode(mode);
                         }}
+                        handsFreeVoice={handsFreeVoice}
+                        onToggleHandsFreeVoice={toggleHandsFreeVoice}
+                        onRunDailyBriefing={() => void handleRunBriefingNow()}
+                        dailyBriefingRunning={briefingRunning}
+                        dailyBriefingLabel={
+                            briefingSchedule?.enabled ? (briefingSchedule.morning_time ?? "07:00") : "Manual"
+                        }
+                        spatialContextChip={spatialContextChip}
+                        onDismissSpatialContext={dismissSpatialChip}
                         usageSlot={
                             <AssistantUsageRing
                                 sessionId={effectiveSessionId}
@@ -2894,7 +2910,7 @@ export function AssistantPage() {
                         paneControlsSlot={
                             <>
                                 {/* Model Switcher (opens upward cleanly inside the chat pane) */}
-                                <div className="relative min-w-0 max-w-[60%] sm:max-w-xs">
+                                <div className="relative min-w-0 max-w-full">
                                     <HapticTapButton
                                         hapticStyle="light"
                                         onClick={() => setModelMenuOpen((v) => !v)}
@@ -2903,7 +2919,9 @@ export function AssistantPage() {
                                         className="inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.98]"
                                     >
                                         <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                                        <span className="truncate">{activeModelLabel}</span>
+                                        <span className="max-w-[140px] truncate sm:max-w-[200px]">
+                                            {activeModelLabel}
+                                        </span>
                                         <ChevronDown
                                             className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
                                                 modelMenuOpen ? "rotate-180" : ""
@@ -2995,95 +3013,6 @@ export function AssistantPage() {
                                                     </button>
                                                 ))}
                                                 <div className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)]/70 pt-1">
-                                                    {speechSupported && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setModelMenuOpen(false);
-                                                                toggleHandsFreeVoice();
-                                                            }}
-                                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                        >
-                                                            <span className="inline-flex items-center gap-2">
-                                                                <AudioLines className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                                <span>Hands-Free Voice</span>
-                                                            </span>
-                                                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                                {handsFreeVoice ? "LIVE" : "OFF"}
-                                                            </span>
-                                                        </button>
-                                                    )}
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            toggleSpokenReplies();
-                                                            setModelMenuOpen(false);
-                                                        }}
-                                                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                    >
-                                                        <span className="inline-flex items-center gap-2">
-                                                            {mobilePrefs.voiceReadbackEnabled ? (
-                                                                <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                            ) : (
-                                                                <VolumeX className="h-3.5 w-3.5" />
-                                                            )}
-                                                            <span>Spoken Replies</span>
-                                                        </span>
-                                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                            {mobilePrefs.voiceReadbackEnabled ? "ON" : "OFF"}
-                                                        </span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={toggleBriefingMut.isPending}
-                                                        onClick={() => {
-                                                            toggleBriefingMut.mutate(
-                                                                !briefingSchedule?.enabled,
-                                                            );
-                                                            setModelMenuOpen(false);
-                                                        }}
-                                                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                    >
-                                                        <span className="inline-flex items-center gap-2">
-                                                            <Sun className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                            <span>
-                                                                Daily Briefing (
-                                                                {briefingSchedule?.morning_time ?? "07:00"})
-                                                            </span>
-                                                        </span>
-                                                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                                                            {briefingSchedule?.enabled ? "ON" : "OFF"}
-                                                        </span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={briefingRunning}
-                                                        onClick={() => {
-                                                            setModelMenuOpen(false);
-                                                            void handleRunBriefingNow();
-                                                        }}
-                                                        className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                                                    >
-                                                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                        <span>
-                                                            {briefingRunning
-                                                                ? "Generating Briefing…"
-                                                                : "Generate Briefing Now"}
-                                                        </span>
-                                                    </button>
-                                                    {messages.length > 0 && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setModelMenuOpen(false);
-                                                                handleExportMarkdown();
-                                                            }}
-                                                            className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                                        >
-                                                            <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                                                            <span>Export Markdown</span>
-                                                        </button>
-                                                    )}
                                                     <button
                                                         type="button"
                                                         onClick={() => {
@@ -3101,8 +3030,8 @@ export function AssistantPage() {
                                     )}
                                 </div>
 
-                                {/* Right Cluster inside Chat Pane: Triage Review + Brain + Voice + Model Settings */}
-                                <div className="flex shrink-0 items-center gap-1">
+                                {/* Right Cluster inside Chat Pane: Triage Review + Brain + Voice + Export + Model Settings */}
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                     <AssistantTriageDrawer
                                         hiddenInHouseholdMode={isHouseholdPersona}
                                         onInvestigateInChat={(prompt) => void handleSend(prompt)}
@@ -3147,12 +3076,24 @@ export function AssistantPage() {
                                         )}
                                     </button>
 
+                                    {messages.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={handleExportMarkdown}
+                                            title="Export conversation as Markdown"
+                                            aria-label="Export conversation as Markdown"
+                                            className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
+                                        >
+                                            <Download className="h-3.5 w-3.5" />
+                                        </button>
+                                    )}
+
                                     <button
                                         type="button"
                                         onClick={openSettings}
                                         title="Model & Prompt Settings"
                                         aria-label="Model & Prompt Settings"
-                                        className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:inline-flex"
+                                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
                                     >
                                         <Settings2 className="h-3.5 w-3.5" />
                                     </button>

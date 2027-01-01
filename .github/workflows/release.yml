@@ -58,20 +58,26 @@ jobs:
           path: dashboard/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binary
-        run: cargo build --release -p sentinel-server
-      - name: Package tarball & SHA256
+      - name: Build release binaries
+        run: cargo build --release -p sentinel-server --bin sentinel -p sentinel-memory-bank --bin sentinel-memoryd
+      - name: Package tarballs & SHA256
         run: |
-          mkdir -p dist
+          mkdir -p dist dist-memoryd
           cp target/release/sentinel dist/sentinel
-          tar -C dist -czf "sentinel-linux-${{ matrix.arch }}.tar.gz" sentinel
+          cp target/release/sentinel-memoryd dist/sentinel-memoryd
+          cp target/release/sentinel-memoryd dist-memoryd/sentinel-memoryd
+          tar -C dist -czf "sentinel-linux-${{ matrix.arch }}.tar.gz" sentinel sentinel-memoryd
           sha256sum "sentinel-linux-${{ matrix.arch }}.tar.gz" > "sentinel-linux-${{ matrix.arch }}.tar.gz.sha256"
+          tar -C dist-memoryd -czf "sentinel-memoryd-linux-${{ matrix.arch }}.tar.gz" sentinel-memoryd
+          sha256sum "sentinel-memoryd-linux-${{ matrix.arch }}.tar.gz" > "sentinel-memoryd-linux-${{ matrix.arch }}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: sentinel-linux-${{ matrix.arch }}
           path: |
             sentinel-linux-${{ matrix.arch }}.tar.gz
             sentinel-linux-${{ matrix.arch }}.tar.gz.sha256
+            sentinel-memoryd-linux-${{ matrix.arch }}.tar.gz
+            sentinel-memoryd-linux-${{ matrix.arch }}.tar.gz.sha256
 
   build-remote-cli:
     name: Build Remote CLI (${{ matrix.os }}-${{ matrix.arch }})
