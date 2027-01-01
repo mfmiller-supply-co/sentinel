@@ -105,6 +105,8 @@ pub fn classify_tool(name: &str) -> Option<ToolRiskClass> {
         | "semantic_recall"
         | "list_timers"
         | "list_routines"
+        | "render_chart"
+        | "update_task_plan"
         | "get_tv_status" => Some(ToolRiskClass::ReadOnly),
 
         // ── Safe, Reversible Everyday Mutations ──

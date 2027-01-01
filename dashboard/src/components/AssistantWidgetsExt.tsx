@@ -43,7 +43,12 @@ import {
     Zap,
 } from "lucide-react";
 import { api, type AiToolTrace } from "../api/client";
-import { aiKnowledgeApi, type AiRoutine, type AiScheduledTimer } from "../api/aiKnowledgeApi";
+import {
+    aiKnowledgeApi,
+    type AiRoutine,
+    type AiScheduledTimer,
+    type RoutineSuggestion,
+} from "../api/aiKnowledgeApi";
 import { hapticTap } from "../pwa/nativeCapabilities";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
@@ -2005,6 +2010,556 @@ function RoutineCardWidget({ data }: { data: Record<string, unknown> }) {
     );
 }
 
+function toneCssVar(tone?: string): string {
+    switch (tone) {
+        case "ok":
+            return "var(--status-ok)";
+        case "warn":
+            return "var(--status-warn)";
+        case "err":
+            return "var(--status-err)";
+        case "info":
+            return "var(--status-info)";
+        default:
+            return "var(--accent)";
+    }
+}
+
+const CHART_PALETTE = [
+    "var(--accent)",
+    "var(--status-info)",
+    "var(--status-ok)",
+    "var(--status-warn)",
+    "var(--status-err)",
+];
+
+function InlineChartWidget({ data }: { data: Record<string, unknown> }) {
+    const title = typeof data.title === "string" ? data.title : "Chart";
+    const subtitle = typeof data.subtitle === "string" ? data.subtitle : null;
+    const chartType = data.chart_type === "bar" || data.chart_type === "area" ? data.chart_type : "line";
+    const unit = typeof data.unit === "string" ? data.unit : "";
+    const labels = Array.isArray(data.labels) ? data.labels.map(String) : [];
+    const series = Array.isArray(data.series)
+        ? (data.series as Array<{ name?: string; tone?: string; values?: number[] }>).filter(
+              (s) => Array.isArray(s.values) && s.values.length > 0,
+          )
+        : [];
+    const [activeIdx, setActiveIdx] = useState<number | null>(null);
+
+    if (series.length === 0) return null;
+
+    const pointCount = Math.max(labels.length, ...series.map((s) => (s.values ? s.values.length : 0)));
+    const allVals = series.flatMap((s) => s.values ?? []).filter((n) => Number.isFinite(n));
+    const minVal = Math.min(0, ...allVals);
+    const maxVal = Math.max(1, ...allVals);
+    const span = Math.max(0.0001, maxVal - minVal);
+
+    const W = 520;
+    const H = 168;
+    const padL = 36;
+    const padR = 14;
+    const padT = 12;
+    const padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xAt = (i: number) => (pointCount <= 1 ? padL + plotW / 2 : padL + (i / (pointCount - 1)) * plotW);
+    const yAt = (v: number) => padT + plotH - ((v - minVal) / span) * plotH;
+
+    const hoveredIdx = activeIdx !== null ? Math.min(activeIdx, pointCount - 1) : null;
+
+    return (
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)] p-3.5 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                        <BarChart3 className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate">{title}</span>
+                    </div>
+                    {subtitle && <div className="text-[11px] text-[var(--text-muted)]">{subtitle}</div>}
+                </div>
+                {hoveredIdx !== null && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] tabular-nums">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            {labels[hoveredIdx] ?? `#${hoveredIdx + 1}`}
+                        </span>
+                        {series.map((s, si) => {
+                            const val = s.values?.[hoveredIdx];
+                            if (typeof val !== "number") return null;
+                            const stroke = s.tone
+                                ? toneCssVar(s.tone)
+                                : CHART_PALETTE[si % CHART_PALETTE.length];
+                            return (
+                                <span
+                                    key={si}
+                                    className="inline-flex items-center gap-1 font-mono text-[var(--text-secondary)]"
+                                >
+                                    <span
+                                        className="h-1.5 w-1.5 rounded-full"
+                                        style={{ backgroundColor: stroke }}
+                                    />
+                                    {Number.isInteger(val) ? val : val.toFixed(1)}
+                                    {unit}
+                                </span>
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
+
+            <div className="w-full overflow-x-auto">
+                <svg
+                    viewBox={`0 0 ${W} ${H}`}
+                    className="h-44 w-full min-w-[260px] select-none"
+                    onMouseLeave={() => setActiveIdx(null)}
+                >
+                    {[0, 0.5, 1].map((t, gi) => {
+                        const y = padT + plotH * (1 - t);
+                        const tickVal = minVal + span * t;
+                        return (
+                            <g key={gi}>
+                                <line
+                                    x1={padL}
+                                    x2={W - padR}
+                                    y1={y}
+                                    y2={y}
+                                    stroke="var(--border-subtle)"
+                                    strokeDasharray={gi === 0 ? undefined : "3 3"}
+                                    strokeWidth="1"
+                                />
+                                <text
+                                    x={padL - 6}
+                                    y={y + 3}
+                                    textAnchor="end"
+                                    fontSize="9.5"
+                                    fill="var(--text-muted)"
+                                    className="font-mono"
+                                >
+                                    {Math.abs(tickVal) >= 100
+                                        ? Math.round(tickVal)
+                                        : Number.isInteger(tickVal)
+                                          ? tickVal
+                                          : tickVal.toFixed(1)}
+                                </text>
+                            </g>
+                        );
+                    })}
+
+                    {chartType === "bar" ? (
+                        series.map((s, si) => {
+                            const vals = s.values ?? [];
+                            const color = s.tone
+                                ? toneCssVar(s.tone)
+                                : CHART_PALETTE[si % CHART_PALETTE.length];
+                            const groupW = plotW / Math.max(1, pointCount);
+                            const barW = Math.max(
+                                4,
+                                Math.min(26, (groupW * 0.72) / Math.max(1, series.length)),
+                            );
+                            return vals.map((v, vi) => {
+                                const x =
+                                    padL + vi * groupW + (groupW - barW * series.length) / 2 + si * barW;
+                                const y = yAt(v);
+                                const h = Math.max(1.5, padT + plotH - y);
+                                return (
+                                    <rect
+                                        key={`${si}-${vi}`}
+                                        x={x}
+                                        y={y}
+                                        width={Math.max(2, barW - 2)}
+                                        height={h}
+                                        rx={3}
+                                        fill={color}
+                                        fillOpacity={hoveredIdx === vi ? 1 : 0.82}
+                                        onMouseEnter={() => setActiveIdx(vi)}
+                                        onClick={() => setActiveIdx(vi)}
+                                    />
+                                );
+                            });
+                        })
+                    ) : (
+                        <>
+                            {series.map((s, si) => {
+                                const vals = s.values ?? [];
+                                const color = s.tone
+                                    ? toneCssVar(s.tone)
+                                    : CHART_PALETTE[si % CHART_PALETTE.length];
+                                const pts = vals
+                                    .map((v, vi) => `${xAt(vi).toFixed(1)},${yAt(v).toFixed(1)}`)
+                                    .join(" ");
+                                const areaPts =
+                                    vals.length > 1
+                                        ? `${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${pts} ${xAt(vals.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`
+                                        : "";
+                                return (
+                                    <g key={si}>
+                                        {chartType === "area" && areaPts && (
+                                            <polygon points={areaPts} fill={color} fillOpacity="0.14" />
+                                        )}
+                                        <polyline
+                                            fill="none"
+                                            stroke={color}
+                                            strokeWidth="2.2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            points={pts}
+                                        />
+                                        {vals.map((v, vi) => (
+                                            <circle
+                                                key={vi}
+                                                cx={xAt(vi)}
+                                                cy={yAt(v)}
+                                                r={hoveredIdx === vi ? 4.2 : 2.3}
+                                                fill={color}
+                                            />
+                                        ))}
+                                    </g>
+                                );
+                            })}
+                            {hoveredIdx !== null && (
+                                <line
+                                    x1={xAt(hoveredIdx)}
+                                    x2={xAt(hoveredIdx)}
+                                    y1={padT}
+                                    y2={padT + plotH}
+                                    stroke="var(--border-strong)"
+                                    strokeDasharray="2 2"
+                                    strokeWidth="1"
+                                />
+                            )}
+                            {Array.from({ length: pointCount }).map((_, vi) => {
+                                const sliceW = plotW / Math.max(1, pointCount);
+                                const x = pointCount <= 1 ? padL : Math.max(padL, xAt(vi) - sliceW / 2);
+                                return (
+                                    <rect
+                                        key={`hit-${vi}`}
+                                        x={x}
+                                        y={padT}
+                                        width={sliceW}
+                                        height={plotH}
+                                        fill="transparent"
+                                        onMouseEnter={() => setActiveIdx(vi)}
+                                        onClick={() => setActiveIdx(vi)}
+                                    />
+                                );
+                            })}
+                        </>
+                    )}
+
+                    {/* X-axis labels (first, middle, last) */}
+                    {labels.length > 0 &&
+                        Array.from(new Set([0, Math.floor((labels.length - 1) / 2), labels.length - 1])).map(
+                            (li) => (
+                                <text
+                                    key={`xl-${li}`}
+                                    x={
+                                        chartType === "bar"
+                                            ? padL + (li + 0.5) * (plotW / Math.max(1, pointCount))
+                                            : xAt(li)
+                                    }
+                                    y={H - 5}
+                                    textAnchor={
+                                        li === 0 ? "start" : li === labels.length - 1 ? "end" : "middle"
+                                    }
+                                    fontSize="9.5"
+                                    fill="var(--text-muted)"
+                                    className="font-mono"
+                                >
+                                    {labels[li]}
+                                </text>
+                            ),
+                        )}
+                </svg>
+            </div>
+
+            {series.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]/55 pt-2">
+                    {series.map((s, si) => {
+                        const color = s.tone ? toneCssVar(s.tone) : CHART_PALETTE[si % CHART_PALETTE.length];
+                        const latest = s.values?.[s.values.length - 1];
+                        return (
+                            <span
+                                key={si}
+                                className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]"
+                            >
+                                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+                                <span className="font-medium">{s.name ?? `Series ${si + 1}`}</span>
+                                {typeof latest === "number" && (
+                                    <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                                        {Number.isInteger(latest) ? latest : latest.toFixed(1)}
+                                        {unit}
+                                    </span>
+                                )}
+                            </span>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+export function LiveTaskPlanCard({
+    title,
+    steps,
+}: {
+    title: string;
+    steps: Array<{ label: string; status: string }>;
+}) {
+    if (steps.length === 0) return null;
+    const doneCnt = steps.filter((s) => s.status === "done").length;
+
+    return (
+        <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)]/85 bg-[var(--bg-surface)]/95 p-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span className="truncate">{title}</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--accent)]">
+                    {doneCnt}/{steps.length}
+                </span>
+            </div>
+            <div className="space-y-1">
+                {steps.map((st, idx) => {
+                    const isDone = st.status === "done";
+                    const isRunning = st.status === "in_progress";
+                    const isSkipped = st.status === "skipped";
+                    return (
+                        <div key={`${idx}-${st.label}`} className="flex items-center gap-2 text-[12px]">
+                            {isDone ? (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                            ) : isRunning ? (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                            ) : (
+                                <span className="h-3 w-3 shrink-0 rounded-full border border-[var(--border-strong)]" />
+                            )}
+                            <span
+                                className={`truncate ${
+                                    isDone
+                                        ? "text-[var(--text-secondary)]"
+                                        : isRunning
+                                          ? "font-medium text-[var(--text-primary)]"
+                                          : isSkipped
+                                            ? "line-through text-[var(--text-muted)]"
+                                            : "text-[var(--text-muted)]"
+                                }`}
+                            >
+                                {st.label}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+/**
+ * Real-time live event strip inside `/assistant`, listening to Sentinel's WebSocket
+ * domain events so alerts, doorbell rings, uptime flips, and fired timers appear
+ * quietly with 1-tap "Ask Sentinel".
+ */
+export function AssistantLivePulseBar({ onInvestigate }: { onInvestigate: (prompt: string) => void }) {
+    const [pulse, setPulse] = useState<{
+        id: string;
+        label: string;
+        prompt: string;
+        tone: "warn" | "ok" | "info";
+    } | null>(null);
+
+    useEffect(() => {
+        const handler = (ev: Event) => {
+            const detail = (
+                ev as CustomEvent<{ id?: string; event_type?: string; payload?: Record<string, unknown> }>
+            ).detail;
+            if (!detail || !detail.event_type) return;
+            const et = detail.event_type;
+            const p = detail.payload ?? {};
+            const name =
+                typeof p.name === "string"
+                    ? p.name
+                    : typeof p.label === "string"
+                      ? p.label
+                      : typeof p.camera_name === "string"
+                        ? p.camera_name
+                        : "";
+            if (et === "uptime.monitor.down") {
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: `Service down: ${name || "Uptime monitor"}`,
+                    prompt: `Investigate why ${name || "the uptime monitor"} just went down using telemetry and Loki logs.`,
+                    tone: "warn",
+                });
+            } else if (et === "uptime.monitor.recovered") {
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: `Recovered: ${name || "Service back online"}`,
+                    prompt: `Summarize the brief outage and recovery for ${name || "the uptime monitor"}.`,
+                    tone: "ok",
+                });
+            } else if (et === "doorbell.ring") {
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: "Doorbell ring detected",
+                    prompt: "Check the front door camera live and tell me who is at the door.",
+                    tone: "info",
+                });
+            } else if (et === "smart.detected") {
+                const det = typeof p.detection_type === "string" ? p.detection_type : "activity";
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: `${det} spotted${name ? ` · ${name}` : ""}`,
+                    prompt: `Check the latest ${name || "camera"} detection and summarize what happened.`,
+                    tone: "info",
+                });
+            } else if (et === "ai.timer.fired") {
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: `Timer completed: ${name || "Scheduled action"}`,
+                    prompt: "List my recent completed and active timers.",
+                    tone: "ok",
+                });
+            } else if (et === "ai.triage.created") {
+                setPulse({
+                    id: detail.id ?? String(Date.now()),
+                    label: `New autonomous triage brief${name ? `: ${name}` : ""}`,
+                    prompt: "Summarize the latest autonomous triage brief and recommend next steps.",
+                    tone: "warn",
+                });
+            }
+        };
+        window.addEventListener("sentinel:live-event", handler);
+        return () => window.removeEventListener("sentinel:live-event", handler);
+    }, []);
+
+    if (!pulse) return null;
+
+    const dotClass =
+        pulse.tone === "warn"
+            ? "bg-[var(--status-warn)]"
+            : pulse.tone === "ok"
+              ? "bg-[var(--status-ok)]"
+              : "bg-[var(--accent)]";
+
+    return (
+        <div className="mx-auto w-full max-w-3xl px-3 pt-1.5 sm:px-6">
+            <div className="sentinel-msg-enter flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] shadow-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                    <span className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${dotClass}`} />
+                    <span className="truncate font-medium text-[var(--text-primary)]">{pulse.label}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            hapticTap("light");
+                            const prompt = pulse.prompt;
+                            setPulse(null);
+                            onInvestigate(prompt);
+                        }}
+                        className="cursor-pointer rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition hover:brightness-110 active:scale-95"
+                    >
+                        Ask Sentinel
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setPulse(null)}
+                        aria-label="Dismiss live event"
+                        className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                        <X className="h-3 w-3" />
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/**
+ * Surfaces deterministic $0 detected household patterns as 1-tap "Save as Routine" cards.
+ */
+export function RoutineSuggestionsStrip() {
+    const qc = useQueryClient();
+    const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+    const [savingId, setSavingId] = useState<string | null>(null);
+    const { data } = useQuery({
+        queryKey: ["ai-routine-suggestions"],
+        queryFn: () => aiKnowledgeApi.listRoutineSuggestions(),
+        staleTime: 120_000,
+        retry: false,
+    });
+
+    const visible = (data?.suggestions ?? []).filter((s) => !dismissedIds.includes(s.id));
+    if (visible.length === 0) return null;
+
+    const handleSave = async (sug: RoutineSuggestion) => {
+        setSavingId(sug.id);
+        try {
+            hapticTap("medium");
+            await aiKnowledgeApi.saveRoutine({
+                name: sug.suggested_name,
+                description: `${sug.time_window} · ${sug.reason}`,
+                steps: sug.steps,
+            });
+            setDismissedIds((prev) => [...prev, sug.id]);
+            void qc.invalidateQueries({ queryKey: ["ai-routine-suggestions"] });
+            toast.ok(`Saved routine "${sug.suggested_name}"`);
+        } catch {
+            toast.err("Could not save routine");
+        } finally {
+            setSavingId(null);
+        }
+    };
+
+    return (
+        <div className="space-y-1.5 text-left">
+            <div className="flex items-center gap-1.5 px-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+                <span>Detected Pattern · 1-Tap Routine</span>
+            </div>
+            {visible.slice(0, 2).map((sug) => (
+                <div
+                    key={sug.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--accent)]/30 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-xs"
+                >
+                    <div className="min-w-0 flex-1">
+                        <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                            {sug.suggested_name}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                            {sug.reason} · {sug.time_window}
+                        </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                            type="button"
+                            disabled={savingId === sug.id}
+                            onClick={() => void handleSave(sug)}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+                        >
+                            {savingId === sug.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                                <Plus className="h-3 w-3" />
+                            )}
+                            <span>Save Routine</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setDismissedIds((prev) => [...prev, sug.id])}
+                            aria-label="Dismiss suggestion"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                        >
+                            <X className="h-3 w-3" />
+                        </button>
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+}
+
 function SentinelTvWidget({ data }: { data: Record<string, unknown> }) {
     const rooms = Array.isArray(data.rooms) ? (data.rooms as Array<Record<string, unknown>>) : [];
     const singleRoom: Array<Record<string, unknown>> =
@@ -2391,6 +2946,13 @@ export function renderExtendedToolWidget(
         case "control_tv_intermission":
         case "set_tv_profile":
             return <SentinelTvWidget key={`tv-${idx}`} data={r} />;
+        case "render_chart":
+            return <InlineChartWidget key={`chart-${idx}`} data={r} />;
+        case "update_task_plan": {
+            const title = typeof r.title === "string" ? r.title : "Working Plan";
+            const steps = Array.isArray(r.steps) ? (r.steps as Array<{ label: string; status: string }>) : [];
+            return <LiveTaskPlanCard key={`plan-${idx}`} title={title} steps={steps} />;
+        }
         case "clip_url_to_reader":
         case "send_household_push":
         case "create_guest_wifi_pass":

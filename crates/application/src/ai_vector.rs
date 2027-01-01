@@ -2184,6 +2184,97 @@ impl AppService {
         }
     }
 
+    /// On-demand context compaction triggered from the Usage Ring drawer:
+    /// rolls older turns of an actor-owned session into `ai_chat_summaries` to
+    /// shrink prompt token footprint while keeping recent turns intact.
+    pub async fn compact_chat_session_now(
+        &self,
+        actor: &ActorContext,
+        session_id: &str,
+    ) -> DomainResult<Value> {
+        let Some(session) = self
+            .store()
+            .get_ai_chat_session(session_id.to_string())
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+        else {
+            return Err(DomainError::NotFound("chat session not found".into()));
+        };
+        if session.actor_id != actor.actor_id {
+            return Err(DomainError::Forbidden(
+                "chat session belongs to another user".into(),
+            ));
+        }
+
+        let msgs = self
+            .store()
+            .list_ai_chat_messages(session_id.to_string(), 120)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        if msgs.len() < 4 {
+            return Ok(json!({
+                "ok": true,
+                "compacted_messages": 0,
+                "estimated_tokens_saved": 0,
+                "summary": "This chat is already compact (fewer than 4 messages).",
+            }));
+        }
+
+        let keep_recent = if msgs.len() > 10 { 6 } else { 2 };
+        let compact_count = msgs.len().saturating_sub(keep_recent);
+        let older_slice = &msgs[..compact_count];
+        let raw_chars: usize = older_slice.iter().map(|m| m.content.len()).sum();
+
+        let existing = self
+            .store()
+            .get_ai_chat_summary(session_id.to_string())
+            .await
+            .ok()
+            .flatten();
+        let mut transcript = String::new();
+        if let Some(ref prev) = existing {
+            transcript.push_str("Previous summary:\n");
+            transcript.push_str(&prev.summary);
+            transcript.push_str("\n\nMessages to compact:\n");
+        }
+        for m in older_slice.iter().rev().take(24).rev() {
+            let role = if m.role == "user" {
+                "Homeowner"
+            } else {
+                "Sentinel"
+            };
+            let snippet: String = m.content.chars().take(280).collect();
+            transcript.push_str(&format!("- {role}: {snippet}\n"));
+        }
+
+        let rt = self.resolve_runtime(None).await;
+        let summary_text = if rt.provider != "local" {
+            summarize_thread_via_llm(&rt, &session.title, &transcript)
+                .await
+                .unwrap_or_else(|| deterministic_thread_summary(older_slice))
+        } else {
+            deterministic_thread_summary(older_slice)
+        };
+        let cleaned: String = summary_text.trim().chars().take(1800).collect();
+        let saved_tokens = (raw_chars.saturating_sub(cleaned.len())) / 4;
+
+        self.store()
+            .upsert_ai_chat_summary(
+                session_id.to_string(),
+                cleaned.clone(),
+                compact_count as i32,
+            )
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        Ok(json!({
+            "ok": true,
+            "compacted_messages": compact_count,
+            "estimated_tokens_saved": saved_tokens,
+            "summary": cleaned,
+        }))
+    }
+
     /// Background Tokio task that warms and periodically refreshes the SQLite Vector Knowledge Store.
     pub fn spawn_vector_indexer(app: Arc<AppService>) {
         tokio::spawn(async move {

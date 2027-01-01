@@ -968,6 +968,88 @@ impl Store {
             .await
     }
 
+    /// Forks an actor-owned session at `message_id` (inclusive), copying all messages
+    /// up to that point into a brand-new conversation so the user can explore tangents
+    /// without altering the original thread.
+    pub async fn fork_ai_chat_session_from_message(
+        &self,
+        actor_id: ActorId,
+        session_id: &str,
+        message_id: &str,
+    ) -> StorageResult<Option<AiChatSessionRecord>> {
+        let actor_str = actor_id.to_string();
+        let sid = session_id.to_string();
+        let mid = message_id.to_string();
+        self.db
+            .run(move |conn| {
+                let Some(src_session): Option<AiChatSessionRow> = ai_chat_sessions::table
+                    .filter(ai_chat_sessions::id.eq(&sid))
+                    .filter(ai_chat_sessions::actor_id.eq(&actor_str))
+                    .select(AiChatSessionRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let Some(target): Option<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::id.eq(&mid))
+                    .filter(ai_chat_messages::session_id.eq(&sid))
+                    .select(AiChatMessageRow::as_select())
+                    .first(conn)
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+
+                let to_copy: Vec<AiChatMessageRow> = ai_chat_messages::table
+                    .filter(ai_chat_messages::session_id.eq(&sid))
+                    .filter(ai_chat_messages::created_at.le(&target.created_at))
+                    .order(ai_chat_messages::created_at.asc())
+                    .select(AiChatMessageRow::as_select())
+                    .load(conn)?;
+
+                let now = Utc::now();
+                let now_str = now.to_rfc3339();
+                let new_sid = Uuid::new_v4().to_string();
+                let base_title = src_session.title.trim_end_matches(" (Fork)");
+                let new_title: String = format!("{base_title} (Fork)").chars().take(64).collect();
+                let new_session_row = AiChatSessionRow {
+                    id: new_sid.clone(),
+                    actor_id: actor_str.clone(),
+                    title: new_title.clone(),
+                    created_at: now_str.clone(),
+                    updated_at: now_str,
+                };
+                diesel::insert_into(ai_chat_sessions::table)
+                    .values(&new_session_row)
+                    .execute(conn)?;
+
+                for m in to_copy {
+                    let cloned = AiChatMessageRow {
+                        id: Uuid::new_v4().to_string(),
+                        session_id: new_sid.clone(),
+                        role: m.role,
+                        content: m.content,
+                        tool_calls_json: m.tool_calls_json,
+                        created_at: m.created_at,
+                        pinned: m.pinned,
+                    };
+                    diesel::insert_into(ai_chat_messages::table)
+                        .values(&cloned)
+                        .execute(conn)?;
+                }
+
+                Ok(Some(AiChatSessionRecord {
+                    id: new_sid,
+                    actor_id,
+                    title: new_title,
+                    created_at: now,
+                    updated_at: now,
+                }))
+            })
+            .await
+    }
+
     pub async fn list_ai_chat_messages(
         &self,
         session_id: String,

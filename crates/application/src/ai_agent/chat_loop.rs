@@ -216,11 +216,13 @@ impl AppService {
             },
         );
         self.maybe_refresh_behavioral_habits(actor).await;
-        let clean_query_for_rag = super::strip_page_context_prefix(trimmed);
+        let stripped_ctx = super::strip_page_context_prefix(trimmed);
+        let (focus_mode, clean_query_for_rag) = extract_focus_directive(stripped_ctx);
+        let effective_task_mode = task_mode || focus_mode == Some("deep");
 
-        let (memories_res, resolved_modules, auto_rag_res, rolling_summary_res, rt) = tokio::join!(
+        let (memories_res, resolved_modules, auto_rag_res, rolling_summary_res, mut rt) = tokio::join!(
             self.store().list_ai_memories(Some(actor.actor_id), 45),
-            self.resolve_active_memory_modules(actor, trimmed, pinned_modules),
+            self.resolve_active_memory_modules(actor, clean_query_for_rag, pinned_modules),
             self.semantic_search_knowledge(
                 actor.actor_id,
                 clean_query_for_rag,
@@ -232,10 +234,35 @@ impl AppService {
             self.resolve_runtime_for_turn(
                 profile_id,
                 clean_query_for_rag,
-                task_mode,
+                effective_task_mode || focus_mode == Some("sre"),
                 !vision_attachments.is_empty(),
             ),
         );
+        if let Some(focus) = focus_mode {
+            let focus_instruction = match focus {
+                "sre" => {
+                    "TURN FOCUS (@sre): Prioritize infrastructure SRE diagnostics (Prometheus telemetry, Loki logs, Uptime monitors, UniFi, Proxmox, Runbook accuracy). Be precise, technical, and cite exact numbers."
+                }
+                "home" => {
+                    "TURN FOCUS (@home): Prioritize calm household comfort & smart-home controls (lights, climate, Hatch, cameras, routines, timers). Keep replies warm, plain-English, and jargon-free."
+                }
+                "concise" => {
+                    "TURN FOCUS (@concise): Answer in 1–3 crisp sentences or tight bullets with zero filler."
+                }
+                "deep" => {
+                    "TURN FOCUS (@deep): Run a thorough multi-step investigation, call update_task_plan to show your live working plan, batch independent read-only checks in parallel, and synthesize verified evidence."
+                }
+                _ => "",
+            };
+            if !focus_instruction.is_empty() {
+                if rt.system_prompt_extra.is_empty() {
+                    rt.system_prompt_extra = focus_instruction.to_string();
+                } else {
+                    rt.system_prompt_extra =
+                        format!("{}\n\n{focus_instruction}", rt.system_prompt_extra);
+                }
+            }
+        }
 
         let memories = memories_res.unwrap_or_default();
         let auto_rag_hits = auto_rag_res.unwrap_or_default();
@@ -1767,6 +1794,9 @@ impl AppService {
                         trace: trace.clone(),
                     },
                 );
+                if name == "update_task_plan" {
+                    emit_plan_event_from_result(stream_tx, &result);
+                }
                 if !summary.is_empty() {
                     emit_thinking_note(
                         stream_tx,
@@ -1827,6 +1857,9 @@ impl AppService {
                     trace: trace.clone(),
                 },
             );
+            if name == "update_task_plan" {
+                emit_plan_event_from_result(stream_tx, &result);
+            }
             if !summary.is_empty() {
                 emit_thinking_note(
                     stream_tx,
@@ -2002,6 +2035,7 @@ impl AppService {
             - CLIMATE & COMFORT DIAGNOSIS: Combine `get_climate_status`, `list_devices`, and saved sleep/setpoint memories to compare room sensors, HVAC mode, and setpoints before suggesting or making adjustments.\n\
             - CAMERAS, PRESENCE & VISUAL MEMORY: Combine `search_camera_events`, `list_vision_subjects`, and `list_household_members` to correlate recognized people/pets, zones, and timestamps.\n\
             - LIGHTING & HABITS: Respect learned member assignments and interior-only habits (`control_lights(query='my lights', ...)` avoids untouched exterior/porch lights unless explicitly requested).\n\
+            - INTERACTIVE CHARTS & LIVE PLANS: When the user asks to graph, plot, chart, or compare metrics over time or across devices (e.g. host CPU/RAM, temperatures, PoE draw, latencies), call `render_chart` with the verified numbers you queried so Sentinel renders an interactive native chart inline. When running multi-step sweeps, emit independent read-only tool calls in parallel in the same round for speed, and use `update_task_plan` in Task Mode to show your live working-plan checklist.\n\
             - ONE-SHOT TIMERS & MULTI-STEP ROUTINES: For ANY one-time countdown or short delayed action (e.g. 'turn off Master lights in 10 minutes', 'dim living room in 20m', 'turn off Hatch in 45 minutes', 'remind me in 5 minutes'), ALWAYS call `schedule_timer` directly! It executes immediately with zero approval modal, fires ONCE, and renders a clean live-countdown card with +5m / Run Now / Cancel. For named multi-step household routines combining instant actions + delayed timers (e.g. 'Goodnight', 'Movie Night'), use `save_routine`, `list_routines`, and `run_routine`. NEVER use `create_automation_recipe` (with `every:600s` etc.) for one-time timers—reserve `create_automation_recipe` / `draft_automation_rule` strictly for recurring schedules or event-triggered rules.\n\
             - PROPOSALS & CLEAN CHAT FORMATTING: When proposing a Runbook patch (`propose_runbook_patch` / `runbook_upsert`) or any Tier-1 guarded action, NEVER paste raw `<<<<`/`====`/`>>>>` markers or duplicate the full Markdown/diff block in your chat reply—Sentinel's docked approval tray already renders a clean interactive diff preview above the composer. Write a concise 1–2 sentence plain-English summary of what will change. If you ever show Markdown that contains a nested code block, wrap the outer block in four backticks (````markdown).\n\
             - UPLOADED PHOTOS, PDFS & HOUSE REGISTRY: When the homeowner attaches a photo (appliance nameplate, breaker panel, receipt, diagram) or PDF manual (`<uploaded_files>`), inspect the image or extracted PDF text carefully to read manufacturer, model, serial number, ratings, or dates. If they ask to save, file, or add it to the House Registry or Runbook, call `search_house_registry` first to see if a matching asset already exists, then call `save_upload_to_house_registry` (linking to the existing asset or setting `create_asset: true` with all extracted fields) or `save_upload_to_runbook`.\n\
@@ -3314,6 +3348,52 @@ async fn stream_reply_naturally(
     }
 }
 
+fn extract_focus_directive(text: &str) -> (Option<&'static str>, &str) {
+    let trimmed = text.trim();
+    for (prefix, mode) in [
+        ("@sre ", "sre"),
+        ("@home ", "home"),
+        ("@concise ", "concise"),
+        ("@deep ", "deep"),
+    ] {
+        if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return (Some(mode), trimmed[prefix.len()..].trim());
+        }
+    }
+    (None, trimmed)
+}
+
+fn emit_plan_event_from_result(
+    stream_tx: &Option<mpsc::UnboundedSender<AgentStreamEvent>>,
+    result: &Value,
+) {
+    let title = result
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Working Plan")
+        .to_string();
+    let steps: Vec<crate::ai_memory::AgentPlanStep> = result
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let label = s.get("label").and_then(Value::as_str)?.to_string();
+                    let status = s
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending")
+                        .to_string();
+                    Some(crate::ai_memory::AgentPlanStep { label, status })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !steps.is_empty() {
+        emit_stream(stream_tx, AgentStreamEvent::Plan { title, steps });
+    }
+}
+
 fn record_gemini_usage(val: &Value) {
     if let Some(um) = val.get("usageMetadata") {
         let prompt_tok = um
@@ -3945,5 +4025,25 @@ mod tests {
             }
         }
         assert_eq!(delta_count, 3);
+    }
+
+    #[test]
+    fn extracts_focus_directives_cleanly() {
+        assert_eq!(
+            extract_focus_directive("@sre check loki errors"),
+            (Some("sre"), "check loki errors")
+        );
+        assert_eq!(
+            extract_focus_directive("@HOME dim bedroom lights"),
+            (Some("home"), "dim bedroom lights")
+        );
+        assert_eq!(
+            extract_focus_directive("@concise status?"),
+            (Some("concise"), "status?")
+        );
+        assert_eq!(
+            extract_focus_directive("normal question"),
+            (None, "normal question")
+        );
     }
 }

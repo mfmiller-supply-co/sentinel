@@ -30,7 +30,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use sentinel_application::{
     AgentChatTurnResponse, AiConfigView, AiModelProfileView, AiProviderTestResult,
     AudioTranscriptionResult, ChatUploadMeta, ConversationalBriefingConfig,
-    ExecuteAgentActionRequest, ImportMarkdownModuleRequest, SaveAiMemoryRequest,
+    ExecuteAgentActionRequest, ImportMarkdownModuleRequest, PromptShortcut, SaveAiMemoryRequest,
     SaveAiModelProfileRequest, SaveMemoryModuleRequest, UpdateAiConfigRequest,
     strip_markdown_for_speech,
 };
@@ -80,6 +80,14 @@ pub fn ai_router() -> Router<ApiState> {
             "/ai/chat/sessions/{id}/truncate-from/{message_id}",
             post(post_truncate_chat_from_message),
         )
+        .route(
+            "/ai/chat/sessions/{id}/fork/{message_id}",
+            post(post_fork_chat_from_message),
+        )
+        .route(
+            "/ai/chat/sessions/{id}/compact",
+            post(post_compact_chat_session),
+        )
         .route("/ai/chat/search", get(get_chat_search_api))
         .route("/ai/chat/pinned", get(get_chat_pinned_api))
         .route(
@@ -120,8 +128,17 @@ pub fn ai_router() -> Router<ApiState> {
             "/ai/routines",
             get(list_ai_routines_api).post(save_ai_routine_api),
         )
+        .route(
+            "/ai/routines/suggestions",
+            get(list_ai_routine_suggestions_api),
+        )
         .route("/ai/routines/{id}", delete(delete_ai_routine_api))
         .route("/ai/routines/{id}/run", post(run_ai_routine_api))
+        .route(
+            "/ai/prompt-shortcuts",
+            get(get_prompt_shortcuts_api).put(put_prompt_shortcuts_api),
+        )
+        .route("/ai/speak", post(post_speak_text_api))
         .route(
             "/ai/briefing/schedule",
             get(get_briefing_schedule_api).put(put_briefing_schedule_api),
@@ -1741,4 +1758,123 @@ async fn run_briefing_now_api(
         .await
         .map_err(|e| ApiError::from_domain(e, corr))?;
     Ok(Json(out))
+}
+
+async fn list_ai_routine_suggestions_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let suggestions = state
+        .app
+        .detect_routine_suggestions(&actor)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({
+        "suggestions": suggestions,
+        "count": suggestions.len(),
+    })))
+}
+
+async fn post_fork_chat_from_message(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path((session_id, message_id)): Path<(String, String)>,
+) -> Result<Json<AiChatSessionRecord>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let forked = state
+        .app
+        .store()
+        .fork_ai_chat_session_from_message(actor.actor_id, &session_id, &message_id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string(), corr.clone()))?
+        .ok_or_else(|| ApiError::not_found("chat session or message not found", corr))?;
+    Ok(Json(forked))
+}
+
+async fn post_compact_chat_session(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Path(session_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let out = state
+        .app
+        .compact_chat_session_now(&actor, &session_id)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(out))
+}
+
+async fn get_prompt_shortcuts_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, _corr) = authenticate(&state, &headers, &method).await?;
+    let shortcuts = state.app.list_prompt_shortcuts(&actor).await;
+    Ok(Json(json!({ "shortcuts": shortcuts })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SavePromptShortcutsBody {
+    shortcuts: Vec<PromptShortcut>,
+}
+
+async fn put_prompt_shortcuts_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<SavePromptShortcutsBody>,
+) -> Result<Json<Value>, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    let saved = state
+        .app
+        .save_prompt_shortcuts(&actor, body.shortcuts)
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?;
+    Ok(Json(json!({ "shortcuts": saved })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SpeakTextBody {
+    text: String,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+async fn post_speak_text_api(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    method: Method,
+    Json(body): Json<SpeakTextBody>,
+) -> Result<axum::response::Response, ApiError> {
+    let (actor, corr) = authenticate(&state, &headers, &method).await?;
+    match state
+        .app
+        .synthesize_speech(
+            &actor,
+            &body.text,
+            body.voice.as_deref(),
+            body.profile_id.as_deref(),
+        )
+        .await
+        .map_err(|e| ApiError::from_domain(e, corr))?
+    {
+        Some((bytes, mime)) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            if let Ok(ct) = HeaderValue::from_str(&mime) {
+                resp.headers_mut().insert(CONTENT_TYPE, ct);
+            }
+            resp.headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Ok(resp)
+        }
+        None => Ok(Json(json!({ "fallback": "browser" })).into_response()),
+    }
 }

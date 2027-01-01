@@ -742,6 +742,167 @@ impl AppService {
 
             "delete_routine" => self.ai_delete_routine(args).await,
 
+            "render_chart" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Telemetry Chart")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
+                let subtitle = args
+                    .get("subtitle")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().chars().take(120).collect::<String>())
+                    .filter(|s| !s.is_empty());
+                let chart_type = match args
+                    .get("chart_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("line")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "area" => "area",
+                    "bar" => "bar",
+                    _ => "line",
+                };
+                let unit = args
+                    .get("unit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(16)
+                    .collect::<String>();
+                let labels: Vec<String> = args
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .take(48)
+                            .map(|v| match v {
+                                Value::String(s) => s.chars().take(24).collect(),
+                                other => other.to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let series: Vec<Value> = args
+                    .get("series")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .take(6)
+                            .filter_map(|s| {
+                                let name = s
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Series")
+                                    .trim()
+                                    .chars()
+                                    .take(36)
+                                    .collect::<String>();
+                                let tone =
+                                    match s.get("tone").and_then(Value::as_str).unwrap_or("accent")
+                                    {
+                                        "ok" | "warn" | "err" | "info" | "accent" => s
+                                            .get("tone")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("accent"),
+                                        _ => "accent",
+                                    };
+                                let values: Vec<f64> = s
+                                    .get("values")
+                                    .and_then(Value::as_array)
+                                    .map(|vals| {
+                                        vals.iter()
+                                            .take(48)
+                                            .filter_map(Value::as_f64)
+                                            .filter(|n| n.is_finite())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if values.is_empty() {
+                                    return None;
+                                }
+                                Some(json!({
+                                    "name": name,
+                                    "tone": tone,
+                                    "values": values,
+                                }))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if series.is_empty() {
+                    json!({ "error": "render_chart requires at least one numeric series." })
+                } else {
+                    json!({
+                        "ok": true,
+                        "title": title,
+                        "subtitle": subtitle,
+                        "chart_type": chart_type,
+                        "unit": unit,
+                        "labels": labels,
+                        "series": series,
+                        "summary": format!("Rendered {chart_type} chart: {title}"),
+                    })
+                }
+            }
+
+            "update_task_plan" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Working Plan")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
+                let steps: Vec<Value> = args
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .take(10)
+                            .filter_map(|s| {
+                                let label = s
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty())?
+                                    .chars()
+                                    .take(90)
+                                    .collect::<String>();
+                                let status = match s
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("pending")
+                                {
+                                    "done" | "in_progress" | "skipped" | "pending" => {
+                                        s.get("status").and_then(Value::as_str).unwrap_or("pending")
+                                    }
+                                    _ => "pending",
+                                };
+                                Some(json!({ "label": label, "status": status }))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let done_cnt = steps
+                    .iter()
+                    .filter(|s| s.get("status").and_then(Value::as_str) == Some("done"))
+                    .count();
+                json!({
+                    "ok": true,
+                    "title": title,
+                    "steps": steps,
+                    "summary": format!("{title} ({done_cnt}/{} steps done)", steps.len()),
+                })
+            }
+
             "create_automation_recipe" => {
                 let rule_name = args
                     .get("name")
@@ -2018,6 +2179,55 @@ pub fn extended_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "routine_id": { "type": "string" },
                     "slug": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "render_chart",
+            "description": "Render an interactive Miller-themed line, area, or bar chart directly inside the chat message. Use this whenever the homeowner asks to plot, chart, graph, or visually compare metrics (host CPU/RAM, temperatures, PoE wattage, uptime latencies, or energy trends).",
+            "parameters": {
+                "type": "object",
+                "required": ["title", "labels", "series"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "subtitle": { "type": "string" },
+                    "chart_type": { "type": "string", "enum": ["line", "area", "bar"] },
+                    "unit": { "type": "string", "description": "Optional unit suffix like '%', '°F', 'W', 'ms', 'Mbps'." },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "series": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "values"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "tone": { "type": "string", "enum": ["accent", "info", "ok", "warn", "err"] },
+                                "values": { "type": "array", "items": { "type": "number" } }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "update_task_plan",
+            "description": "Publish or update a live step-by-step working plan checklist shown to the homeowner during multi-step Task Mode investigations or audits.",
+            "parameters": {
+                "type": "object",
+                "required": ["title", "steps"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["label", "status"],
+                            "properties": {
+                                "label": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done", "skipped"] }
+                            }
+                        }
+                    }
                 }
             }
         }),

@@ -250,6 +250,99 @@ impl AppService {
         }
         None
     }
+
+    /// Synthesizes natural neural speech (`audio/mpeg`) using a configured OpenAI-compatible
+    /// TTS profile (`gpt-4o-mini-tts` / `tts-1`). Returns `Ok(None)` when no TTS-capable
+    /// provider is configured so callers fall back cleanly to browser `speechSynthesis`.
+    pub async fn synthesize_speech(
+        &self,
+        actor: &ActorContext,
+        raw_text: &str,
+        voice: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> DomainResult<Option<(Vec<u8>, String)>> {
+        if !actor.has_scope(PermissionScope::Observe) {
+            return Err(DomainError::Forbidden(
+                "Observe scope required for speech synthesis".into(),
+            ));
+        }
+        let spoken = strip_markdown_for_speech(raw_text);
+        if spoken.is_empty() {
+            return Ok(None);
+        }
+
+        // Find any OpenAI-compatible runtime with an API key (active profile first, then saved profiles)
+        let mut candidate: Option<EffectiveModelRuntime> = None;
+        let primary = self.resolve_runtime(profile_id).await;
+        if primary.provider == "openai" && primary.api_key.as_deref().is_some_and(|k| !k.is_empty())
+        {
+            candidate = Some(primary);
+        } else if let Ok(profiles) = self.store().list_ai_model_profiles().await {
+            for prof in profiles {
+                if normalize_provider(&prof.provider) == "openai" {
+                    let rt = self.resolve_runtime(Some(&prof.id)).await;
+                    if rt.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+                        candidate = Some(rt);
+                        break;
+                    }
+                }
+            }
+        }
+        if candidate.is_none() {
+            let base = self.resolve_runtime(None).await;
+            if base.provider == "openai" && base.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+                candidate = Some(base);
+            }
+        }
+
+        let Some(rt) = candidate else {
+            return Ok(None);
+        };
+        let Some(api_key) = rt.api_key.as_deref() else {
+            return Ok(None);
+        };
+
+        let chosen_voice = match voice
+            .unwrap_or("alloy")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "nova" => "nova",
+            "shimmer" => "shimmer",
+            "echo" => "echo",
+            "fable" => "fable",
+            "onyx" => "onyx",
+            "coral" => "coral",
+            "sage" => "sage",
+            _ => "alloy",
+        };
+        let url = format!("{}/audio/speech", rt.base_url.trim_end_matches('/'));
+        let client = ai_http_client();
+
+        for model in ["gpt-4o-mini-tts", "tts-1"] {
+            let body = json!({
+                "model": model,
+                "voice": chosen_voice,
+                "input": spoken,
+                "response_format": "mp3",
+            });
+            if let Ok(resp) = client
+                .post(&url)
+                .bearer_auth(api_key)
+                .json(&body)
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(bytes) = resp.bytes().await
+                && !bytes.is_empty()
+            {
+                return Ok(Some((bytes.to_vec(), "audio/mpeg".to_string())));
+            }
+        }
+
+        Ok(None)
+    }
 }
 
 fn is_stt_capable_runtime(rt: &EffectiveModelRuntime) -> bool {

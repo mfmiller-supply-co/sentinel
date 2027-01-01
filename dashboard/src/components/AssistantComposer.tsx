@@ -210,6 +210,8 @@ export interface AssistantComposerProps {
     usageSlot?: ReactNode;
     /** Quiet agent control strip (model picker, Brain, Triage, voice/export) integrated inside the chat pane. */
     paneControlsSlot?: ReactNode;
+    focusMode?: "sre" | "home" | "concise" | null;
+    onCycleFocusMode?: () => void;
 }
 
 export function AssistantComposer({
@@ -241,6 +243,8 @@ export function AssistantComposer({
     onRemoveUpload,
     usageSlot,
     paneControlsSlot,
+    focusMode = null,
+    onCycleFocusMode,
 }: AssistantComposerProps) {
     const [contextMenuOpen, setContextMenuOpen] = useState(false);
     const [slashMenuForced, setSlashMenuForced] = useState(false);
@@ -749,6 +753,22 @@ export function AssistantComposer({
                             <ListChecks className="h-3.5 w-3.5" />
                             <span>Task</span>
                         </HapticTapButton>
+
+                        {onCycleFocusMode && (
+                            <HapticTapButton
+                                hapticStyle="light"
+                                onClick={onCycleFocusMode}
+                                title="Cycle turn focus: Default → @sre → @home → @concise"
+                                ariaLabel="Cycle turn focus mode"
+                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 font-mono text-[11px] font-semibold transition active:scale-95 ${
+                                    focusMode
+                                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <span>{focusMode ? `@${focusMode}` : "@focus"}</span>
+                            </HapticTapButton>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-1">

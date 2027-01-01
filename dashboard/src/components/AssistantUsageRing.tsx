@@ -8,7 +8,9 @@ import {
     Cpu,
     Database,
     Layers,
+    Loader2,
     MessageSquare,
+    Minimize2,
     Sparkles,
     SquarePen,
     Wrench,
@@ -16,12 +18,14 @@ import {
 } from "lucide-react";
 import type { AiChatMessage, AiConfigView } from "../api/client";
 import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
+import { toast } from "../store/toastStore";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { dismissMobileKeyboard } from "../hooks/useVisualViewportKeyboard";
 import { HapticTapButton } from "./ui";
 import { TurnActivityGraph } from "./TurnActivityGraph";
 
 export interface AssistantUsageRingProps {
+    sessionId?: string | null;
     messages: AiChatMessage[];
     aiConfig?: AiConfigView | null;
     activeModelLabel: string;
@@ -50,6 +54,7 @@ function formatCompactTokens(n: number): string {
 }
 
 export function AssistantUsageRing({
+    sessionId,
     messages,
     aiConfig,
     activeModelLabel,
@@ -62,6 +67,22 @@ export function AssistantUsageRing({
 }: AssistantUsageRingProps) {
     const qc = useQueryClient();
     const [open, setOpen] = useState(false);
+
+    const compactMut = useMutation({
+        mutationFn: () => {
+            if (!sessionId) throw new Error("No active session");
+            return aiKnowledgeApi.compactSession(sessionId);
+        },
+        onSuccess: (res) => {
+            void qc.invalidateQueries({ queryKey: ["ai-usage-rates"] });
+            toast.ok(
+                res.compacted_messages > 0
+                    ? `Compacted ${res.compacted_messages} turns (~${formatCompactTokens(res.estimated_tokens_saved)} tokens saved)`
+                    : res.summary,
+            );
+        },
+        onError: () => toast.err("Could not compact conversation context"),
+    });
 
     const handleClose = useCallback(() => {
         setOpen(false);
@@ -468,29 +489,50 @@ export function AssistantUsageRing({
             </div>
 
             {/* Quick Actions */}
-            <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
-                <button
-                    type="button"
-                    onClick={() => {
-                        closeAction();
-                        onOpenBrain();
-                    }}
-                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
-                >
-                    <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>Inspect Brain</span>
-                </button>
-                <button
-                    type="button"
-                    onClick={() => {
-                        closeAction();
-                        onNewChat();
-                    }}
-                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
-                >
-                    <SquarePen className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>Fresh Thread</span>
-                </button>
+            <div className="space-y-1.5 border-t border-[var(--border-subtle)]/70 pt-2.5">
+                {sessionId && messages.length >= 4 && (
+                    <button
+                        type="button"
+                        disabled={compactMut.isPending}
+                        onClick={() => compactMut.mutate()}
+                        className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)]/50 text-[12px] font-semibold text-[var(--accent)] transition hover:border-[var(--accent)]/70 disabled:opacity-50 sm:h-8 sm:text-[11.5px]"
+                    >
+                        {compactMut.isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                            {compactMut.isPending
+                                ? "Compacting Context…"
+                                : "Compact Older Turns Into Summary"}
+                        </span>
+                    </button>
+                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            closeAction();
+                            onOpenBrain();
+                        }}
+                        className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
+                    >
+                        <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Inspect Brain</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            closeAction();
+                            onNewChat();
+                        }}
+                        className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent)]/60 sm:h-8 sm:text-[11.5px]"
+                    >
+                        <SquarePen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Fresh Thread</span>
+                    </button>
+                </div>
             </div>
         </div>
     );

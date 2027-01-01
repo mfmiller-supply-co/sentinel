@@ -225,7 +225,88 @@ export const aiKnowledgeApi = {
             method: "POST",
             body: JSON.stringify({ slot, send_push: sendPush }),
         }),
+
+    listRoutineSuggestions: (): Promise<{ suggestions: RoutineSuggestion[]; count: number }> =>
+        apiFetch("/api/v1/ai/routines/suggestions"),
+
+    saveRoutine: (payload: {
+        name: string;
+        description?: string;
+        steps: AiRoutineStep[];
+    }): Promise<Record<string, unknown>> =>
+        apiFetch("/api/v1/ai/routines", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
+
+    forkSessionFrom: (
+        sessionId: string,
+        messageId: string,
+    ): Promise<{ id: string; title: string; created_at: string; updated_at: string }> =>
+        apiFetch(
+            `/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/fork/${encodeURIComponent(messageId)}`,
+            { method: "POST" },
+        ),
+
+    compactSession: (
+        sessionId: string,
+    ): Promise<{
+        ok: boolean;
+        compacted_messages: number;
+        estimated_tokens_saved: number;
+        summary: string;
+    }> =>
+        apiFetch(`/api/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/compact`, {
+            method: "POST",
+        }),
+
+    listPromptShortcuts: (): Promise<{ shortcuts: PromptShortcut[] }> =>
+        apiFetch("/api/v1/ai/prompt-shortcuts"),
+
+    savePromptShortcuts: (shortcuts: PromptShortcut[]): Promise<{ shortcuts: PromptShortcut[] }> =>
+        apiFetch("/api/v1/ai/prompt-shortcuts", {
+            method: "PUT",
+            body: JSON.stringify({ shortcuts }),
+        }),
+
+    synthesizeSpeechBlob: async (
+        text: string,
+        profileId?: string | null,
+        voice = "alloy",
+    ): Promise<Blob | null> => {
+        try {
+            const resp = await fetch("/api/v1/ai/speak", {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ text, profile_id: profileId ?? undefined, voice }),
+            });
+            if (!resp.ok) return null;
+            const ct = resp.headers.get("content-type") ?? "";
+            if (!ct.startsWith("audio/")) return null;
+            const blob = await resp.blob();
+            return blob.size > 128 ? blob : null;
+        } catch {
+            return null;
+        }
+    },
 };
+
+export interface RoutineSuggestion {
+    id: string;
+    suggested_name: string;
+    reason: string;
+    time_window: string;
+    occurrences: number;
+    steps: AiRoutineStep[];
+}
+
+export interface PromptShortcut {
+    id: string;
+    label: string;
+    prompt: string;
+    focus?: "sre" | "home" | "concise" | null;
+}
 
 export interface AiRoutineStep {
     tool: string;

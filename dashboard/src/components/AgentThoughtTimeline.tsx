@@ -41,6 +41,8 @@ const FRIENDLY_ACTION_LABELS: Record<string, string> = {
     list_routines: "Checked saved routines",
     run_routine: "Ran household routine",
     delete_routine: "Removed routine",
+    render_chart: "Rendered interactive chart",
+    update_task_plan: "Updated working plan",
     get_tv_status: "Checked Sentinel TV",
     control_tv_intermission: "Updated Sentinel TV",
     set_tv_profile: "Changed Sentinel TV profile",

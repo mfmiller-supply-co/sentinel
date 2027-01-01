@@ -378,6 +378,26 @@ export class SentinelWsClient {
                 if (msg.event.event_type === "doorbell.ring" && typeof window !== "undefined") {
                     window.dispatchEvent(new CustomEvent("sentinel:doorbell-ring", { detail: msg.event }));
                 }
+                if (typeof window !== "undefined") {
+                    const evType = msg.event.event_type;
+                    if (
+                        evType === "doorbell.ring" ||
+                        evType === "smart.detected" ||
+                        evType.startsWith("uptime.") ||
+                        evType.startsWith("ai.triage.") ||
+                        evType.startsWith("ai.timer.") ||
+                        evType === "ai.briefing.ready" ||
+                        evType === "automation.failed"
+                    ) {
+                        window.dispatchEvent(new CustomEvent("sentinel:live-event", { detail: msg.event }));
+                    }
+                    if (evType.startsWith("ai.timer.")) {
+                        void this.queryClient.invalidateQueries({ queryKey: ["ai-timers-active"] });
+                    }
+                    if (evType.startsWith("ai.triage.")) {
+                        void this.queryClient.invalidateQueries({ queryKey: ["ai-triage-briefs"] });
+                    }
+                }
                 if (msg.event.event_type === "integration.synced") {
                     void this.queryClient.invalidateQueries({ queryKey: ["resources"] });
                     void this.queryClient.invalidateQueries({ queryKey: ["resource"] });

@@ -91,6 +91,8 @@ pub(super) fn human_tool_label(name: &str) -> &'static str {
         "list_routines" => "Checking saved routines",
         "run_routine" => "Running household routine",
         "delete_routine" => "Deleting saved routine",
+        "render_chart" => "Rendering interactive chart",
+        "update_task_plan" => "Updating live working plan",
         "dry_run_automation" => "Simulating automation dry-run",
         "list_memory_modules" => "Scanning Neural Core memory modules",
         "toggle_or_sync_memory_module" => "Updating Neural Core memory module",

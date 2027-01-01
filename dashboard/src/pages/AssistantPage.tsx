@@ -23,6 +23,7 @@ import {
     Pencil,
     Pin,
     Play,
+    Plus,
     Rss,
     Search,
     Settings2,
@@ -71,9 +72,14 @@ import {
     isRealToolError,
 } from "../components/AssistantApprovalTray";
 import { AssistantTriageDrawer } from "../components/AssistantTriageDrawer";
-import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
+import { aiKnowledgeApi, type PromptShortcut } from "../api/aiKnowledgeApi";
 import { AssistantRichCards } from "../components/AssistantRichCards";
-import { ActiveTimersPillBar } from "../components/AssistantWidgetsExt";
+import {
+    ActiveTimersPillBar,
+    AssistantLivePulseBar,
+    LiveTaskPlanCard,
+    RoutineSuggestionsStrip,
+} from "../components/AssistantWidgetsExt";
 import { AssistantUsageRing } from "../components/AssistantUsageRing";
 import { Badge, Button, HapticTapButton } from "../components/ui";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
@@ -173,6 +179,7 @@ interface LiveStreamState {
     thoughts: string[];
     loadedModules: LoadedModuleBadge[];
     activeTool: { tool: string; label: string } | null;
+    plan?: { title: string; steps: Array<{ label: string; status: string }> } | null;
     completedTraces: AiToolTrace[];
     learnedMemories: AiMemoryRecord[];
     partialText: string;
@@ -607,6 +614,11 @@ export function AssistantPage() {
     const [handsFreeVoice, setHandsFreeVoice] = useState(false);
     const [isSpeakingReply, setIsSpeakingReply] = useState(false);
     const [briefingRunning, setBriefingRunning] = useState(false);
+    const [focusMode, setFocusMode] = useState<"sre" | "home" | "concise" | null>(null);
+    const [micLevels, setMicLevels] = useState<number[]>([0.2, 0.3, 0.4, 0.5, 0.4, 0.3, 0.2]);
+    const [addingShortcut, setAddingShortcut] = useState(false);
+    const [newShortcutLabel, setNewShortcutLabel] = useState("");
+    const [newShortcutPrompt, setNewShortcutPrompt] = useState("");
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [renamingId, setRenamingId] = useState<string | null>(null);
     const [renameDraft, setRenameDraft] = useState("");
@@ -648,6 +660,9 @@ export function AssistantPage() {
     const holdAutoSendRef = useRef<boolean>(false);
     const handsFreeRef = useRef<boolean>(false);
     const startVoiceRef = useRef<((autoSend: boolean) => Promise<void>) | null>(null);
+    const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+    const audioCtxRef = useRef<AudioContext | null>(null);
+    const waveformRafRef = useRef<number | null>(null);
     const chatSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -682,6 +697,37 @@ export function AssistantPage() {
         queryFn: () => aiKnowledgeApi.getBriefingSchedule(),
         staleTime: 60_000,
         retry: false,
+    });
+    const { data: shortcutsData } = useQuery({
+        queryKey: ["ai-prompt-shortcuts"],
+        queryFn: () => aiKnowledgeApi.listPromptShortcuts(),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const savedShortcuts = shortcutsData?.shortcuts ?? [];
+
+    const saveShortcutsMut = useMutation({
+        mutationFn: (shortcuts: PromptShortcut[]) => aiKnowledgeApi.savePromptShortcuts(shortcuts),
+        onSuccess: (res) => {
+            qc.setQueryData(["ai-prompt-shortcuts"], res);
+            setAddingShortcut(false);
+            setNewShortcutLabel("");
+            setNewShortcutPrompt("");
+            toast.ok("Updated saved prompt shortcuts");
+        },
+        onError: () => toast.err("Could not save prompt shortcuts"),
+    });
+
+    const forkFromMut = useMutation({
+        mutationFn: ({ sessionId, messageId }: { sessionId: string; messageId: string }) =>
+            aiKnowledgeApi.forkSessionFrom(sessionId, messageId),
+        onSuccess: (forked) => {
+            hapticTap("medium");
+            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+            setActiveSessionId(forked.id);
+            toast.ok(`Forked chat: ${forked.title}`);
+        },
+        onError: () => toast.err("Could not fork conversation"),
     });
 
     const togglePinMut = useMutation({
@@ -919,37 +965,70 @@ export function AssistantPage() {
             if (
                 shouldSpeak &&
                 typeof window !== "undefined" &&
-                "speechSynthesis" in window &&
                 res.assistant_message.content.trim().length > 0
             ) {
-                try {
-                    window.speechSynthesis.cancel();
-                    const plain = res.assistant_message.content
-                        .replace(/```[\s\S]*?```/g, "")
-                        .replace(/[#*_`]/g, "")
-                        .replace(/\s+/g, " ")
-                        .trim()
-                        .slice(0, 420);
-                    if (plain) {
-                        const utter = new SpeechSynthesisUtterance(plain);
-                        utter.rate = 1.05;
-                        setIsSpeakingReply(true);
-                        utter.onend = () => {
-                            setIsSpeakingReply(false);
-                            if (handsFreeRef.current && startVoiceRef.current) {
-                                window.setTimeout(() => {
-                                    if (handsFreeRef.current && startVoiceRef.current) {
-                                        void startVoiceRef.current(true);
-                                    }
-                                }, 350);
-                            }
-                        };
-                        utter.onerror = () => setIsSpeakingReply(false);
-                        window.speechSynthesis.speak(utter);
-                    }
-                } catch {
+                const reListenIfHandsFree = () => {
                     setIsSpeakingReply(false);
-                }
+                    if (handsFreeRef.current && startVoiceRef.current) {
+                        window.setTimeout(() => {
+                            if (handsFreeRef.current && startVoiceRef.current) {
+                                void startVoiceRef.current(true);
+                            }
+                        }, 350);
+                    }
+                };
+                const rawReply = res.assistant_message.content;
+                void (async () => {
+                    setIsSpeakingReply(true);
+                    const neuralBlob = await aiKnowledgeApi.synthesizeSpeechBlob(rawReply, selectedProfileId);
+                    if (neuralBlob) {
+                        if (ttsAudioRef.current) {
+                            ttsAudioRef.current.pause();
+                        }
+                        const url = URL.createObjectURL(neuralBlob);
+                        const audio = new Audio(url);
+                        ttsAudioRef.current = audio;
+                        audio.onended = () => {
+                            URL.revokeObjectURL(url);
+                            ttsAudioRef.current = null;
+                            reListenIfHandsFree();
+                        };
+                        audio.onerror = () => {
+                            URL.revokeObjectURL(url);
+                            ttsAudioRef.current = null;
+                            reListenIfHandsFree();
+                        };
+                        try {
+                            await audio.play();
+                            return;
+                        } catch {
+                            URL.revokeObjectURL(url);
+                            ttsAudioRef.current = null;
+                        }
+                    }
+                    if ("speechSynthesis" in window) {
+                        try {
+                            window.speechSynthesis.cancel();
+                            const plain = rawReply
+                                .replace(/```[\s\S]*?```/g, "")
+                                .replace(/[#*_`]/g, "")
+                                .replace(/\s+/g, " ")
+                                .trim()
+                                .slice(0, 420);
+                            if (plain) {
+                                const utter = new SpeechSynthesisUtterance(plain);
+                                utter.rate = 1.05;
+                                utter.onend = reListenIfHandsFree;
+                                utter.onerror = () => setIsSpeakingReply(false);
+                                window.speechSynthesis.speak(utter);
+                                return;
+                            }
+                        } catch {
+                            // ignore speech synthesis restrictions
+                        }
+                    }
+                    reListenIfHandsFree();
+                })();
             } else if (handsFreeRef.current && startVoiceRef.current) {
                 window.setTimeout(() => {
                     if (handsFreeRef.current && startVoiceRef.current) {
@@ -963,7 +1042,7 @@ export function AssistantPage() {
             void qc.invalidateQueries({ queryKey: ["household-members"] });
             void qc.invalidateQueries({ queryKey: ["ai-memories"] });
         },
-        [mobilePrefs.voiceReadbackEnabled, qc],
+        [mobilePrefs.voiceReadbackEnabled, qc, selectedProfileId],
     );
 
     const stopStreaming = useCallback(() => {
@@ -1023,7 +1102,11 @@ export function AssistantPage() {
                 }
                 return `[Attached Context: ${chip.label}]`;
             });
-            const outboundText = ctxLines.length > 0 ? `${ctxLines.join("\n")}\n\n${text}` : text;
+            const focusPrefix =
+                focusMode && !/^@(?:sre|home|concise|deep)\s+/i.test(text) ? `@${focusMode} ` : "";
+            const focusedText = `${focusPrefix}${text}`;
+            const outboundText =
+                ctxLines.length > 0 ? `${ctxLines.join("\n")}\n\n${focusedText}` : focusedText;
             const attachmentIds = pendingUploads.map((u) => u.upload_id);
             const displayUserText =
                 pendingUploads.length > 0
@@ -1086,6 +1169,15 @@ export function AssistantPage() {
                                     ? {
                                           ...prev,
                                           thoughts: [...prev.thoughts, ev.text],
+                                      }
+                                    : prev,
+                            );
+                        } else if (ev.type === "plan") {
+                            setLiveStream((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          plan: { title: ev.title, steps: ev.steps },
                                       }
                                     : prev,
                             );
@@ -1187,6 +1279,7 @@ export function AssistantPage() {
             attachedContext,
             commitFinishedStream,
             effectiveSessionId,
+            focusMode,
             inputText,
             pinnedModules,
             qc,
@@ -1276,6 +1369,34 @@ export function AssistantPage() {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
                 mediaStreamRef.current = stream;
+                // Attach live Web Audio AnalyserNode for real-time mic waveform bars
+                try {
+                    const AudioCtx =
+                        window.AudioContext ||
+                        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+                            .webkitAudioContext;
+                    if (AudioCtx) {
+                        const ctx = new AudioCtx();
+                        audioCtxRef.current = ctx;
+                        const src = ctx.createMediaStreamSource(stream);
+                        const analyser = ctx.createAnalyser();
+                        analyser.fftSize = 64;
+                        src.connect(analyser);
+                        const bins = new Uint8Array(analyser.frequencyBinCount);
+                        const pump = () => {
+                            if (!mediaStreamRef.current) return;
+                            analyser.getByteFrequencyData(bins);
+                            const nextLevels = [1, 3, 5, 7, 9, 12, 15].map((b) =>
+                                Math.max(0.18, Math.min(1, (bins[b] ?? 0) / 160)),
+                            );
+                            setMicLevels(nextLevels);
+                            waveformRafRef.current = window.requestAnimationFrame(pump);
+                        };
+                        waveformRafRef.current = window.requestAnimationFrame(pump);
+                    }
+                } catch {
+                    // ignore Web Audio analyser errors on restricted devices
+                }
                 const mimeType = MediaRecorder.isTypeSupported("audio/mp4")
                     ? "audio/mp4"
                     : MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
@@ -1294,6 +1415,14 @@ export function AssistantPage() {
                 };
                 recorder.onstop = () => {
                     stopRecTimer();
+                    if (waveformRafRef.current !== null) {
+                        window.cancelAnimationFrame(waveformRafRef.current);
+                        waveformRafRef.current = null;
+                    }
+                    if (audioCtxRef.current) {
+                        void audioCtxRef.current.close().catch(() => {});
+                        audioCtxRef.current = null;
+                    }
                     for (const track of stream.getTracks()) {
                         track.stop();
                     }
@@ -1395,6 +1524,10 @@ export function AssistantPage() {
         setHandsFreeVoice(false);
         setIsSpeakingReply(false);
         stopVoiceRecording();
+        if (ttsAudioRef.current) {
+            ttsAudioRef.current.pause();
+            ttsAudioRef.current = null;
+        }
         if (typeof window !== "undefined" && "speechSynthesis" in window) {
             window.speechSynthesis.cancel();
         }
@@ -1947,6 +2080,7 @@ export function AssistantPage() {
                 {/* Active Conversation Canvas */}
                 <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:col-span-9 lg:rounded-2xl lg:border lg:border-[var(--border-subtle)] lg:bg-[var(--bg-surface)] lg:shadow-[var(--shadow-sm)]">
                     <ActiveTimersPillBar />
+                    <AssistantLivePulseBar onInvestigate={(prompt) => void handleSend(prompt)} />
                     <div className="relative flex min-h-0 flex-1 flex-col">
                         <div
                             ref={scrollContainerRef}
@@ -2052,6 +2186,114 @@ export function AssistantPage() {
                                                     </HapticTapButton>
                                                 );
                                             })}
+                                        </div>
+
+                                        {/* Saved Custom Prompt Shortcuts + Inline Add */}
+                                        <div className="w-full space-y-2 text-left">
+                                            <div className="flex items-center justify-between gap-2 px-1">
+                                                <span className="text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                                                    Saved Prompt Shortcuts
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setAddingShortcut((v) => !v)}
+                                                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]/50"
+                                                >
+                                                    <Plus className="h-3 w-3" />
+                                                    <span>{addingShortcut ? "Cancel" : "Add"}</span>
+                                                </button>
+                                            </div>
+                                            {addingShortcut && (
+                                                <form
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        if (
+                                                            !newShortcutLabel.trim() ||
+                                                            !newShortcutPrompt.trim()
+                                                        ) {
+                                                            return;
+                                                        }
+                                                        saveShortcutsMut.mutate([
+                                                            ...savedShortcuts,
+                                                            {
+                                                                id: `sc-${Date.now()}`,
+                                                                label: newShortcutLabel.trim(),
+                                                                prompt: newShortcutPrompt.trim(),
+                                                                focus: focusMode,
+                                                            },
+                                                        ]);
+                                                    }}
+                                                    className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+                                                >
+                                                    <input
+                                                        type="text"
+                                                        value={newShortcutLabel}
+                                                        onChange={(e) => setNewShortcutLabel(e.target.value)}
+                                                        placeholder="Shortcut title (e.g. Nightly Infra Sweep)"
+                                                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={newShortcutPrompt}
+                                                        onChange={(e) => setNewShortcutPrompt(e.target.value)}
+                                                        placeholder="Prompt to send…"
+                                                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                                                    />
+                                                    <div className="flex justify-end">
+                                                        <button
+                                                            type="submit"
+                                                            disabled={saveShortcutsMut.isPending}
+                                                            className="cursor-pointer rounded-full bg-[var(--accent)] px-3 py-1 text-[11.5px] font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                                                        >
+                                                            Save Shortcut
+                                                        </button>
+                                                    </div>
+                                                </form>
+                                            )}
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {savedShortcuts.map((sc) => (
+                                                    <div
+                                                        key={sc.id}
+                                                        className="group inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-3 pr-1.5 py-1 text-[12px] transition hover:border-[var(--accent)]/55"
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                hapticTap("light");
+                                                                const pref = sc.focus ? `@${sc.focus} ` : "";
+                                                                void handleSend(`${pref}${sc.prompt}`);
+                                                            }}
+                                                            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 font-medium text-[var(--text-primary)]"
+                                                        >
+                                                            {sc.focus && (
+                                                                <span className="font-mono text-[10px] font-semibold text-[var(--accent)]">
+                                                                    @{sc.focus}
+                                                                </span>
+                                                            )}
+                                                            <span className="truncate">{sc.label}</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Remove shortcut ${sc.label}`}
+                                                            onClick={() =>
+                                                                saveShortcutsMut.mutate(
+                                                                    savedShortcuts.filter(
+                                                                        (x) => x.id !== sc.id,
+                                                                    ),
+                                                                )
+                                                            }
+                                                            className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] opacity-60 hover:bg-[var(--bg-hover)] hover:opacity-100"
+                                                        >
+                                                            <X className="h-2.5 w-2.5" />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        {/* Proactive $0 Pattern-Detected Routine Suggestions */}
+                                        <div className="w-full">
+                                            <RoutineSuggestionsStrip />
                                         </div>
                                     </div>
                                 </div>
@@ -2311,6 +2553,15 @@ export function AssistantPage() {
                                                                 pinned: !m.pinned,
                                                             })
                                                         }
+                                                        onFork={
+                                                            effectiveSessionId && !liveStream
+                                                                ? () =>
+                                                                      forkFromMut.mutate({
+                                                                          sessionId: effectiveSessionId,
+                                                                          messageId: m.id,
+                                                                      })
+                                                                : undefined
+                                                        }
                                                         onRegenerate={
                                                             prevUserMsg && !liveStream
                                                                 ? () => void handleSend(prevUserMsg.content)
@@ -2427,6 +2678,13 @@ export function AssistantPage() {
                                                         completedTraces={liveStream.completedTraces}
                                                     />
 
+                                                    {liveStream.plan && liveStream.plan.steps.length > 0 && (
+                                                        <LiveTaskPlanCard
+                                                            title={liveStream.plan.title}
+                                                            steps={liveStream.plan.steps}
+                                                        />
+                                                    )}
+
                                                     {liveStream.partialText && (
                                                         <div className="text-[15px] leading-[1.6] sm:text-[14px]">
                                                             <SmoothStreamingReply
@@ -2499,12 +2757,26 @@ export function AssistantPage() {
                         </div>
                     </div>
 
-                    {/* Hands-Free Voice Conversation Loop Banner */}
+                    {/* Hands-Free Voice Conversation Loop Banner with Live Mic Waveform */}
                     {handsFreeVoice && (
                         <div className="mx-auto w-full max-w-3xl px-3 pb-1.5 sm:px-6">
                             <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/70 px-3.5 py-2 text-[12px]">
-                                <div className="flex min-w-0 items-center gap-2">
-                                    <AudioLines className="h-4 w-4 shrink-0 animate-pulse text-[var(--accent)]" />
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                    {isListening ? (
+                                        <span className="flex h-5 items-center gap-0.5" aria-hidden="true">
+                                            {micLevels.map((lvl, idx) => (
+                                                <span
+                                                    key={idx}
+                                                    className="w-1 rounded-full bg-[var(--accent)] transition-[height] duration-75"
+                                                    style={{
+                                                        height: `${Math.round(4 + lvl * 14)}px`,
+                                                    }}
+                                                />
+                                            ))}
+                                        </span>
+                                    ) : (
+                                        <AudioLines className="h-4 w-4 shrink-0 animate-pulse text-[var(--accent)]" />
+                                    )}
                                     <span className="truncate font-semibold text-[var(--text-primary)]">
                                         Hands-Free Voice ·{" "}
                                         {isListening
@@ -2592,8 +2864,22 @@ export function AssistantPage() {
                         onRemoveUpload={(id) =>
                             setUploadedFiles((prev) => prev.filter((u) => u.upload_id !== id))
                         }
+                        focusMode={focusMode}
+                        onCycleFocusMode={() => {
+                            hapticTap("light");
+                            setFocusMode((cur) =>
+                                cur === null
+                                    ? "sre"
+                                    : cur === "sre"
+                                      ? "home"
+                                      : cur === "home"
+                                        ? "concise"
+                                        : null,
+                            );
+                        }}
                         usageSlot={
                             <AssistantUsageRing
+                                sessionId={effectiveSessionId}
                                 messages={messages}
                                 aiConfig={aiConfig}
                                 activeModelLabel={activeModelLabel}

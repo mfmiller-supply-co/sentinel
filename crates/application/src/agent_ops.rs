@@ -3771,6 +3771,316 @@ pub(crate) fn normalize_hhmm(raw: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
+// ── 11. Proactive Pattern → Routine Suggestions ($0 Deterministic) ───────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineSuggestion {
+    pub id: String,
+    pub suggested_name: String,
+    pub reason: String,
+    pub time_window: String,
+    pub occurrences: usize,
+    pub steps: Vec<AiRoutineStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PromptShortcut {
+    pub id: String,
+    pub label: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+impl AppService {
+    /// Deterministic $0 pattern detector: scans recent successful safe home commands
+    /// in `command_executions`, clusters actions fired within 5 minutes of each other
+    /// around similar hours of day across >= 2 distinct calendar days, and surfaces
+    /// ready-to-save multi-step routine suggestions (filtering out already-saved ones).
+    pub async fn detect_routine_suggestions(
+        &self,
+        _actor: &ActorContext,
+    ) -> DomainResult<Vec<RoutineSuggestion>> {
+        let (execs_res, resources_res, existing_routines_res) = tokio::join!(
+            self.store().list_command_executions(260),
+            self.store().list_resources(),
+            self.store().list_ai_routines(50),
+        );
+        let execs = execs_res.map_err(|e| DomainError::Internal(e.to_string()))?;
+        let resources = resources_res.unwrap_or_default();
+        let existing_routines = existing_routines_res.unwrap_or_default();
+
+        let res_map: HashMap<String, (String, sentinel_core::ResourceKind)> = resources
+            .into_iter()
+            .map(|r| (r.id.to_string(), (r.name, r.kind)))
+            .collect();
+        let saved_names: std::collections::HashSet<String> = existing_routines
+            .iter()
+            .map(|r| r.slug.to_ascii_lowercase())
+            .collect();
+
+        // Filter to recent successful safe device commands with a resource_id
+        let mut safe_cmds: Vec<_> = execs
+            .into_iter()
+            .filter(|e| {
+                e.resource_id.is_some()
+                    && e.error_message.is_none()
+                    && matches!(
+                        e.command_name.as_str(),
+                        "switch.set_state"
+                            | "light.set_brightness"
+                            | "light.set_color_temp"
+                            | "climate.set_target_temperature"
+                            | "hatch.set_sound"
+                            | "hatch.set_volume"
+                    )
+            })
+            .collect();
+        safe_cmds.sort_by_key(|e| e.created_at);
+
+        // Cluster into 5-minute bursts
+        let mut clusters: Vec<Vec<&sentinel_core::CommandExecution>> = Vec::new();
+        for cmd in &safe_cmds {
+            let push_to_last = clusters
+                .last()
+                .and_then(|c| c.last())
+                .is_some_and(|prev| (cmd.created_at - prev.created_at).num_seconds() <= 300);
+            if push_to_last {
+                if let Some(last) = clusters.last_mut() {
+                    last.push(cmd);
+                }
+            } else {
+                clusters.push(vec![cmd]);
+            }
+        }
+
+        // Signature each burst with >= 2 distinct targets
+        struct PatternBucket {
+            days: std::collections::BTreeSet<String>,
+            hours: Vec<u32>,
+            steps: Vec<AiRoutineStep>,
+            target_names: Vec<String>,
+        }
+        let mut buckets: HashMap<String, PatternBucket> = HashMap::new();
+
+        for cluster in clusters {
+            let mut seen_res = std::collections::HashSet::new();
+            let mut steps = Vec::new();
+            let mut sig_parts = Vec::new();
+            let mut names = Vec::new();
+            for cmd in &cluster {
+                let Some(rid) = cmd.resource_id else {
+                    continue;
+                };
+                let rid_s = rid.to_string();
+                if !seen_res.insert(rid_s.clone()) {
+                    continue;
+                }
+                let Some((rname, rkind)) = res_map.get(&rid_s) else {
+                    continue;
+                };
+                let (tool, args, action_desc) = match (rkind, cmd.command_name.as_str()) {
+                    (
+                        sentinel_core::ResourceKind::Light
+                        | sentinel_core::ResourceKind::LightGroup,
+                        "switch.set_state",
+                    ) => {
+                        let on = cmd
+                            .input_redacted
+                            .get("on")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        (
+                            "control_lights",
+                            json!({ "query": rname, "on": on }),
+                            format!("{} {}", if on { "Turn on" } else { "Turn off" }, rname),
+                        )
+                    }
+                    (
+                        sentinel_core::ResourceKind::Light
+                        | sentinel_core::ResourceKind::LightGroup,
+                        "light.set_brightness",
+                    ) => {
+                        let bri = cmd
+                            .input_redacted
+                            .get("brightness")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(35);
+                        (
+                            "control_lights",
+                            json!({ "query": rname, "on": bri > 0, "brightness": bri }),
+                            format!("Set {rname} to {bri}%"),
+                        )
+                    }
+                    (sentinel_core::ResourceKind::Thermostat, "climate.set_target_temperature") => {
+                        let temp = cmd
+                            .input_redacted
+                            .get("target_temp_f")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(70.0);
+                        (
+                            "set_thermostat",
+                            json!({ "query": rname, "target_temp_f": temp }),
+                            format!("Set {rname} to {:.0}°F", temp),
+                        )
+                    }
+                    (_, "switch.set_state") => {
+                        let on = cmd
+                            .input_redacted
+                            .get("on")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        (
+                            "control_appliance",
+                            json!({ "query": rname, "on": on }),
+                            format!("{} {}", if on { "Turn on" } else { "Turn off" }, rname),
+                        )
+                    }
+                    _ => continue,
+                };
+                sig_parts.push(format!("{tool}:{rid_s}:{action_desc}"));
+                names.push(rname.clone());
+                steps.push(AiRoutineStep {
+                    tool: tool.to_string(),
+                    arguments: args,
+                    delay_seconds: 0,
+                    label: Some(action_desc),
+                });
+            }
+            if steps.len() < 2 {
+                continue;
+            }
+            sig_parts.sort();
+            let sig = sig_parts.join("|");
+            let local_ts = cluster[0].created_at.with_timezone(&Local);
+            let day_key = local_ts.format("%Y-%m-%d").to_string();
+            let hour = chrono::Timelike::hour(&local_ts);
+
+            let entry = buckets.entry(sig).or_insert_with(|| PatternBucket {
+                days: std::collections::BTreeSet::new(),
+                hours: Vec::new(),
+                steps,
+                target_names: names,
+            });
+            entry.days.insert(day_key);
+            entry.hours.push(hour);
+        }
+
+        let mut suggestions = Vec::new();
+        for (idx, (_sig, b)) in buckets.into_iter().enumerate() {
+            if b.days.len() < 2 {
+                continue;
+            }
+            let avg_hour = b.hours.iter().sum::<u32>() / (b.hours.len().max(1) as u32);
+            let (slot_name, window_label) = match avg_hour {
+                5..=10 => ("Morning", "Morning (5–11 AM)"),
+                11..=16 => ("Daytime", "Afternoon"),
+                17..=20 => ("Evening Wind-Down", "Evening (5–9 PM)"),
+                _ => ("Bedtime", "Night (9 PM+)"),
+            };
+            let primary = b
+                .target_names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Home".into());
+            let suggested_name = format!("{slot_name} · {primary}");
+            if saved_names.contains(&slugify_routine_name(&suggested_name)) {
+                continue;
+            }
+            suggestions.push(RoutineSuggestion {
+                id: format!("sug-{idx}-{}", b.days.len()),
+                suggested_name,
+                reason: format!(
+                    "Repeated across {} days ({})",
+                    b.days.len(),
+                    b.target_names.join(" + ")
+                ),
+                time_window: window_label.to_string(),
+                occurrences: b.days.len(),
+                steps: b.steps,
+            });
+        }
+        suggestions.sort_by_key(|a| std::cmp::Reverse(a.occurrences));
+        suggestions.truncate(4);
+        Ok(suggestions)
+    }
+
+    pub async fn list_prompt_shortcuts(&self, actor: &ActorContext) -> Vec<PromptShortcut> {
+        let key = format!("ai.prompt_shortcuts.{}", actor.actor_id);
+        let stored = self
+            .store()
+            .get_preference(&key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<Vec<PromptShortcut>>(v).ok())
+            .filter(|v| !v.is_empty());
+
+        stored.unwrap_or_else(default_prompt_shortcuts)
+    }
+
+    pub async fn save_prompt_shortcuts(
+        &self,
+        actor: &ActorContext,
+        shortcuts: Vec<PromptShortcut>,
+    ) -> DomainResult<Vec<PromptShortcut>> {
+        let cleaned: Vec<PromptShortcut> = shortcuts
+            .into_iter()
+            .filter(|s| !s.label.trim().is_empty() && !s.prompt.trim().is_empty())
+            .take(12)
+            .map(|s| PromptShortcut {
+                id: if s.id.trim().is_empty() {
+                    format!("sc-{}", Uuid::now_v7())
+                } else {
+                    s.id.trim().to_string()
+                },
+                label: s.label.trim().chars().take(48).collect(),
+                prompt: s.prompt.trim().chars().take(500).collect(),
+                focus: s
+                    .focus
+                    .filter(|f| matches!(f.as_str(), "sre" | "home" | "concise")),
+            })
+            .collect();
+        let key = format!("ai.prompt_shortcuts.{}", actor.actor_id);
+        let val = serde_json::to_value(&cleaned)
+            .map_err(|e| DomainError::Internal(format!("serialize shortcuts: {e}")))?;
+        self.store()
+            .set_preference(key, val)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        Ok(cleaned)
+    }
+}
+
+fn default_prompt_shortcuts() -> Vec<PromptShortcut> {
+    vec![
+        PromptShortcut {
+            id: "default-infra-sweep".into(),
+            label: "5-Layer Infra Sweep".into(),
+            prompt: "Run diagnose_infrastructure across Uptime, Telemetry, Loki, UniFi, and Proxmox and plot key host metrics.".into(),
+            focus: Some("sre".into()),
+        },
+        PromptShortcut {
+            id: "default-bedtime".into(),
+            label: "Bedtime Lockup".into(),
+            prompt: "Check all lights, thermostats, and Hatch sound machine for bedtime, and list any open timers or routines.".into(),
+            focus: Some("home".into()),
+        },
+        PromptShortcut {
+            id: "default-cameras-24h".into(),
+            label: "Last 24h Outside".into(),
+            prompt: "Correlate camera detections and home activity over the last 24 hours.".into(),
+            focus: Some("home".into()),
+        },
+        PromptShortcut {
+            id: "default-runbook-audit".into(),
+            label: "Audit Runbook Drift".into(),
+            prompt: "Compare live Telemetry and Uptime against our Infrastructure Runbook and flag anything outdated.".into(),
+            focus: Some("sre".into()),
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

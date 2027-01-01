@@ -82,6 +82,12 @@ fn default_cat() -> String {
     "preference".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentPlanStep {
+    pub label: String,
+    pub status: String,
+}
+
 /// Real-time Server-Sent Events emitted during an Agentic Home Chat turn.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -92,6 +98,10 @@ pub enum AgentStreamEvent {
     Thinking {
         text: String,
         elapsed_ms: u64,
+    },
+    Plan {
+        title: String,
+        steps: Vec<AgentPlanStep>,
     },
     ModulesLoaded {
         modules: Vec<crate::ai_memory_modules::LoadedModuleBadge>,

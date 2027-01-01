@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { BookOpen, Check, Copy, Pin, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { useRef, useState } from "react";
+import { BookOpen, Check, Copy, GitBranch, Pin, RotateCcw, Sparkles, Volume2, VolumeX } from "lucide-react";
 import type { AiToolTrace } from "../api/client";
+import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
 
@@ -8,17 +9,20 @@ export function AssistantMessageActionBar({
     content,
     pinned,
     onTogglePin,
+    onFork,
     onRegenerate,
     onSaveToRunbook,
 }: {
     content: string;
     pinned?: boolean;
     onTogglePin?: () => void;
+    onFork?: () => void;
     onRegenerate?: () => void;
     onSaveToRunbook?: () => void;
 }) {
     const [copied, setCopied] = useState(false);
     const [speaking, setSpeaking] = useState(false);
+    const audioRef = useRef<HTMLAudioElement | null>(null);
 
     const handleCopy = () => {
         if (typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -29,10 +33,45 @@ export function AssistantMessageActionBar({
         });
     };
 
-    const handleSpeak = () => {
-        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const handleSpeak = async () => {
+        if (typeof window === "undefined") return;
         if (speaking) {
-            window.speechSynthesis.cancel();
+            if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current = null;
+            }
+            if ("speechSynthesis" in window) {
+                window.speechSynthesis.cancel();
+            }
+            setSpeaking(false);
+            return;
+        }
+        setSpeaking(true);
+        // Try server-side neural TTS first; fall back cleanly to browser speechSynthesis
+        const blob = await aiKnowledgeApi.synthesizeSpeechBlob(content);
+        if (blob) {
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            audioRef.current = audio;
+            audio.onended = () => {
+                URL.revokeObjectURL(url);
+                audioRef.current = null;
+                setSpeaking(false);
+            };
+            audio.onerror = () => {
+                URL.revokeObjectURL(url);
+                audioRef.current = null;
+                setSpeaking(false);
+            };
+            try {
+                await audio.play();
+                return;
+            } catch {
+                URL.revokeObjectURL(url);
+                audioRef.current = null;
+            }
+        }
+        if (!("speechSynthesis" in window)) {
             setSpeaking(false);
             return;
         }
@@ -43,12 +82,14 @@ export function AssistantMessageActionBar({
             .replace(/\s+/g, " ")
             .trim()
             .slice(0, 600);
-        if (!plain) return;
+        if (!plain) {
+            setSpeaking(false);
+            return;
+        }
         const utter = new SpeechSynthesisUtterance(plain);
         utter.rate = 1.04;
         utter.onend = () => setSpeaking(false);
         utter.onerror = () => setSpeaking(false);
-        setSpeaking(true);
         window.speechSynthesis.speak(utter);
     };
 
@@ -100,6 +141,20 @@ export function AssistantMessageActionBar({
                 </HapticTapButton>
             )}
 
+            {onFork && (
+                <HapticTapButton
+                    scrollSafe
+                    hapticStyle="light"
+                    onClick={onFork}
+                    title="Fork chat from this message"
+                    ariaLabel="Fork chat from this message"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Fork</span>
+                </HapticTapButton>
+            )}
+
             {onSaveToRunbook && (
                 <HapticTapButton
                     scrollSafe
@@ -114,11 +169,11 @@ export function AssistantMessageActionBar({
                 </HapticTapButton>
             )}
 
-            {typeof window !== "undefined" && "speechSynthesis" in window && (
+            {typeof window !== "undefined" && (
                 <HapticTapButton
                     scrollSafe
                     hapticStyle="light"
-                    onClick={handleSpeak}
+                    onClick={() => void handleSpeak()}
                     title={speaking ? "Stop reading" : "Read aloud"}
                     ariaLabel={speaking ? "Stop reading" : "Read aloud"}
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
