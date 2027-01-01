@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+    memo,
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+    type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -186,6 +195,22 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
         icon: Brain,
         autoSend: false,
     },
+    {
+        command: "/memory",
+        label: "Search Memory Bank",
+        description: "Inspect active notes, pointers, and learned habits",
+        prompt: "Search my Living Memory Bank and summarize what you currently know about ",
+        icon: Sparkles,
+        autoSend: false,
+    },
+    {
+        command: "/sleep",
+        label: "Memory Sleep Digest",
+        description: "Review recent memory pruning, archive status & graph health",
+        prompt: "Review my Living Memory Bank stats, recent archived notes, and active memories.",
+        icon: Moon,
+        autoSend: true,
+    },
 ];
 
 const FOCUS_OPTIONS: Array<{ value: ComposerFocusMode; label: string }> = [
@@ -245,7 +270,7 @@ function detectMobileSheetViewport(): boolean {
     return window.innerWidth < 640;
 }
 
-export function AssistantComposer({
+export const AssistantComposer = memo(function AssistantComposer({
     inputText,
     onChangeInput,
     textareaRef,
@@ -1075,8 +1100,13 @@ export function AssistantComposer({
                             if (val.startsWith("/")) {
                                 setHighlightIdx(0);
                             }
-                            e.target.style.height = "auto";
-                            e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
+                            const ta = e.target;
+                            if (!val) {
+                                ta.style.height = "";
+                            } else {
+                                ta.style.height = "auto";
+                                ta.style.height = `${Math.min(160, ta.scrollHeight)}px`;
+                            }
                         }}
                         onKeyDown={(e) => {
                             if (showSlashMenu && matchingCommands.length > 0) {
@@ -1243,4 +1273,4 @@ export function AssistantComposer({
             </div>
         </div>
     );
-}
+});

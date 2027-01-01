@@ -53,18 +53,14 @@ import {
     ModelSettingsAndProfilesModal,
     PROVIDER_PRESETS,
 } from "../components/AssistantMemoryAndProfiles";
-import {
-    AgentThoughtTimeline,
-    SmoothStreamingReply,
-    extractThinkingSummary,
-} from "../components/AgentThoughtTimeline";
+import { AgentThoughtTimeline, SmoothStreamingReply } from "../components/AgentThoughtTimeline";
 import { AgentMarkdownMessage } from "../components/AgentMarkdownMessage";
 import {
     AssistantComposer,
     type AttachedContextChip,
     type UploadedChatFileChip,
 } from "../components/AssistantComposer";
-import { AssistantMessageActionBar, FollowUpSuggestionPills } from "../components/AssistantMessageActions";
+import { AssistantReplyMessageRow, AssistantUserMessageRow } from "../components/AssistantMessageRow";
 import {
     AssistantApprovalTray,
     collectPendingApprovals,
@@ -372,41 +368,6 @@ function ToolTraceChip({
     );
 }
 
-function extractLoadedModules(traces: AiToolTrace[] | undefined): LoadedModuleBadge[] {
-    if (!traces) return [];
-    const entry = traces.find((t) => t.tool === "memory_modules");
-    const raw = entry?.result?.modules;
-    return Array.isArray(raw) ? (raw as LoadedModuleBadge[]) : [];
-}
-
-function LoadedModulesStrip({
-    modules,
-    onOpenMemory,
-}: {
-    modules: LoadedModuleBadge[];
-    onOpenMemory: () => void;
-}) {
-    if (!modules || modules.length === 0) return null;
-    const totalTok = modules.reduce((acc, m) => acc + (m.token_estimate || 0), 0);
-    return (
-        <div className="flex flex-wrap items-center gap-1">
-            {modules.map((m) => (
-                <button
-                    key={m.slug}
-                    type="button"
-                    onClick={onOpenMemory}
-                    title={`Loaded via ${m.reason} (~${m.token_estimate} tokens)`}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/25 bg-[var(--accent-soft)]/35 px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]/65"
-                >
-                    <Brain className="h-2.5 w-2.5 shrink-0" />
-                    <span>{m.name}</span>
-                </button>
-            ))}
-            <span className="font-mono text-[10px] text-[var(--text-muted)]">~{totalTok} tok</span>
-        </div>
-    );
-}
-
 function ToolTraceSummary({
     traces,
     messageId,
@@ -648,6 +609,8 @@ export function AssistantPage() {
     const scrollBottomRef = useRef<HTMLDivElement | null>(null);
     const positionedSessionRef = useRef<string | null>(null);
     const stickToBottomRef = useRef(true);
+    const showJumpBottomRef = useRef(false);
+    const scrollRafRef = useRef<number | null>(null);
     const programmaticScrollUntilRef = useRef(0);
     const prevMsgCountRef = useRef(0);
     const finishTimerRef = useRef<number | null>(null);
@@ -866,8 +829,20 @@ export function AssistantPage() {
         if (!el) return;
         stickToBottomRef.current = true;
         programmaticScrollUntilRef.current = performance.now() + 750;
-        setShowJumpBottom(false);
+        if (showJumpBottomRef.current) {
+            showJumpBottomRef.current = false;
+            setShowJumpBottom(false);
+        }
         el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (scrollRafRef.current !== null) {
+                window.cancelAnimationFrame(scrollRafRef.current);
+                scrollRafRef.current = null;
+            }
+        };
     }, []);
 
     useLayoutEffect(() => {
@@ -914,8 +889,11 @@ export function AssistantPage() {
         if (!container || !content || typeof ResizeObserver === "undefined") return;
 
         let rafId = 0;
-        const glideToBottom = () => {
+        let lastFrameAt = performance.now();
+        const glideToBottom = (now: number) => {
             if (!stickToBottomRef.current) return;
+            const dtSecs = Math.min(0.05, Math.max(0.004, (now - lastFrameAt) / 1000));
+            lastFrameAt = now;
             const target = container.scrollHeight - container.clientHeight;
             const gap = target - container.scrollTop;
             if (gap <= 1) {
@@ -924,18 +902,22 @@ export function AssistantPage() {
                 return;
             }
             programmaticScrollUntilRef.current = performance.now() + 220;
-            container.scrollTop += Math.max(2, gap * 0.28);
+            // Frame-rate-independent exponential damping (identical silky glide on 60Hz, 120Hz ProMotion & 144Hz)
+            const step = Math.max(1.5, gap * (1 - Math.exp(-15 * dtSecs)));
+            container.scrollTop += Math.min(gap, step);
             rafId = window.requestAnimationFrame(glideToBottom);
         };
 
         // Trigger immediately on stream start (plus next frame after layout/keyboard settle)
         if (stickToBottomRef.current) {
+            lastFrameAt = performance.now();
             rafId = window.requestAnimationFrame(glideToBottom);
         }
 
         const ro = new ResizeObserver(() => {
             if (!stickToBottomRef.current) return;
             window.cancelAnimationFrame(rafId);
+            lastFrameAt = performance.now();
             rafId = window.requestAnimationFrame(glideToBottom);
         });
         ro.observe(content);
@@ -2025,6 +2007,104 @@ export function AssistantPage() {
         toast.info(next ? "Spoken AI voice replies enabled" : "Spoken AI voice replies muted");
     }, [mobilePrefs.voiceReadbackEnabled]);
 
+    // Precompute previous user prompt per assistant message in O(N) so memoized rows never scan O(N^2)
+    const prevUserContentById = useMemo(() => {
+        const map = new Map<string, string>();
+        let lastUser: string | null = null;
+        for (const msg of messages) {
+            if (msg.role === "user") {
+                lastUser = msg.content;
+            } else if (lastUser !== null) {
+                map.set(msg.id, lastUser);
+            }
+        }
+        return map;
+    }, [messages]);
+
+    const handleOpenMemory = useCallback(() => setMemoryOpen(true), []);
+
+    const handleRefreshSessionAndResources = useCallback(() => {
+        void qc.invalidateQueries({ queryKey: ["ai-chat-messages", effectiveSessionId] });
+        void qc.invalidateQueries({ queryKey: ["resources"] });
+    }, [qc, effectiveSessionId]);
+
+    const handleStartEditMessage = useCallback((messageId: string, initialText: string) => {
+        setEditingMessageId(messageId);
+        setEditingMessageText(initialText);
+    }, []);
+
+    const handleCancelEditMessage = useCallback(() => setEditingMessageId(null), []);
+
+    const handleSaveEditFromRow = useCallback(
+        (messageId: string, nextText: string) => {
+            void handleSaveEditAndRerun(messageId, nextText);
+        },
+        [handleSaveEditAndRerun],
+    );
+
+    const handleTogglePinMessage = useCallback(
+        (messageId: string, pinned: boolean) => {
+            togglePinMut.mutate({ messageId, pinned });
+        },
+        [togglePinMut],
+    );
+
+    const handleForkMessage = useCallback(
+        (messageId: string) => {
+            if (!effectiveSessionId) return;
+            forkFromMut.mutate({ sessionId: effectiveSessionId, messageId });
+        },
+        [effectiveSessionId, forkFromMut],
+    );
+
+    const handleRegenerateMessage = useCallback(
+        (prompt: string) => {
+            void handleSend(prompt);
+        },
+        [handleSend],
+    );
+
+    const handleSaveToRunbookMessage = useCallback(() => {
+        void handleSend(
+            "Based on our last answer, check the relevant Infrastructure Runbook page and propose a clean update using runbook_upsert so our docs stay up to date.",
+        );
+    }, [handleSend]);
+
+    const renderIssueSummary = useCallback(
+        (traces: AiToolTrace[], messageId: string) => (
+            <ToolTraceSummary
+                traces={traces}
+                messageId={messageId}
+                onApproved={handleRefreshSessionAndResources}
+            />
+        ),
+        [handleRefreshSessionAndResources],
+    );
+
+    const handleFeedScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+        const el = e.currentTarget;
+        if (scrollRafRef.current !== null) return;
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = null;
+            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const inProgrammaticScroll = performance.now() < programmaticScrollUntilRef.current;
+            if (distFromBottom < 64) {
+                stickToBottomRef.current = true;
+                if (showJumpBottomRef.current) {
+                    showJumpBottomRef.current = false;
+                    setShowJumpBottom(false);
+                }
+            } else if (!inProgrammaticScroll) {
+                stickToBottomRef.current = distFromBottom < 90;
+                const nextShow = showJumpBottomRef.current ? distFromBottom > 44 : distFromBottom > 120;
+                if (nextShow !== showJumpBottomRef.current) {
+                    showJumpBottomRef.current = nextShow;
+                    setShowJumpBottom(nextShow);
+                }
+            }
+        });
+    }, []);
+
     const canSend =
         (inputText.trim().length > 0 || uploadedFiles.length > 0) && liveStream === null && !isUploadingFile;
 
@@ -2104,21 +2184,7 @@ export function AssistantPage() {
                                     stickToBottomRef.current = false;
                                 }
                             }}
-                            onScroll={(e) => {
-                                const el = e.currentTarget;
-                                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                                const inProgrammaticScroll =
-                                    performance.now() < programmaticScrollUntilRef.current;
-                                if (distFromBottom < 64) {
-                                    stickToBottomRef.current = true;
-                                    setShowJumpBottom(false);
-                                } else if (!inProgrammaticScroll) {
-                                    stickToBottomRef.current = distFromBottom < 90;
-                                    setShowJumpBottom((prev) =>
-                                        prev ? distFromBottom > 44 : distFromBottom > 120,
-                                    );
-                                }
-                            }}
+                            onScroll={handleFeedScroll}
                             onTouchStart={(e) => {
                                 if (e.touches.length === 1 && e.touches[0]) {
                                     chatSwipeRef.current = {
@@ -2317,287 +2383,47 @@ export function AssistantPage() {
                                     className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-3"
                                 >
                                     {messages.map((m, msgIdx) => {
-                                        const isUser = m.role === "user";
-                                        if (isUser) {
-                                            const cleanUserText = m.content
-                                                .replace(
-                                                    /^(\[(?:Page context|Attached [^\]]+):[^\]]+\]\s*)+/i,
-                                                    "",
-                                                )
-                                                .trim();
-                                            const uploadBadges: Array<{
-                                                kind: string;
-                                                id: string;
-                                                name: string;
-                                            }> = [];
-                                            const withoutUploads = (cleanUserText || m.content)
-                                                .replace(
-                                                    /\[\[upload:([a-z]+)\|([^|\]]+)\|([^\]]+)\]\]\s*/g,
-                                                    (_m, kind: string, id: string, name: string) => {
-                                                        uploadBadges.push({ kind, id, name });
-                                                        return "";
-                                                    },
-                                                )
-                                                .trim();
+                                        const deferred = msgIdx < messages.length - 4;
+                                        if (m.role === "user") {
                                             const isEditingThis = editingMessageId === m.id;
-                                            const isHighlighted = highlightMessageId === m.id;
                                             return (
-                                                <div
+                                                <AssistantUserMessageRow
                                                     key={m.id}
-                                                    data-message-id={m.id}
-                                                    className={`group flex items-end justify-end gap-1.5 rounded-2xl transition ${
-                                                        isHighlighted
-                                                            ? "ring-2 ring-[var(--accent)]/60 ring-offset-2 ring-offset-[var(--bg-canvas)]"
-                                                            : ""
-                                                    }`}
-                                                >
-                                                    {!isEditingThis && !liveStream && (
-                                                        <button
-                                                            type="button"
-                                                            title="Edit & re-run from here"
-                                                            aria-label="Edit and re-run from here"
-                                                            onClick={() => {
-                                                                hapticTap("light");
-                                                                setEditingMessageId(m.id);
-                                                                setEditingMessageText(
-                                                                    withoutUploads ||
-                                                                        cleanUserText ||
-                                                                        m.content,
-                                                                );
-                                                            }}
-                                                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
-                                                        >
-                                                            <Pencil className="h-3.5 w-3.5" />
-                                                        </button>
-                                                    )}
-                                                    <div className="flex max-w-[85%] flex-col items-end gap-1.5 sm:max-w-[75%]">
-                                                        {uploadBadges.length > 0 && (
-                                                            <div className="flex flex-wrap justify-end gap-1.5">
-                                                                {uploadBadges.map((u) =>
-                                                                    u.kind === "image" ? (
-                                                                        <a
-                                                                            key={u.id}
-                                                                            href={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
-                                                                            target="_blank"
-                                                                            rel="noopener noreferrer"
-                                                                            className="block overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
-                                                                        >
-                                                                            <img
-                                                                                src={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
-                                                                                alt={u.name}
-                                                                                loading="lazy"
-                                                                                className="max-h-44 max-w-[220px] object-cover"
-                                                                            />
-                                                                        </a>
-                                                                    ) : (
-                                                                        <a
-                                                                            key={u.id}
-                                                                            href={`/api/v1/ai/chat/uploads/${encodeURIComponent(u.id)}`}
-                                                                            target="_blank"
-                                                                            rel="noopener noreferrer"
-                                                                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-2xs transition hover:border-[var(--accent)]/60"
-                                                                        >
-                                                                            <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                                                                            <span className="max-w-[180px] truncate">
-                                                                                {u.name}
-                                                                            </span>
-                                                                        </a>
-                                                                    ),
-                                                                )}
-                                                            </div>
-                                                        )}
-                                                        {isEditingThis ? (
-                                                            <div className="w-full min-w-[240px] space-y-2 rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] p-2.5 shadow-sm sm:min-w-[340px]">
-                                                                <textarea
-                                                                    rows={3}
-                                                                    value={editingMessageText}
-                                                                    onChange={(e) =>
-                                                                        setEditingMessageText(e.target.value)
-                                                                    }
-                                                                    onKeyDown={(e) => {
-                                                                        if (
-                                                                            e.key === "Enter" &&
-                                                                            (e.metaKey || e.ctrlKey)
-                                                                        ) {
-                                                                            e.preventDefault();
-                                                                            void handleSaveEditAndRerun(
-                                                                                m.id,
-                                                                                editingMessageText,
-                                                                            );
-                                                                        } else if (e.key === "Escape") {
-                                                                            setEditingMessageId(null);
-                                                                        }
-                                                                    }}
-                                                                    className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                                                                />
-                                                                <div className="flex items-center justify-end gap-1.5">
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() =>
-                                                                            setEditingMessageId(null)
-                                                                        }
-                                                                        className="cursor-pointer rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                                                    >
-                                                                        Cancel
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={!editingMessageText.trim()}
-                                                                        onClick={() =>
-                                                                            void handleSaveEditAndRerun(
-                                                                                m.id,
-                                                                                editingMessageText,
-                                                                            )
-                                                                        }
-                                                                        className="cursor-pointer rounded-full bg-[var(--accent)] px-3 py-1 text-[11.5px] font-semibold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-50"
-                                                                    >
-                                                                        Save &amp; Re-run
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        ) : (
-                                                            withoutUploads && (
-                                                                <div className="rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2.5 text-[15px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs sm:px-4 sm:text-[14px]">
-                                                                    {withoutUploads}
-                                                                </div>
-                                                            )
-                                                        )}
-                                                    </div>
-                                                </div>
+                                                    message={m}
+                                                    deferred={deferred}
+                                                    isHighlighted={highlightMessageId === m.id}
+                                                    isStreamingActive={isStreamingActive}
+                                                    isEditing={isEditingThis}
+                                                    editingText={isEditingThis ? editingMessageText : ""}
+                                                    onStartEdit={handleStartEditMessage}
+                                                    onChangeEditingText={setEditingMessageText}
+                                                    onCancelEdit={handleCancelEditMessage}
+                                                    onSaveEdit={handleSaveEditFromRow}
+                                                />
                                             );
                                         }
-                                        const loadedMods = extractLoadedModules(m.tool_calls);
-                                        const thinkingSummary = extractThinkingSummary(m.tool_calls);
-                                        const prevUserMsg = [...messages.slice(0, msgIdx)]
-                                            .reverse()
-                                            .find((pm) => pm.role === "user");
-                                        const isLatestAssistant =
-                                            msgIdx === messages.length - 1 && !liveStream;
-                                        const hasActionableIssue = (m.tool_calls ?? []).some((t) =>
-                                            isRealToolError(t),
-                                        );
-                                        const isFresh = freshMessageIds.has(m.id);
-                                        const isHighlighted = highlightMessageId === m.id;
                                         return (
-                                            <div
+                                            <AssistantReplyMessageRow
                                                 key={m.id}
-                                                data-message-id={m.id}
-                                                className={`flex flex-col gap-1.5 rounded-2xl transition sm:flex-row sm:items-start sm:gap-3 ${
-                                                    isFresh ? "sentinel-msg-enter" : ""
-                                                } ${
-                                                    isHighlighted
-                                                        ? "ring-2 ring-[var(--accent)]/60 ring-offset-2 ring-offset-[var(--bg-canvas)]"
-                                                        : ""
-                                                }`}
-                                            >
-                                                {/* Desktop left avatar */}
-                                                <div className="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)] sm:flex">
-                                                    <Sparkles className="h-3.5 w-3.5" />
-                                                </div>
-                                                {/* Mobile compact inline header (zero wasted horizontal gutter) */}
-                                                <div className="flex items-center gap-2 sm:hidden">
-                                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
-                                                        <Sparkles className="h-3 w-3" />
-                                                    </span>
-                                                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                                                        Sentinel
-                                                    </span>
-                                                </div>
-                                                <div className="min-w-0 flex-1 space-y-2.5 sm:rounded-2xl sm:border sm:border-[var(--border-subtle)]/70 sm:bg-[var(--bg-canvas)]/55 sm:px-4 sm:py-3">
-                                                    <AgentThoughtTimeline
-                                                        thoughts={thinkingSummary.thoughts}
-                                                        thinkingMs={thinkingSummary.thinkingMs}
-                                                        completedTraces={m.tool_calls ?? []}
-                                                        model={thinkingSummary.model}
-                                                        routedTier={thinkingSummary.routedTier}
-                                                    />
-                                                    <div className="text-[15px] leading-[1.6] sm:text-[14px]">
-                                                        {renderFormattedText(m.content)}
-                                                    </div>
-                                                    {m.tool_calls && m.tool_calls.length > 0 && (
-                                                        <>
-                                                            <AssistantRichCards
-                                                                traces={m.tool_calls}
-                                                                messageId={m.id}
-                                                                dockedApprovals
-                                                                onOpenMemory={() => setMemoryOpen(true)}
-                                                                onApproved={() => {
-                                                                    void qc.invalidateQueries({
-                                                                        queryKey: [
-                                                                            "ai-chat-messages",
-                                                                            effectiveSessionId,
-                                                                        ],
-                                                                    });
-                                                                    void qc.invalidateQueries({
-                                                                        queryKey: ["resources"],
-                                                                    });
-                                                                }}
-                                                            />
-                                                            {hasActionableIssue && (
-                                                                <ToolTraceSummary
-                                                                    traces={m.tool_calls}
-                                                                    messageId={m.id}
-                                                                    onApproved={() => {
-                                                                        void qc.invalidateQueries({
-                                                                            queryKey: [
-                                                                                "ai-chat-messages",
-                                                                                effectiveSessionId,
-                                                                            ],
-                                                                        });
-                                                                        void qc.invalidateQueries({
-                                                                            queryKey: ["resources"],
-                                                                        });
-                                                                    }}
-                                                                />
-                                                            )}
-                                                        </>
-                                                    )}
-                                                    <div className="hidden sm:block">
-                                                        <LoadedModulesStrip
-                                                            modules={loadedMods}
-                                                            onOpenMemory={() => setMemoryOpen(true)}
-                                                        />
-                                                    </div>
-                                                    <AssistantMessageActionBar
-                                                        content={m.content}
-                                                        pinned={Boolean(m.pinned)}
-                                                        onTogglePin={() =>
-                                                            togglePinMut.mutate({
-                                                                messageId: m.id,
-                                                                pinned: !m.pinned,
-                                                            })
-                                                        }
-                                                        onFork={
-                                                            effectiveSessionId && !liveStream
-                                                                ? () =>
-                                                                      forkFromMut.mutate({
-                                                                          sessionId: effectiveSessionId,
-                                                                          messageId: m.id,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                        onRegenerate={
-                                                            prevUserMsg && !liveStream
-                                                                ? () => void handleSend(prevUserMsg.content)
-                                                                : undefined
-                                                        }
-                                                        onSaveToRunbook={
-                                                            !liveStream
-                                                                ? () =>
-                                                                      void handleSend(
-                                                                          "Based on our last answer, check the relevant Infrastructure Runbook page and propose a clean update using runbook_upsert so our docs stay up to date.",
-                                                                      )
-                                                                : undefined
-                                                        }
-                                                    />
-                                                    {isLatestAssistant && (
-                                                        <FollowUpSuggestionPills
-                                                            traces={m.tool_calls}
-                                                            onSelect={(prompt) => void handleSend(prompt)}
-                                                        />
-                                                    )}
-                                                </div>
-                                            </div>
+                                                message={m}
+                                                deferred={deferred}
+                                                isFresh={freshMessageIds.has(m.id)}
+                                                isHighlighted={highlightMessageId === m.id}
+                                                isLatestAssistant={
+                                                    msgIdx === messages.length - 1 && !isStreamingActive
+                                                }
+                                                isStreamingActive={isStreamingActive}
+                                                canFork={Boolean(effectiveSessionId)}
+                                                prevUserContent={prevUserContentById.get(m.id) ?? null}
+                                                onOpenMemory={handleOpenMemory}
+                                                onRefreshSession={handleRefreshSessionAndResources}
+                                                onTogglePin={handleTogglePinMessage}
+                                                onFork={handleForkMessage}
+                                                onRegenerate={handleRegenerateMessage}
+                                                onSaveToRunbook={handleSaveToRunbookMessage}
+                                                onFollowUp={handleRegenerateMessage}
+                                                renderIssueSummary={renderIssueSummary}
+                                            />
                                         );
                                     })}
 

@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Activity, AlertCircle, Check, Clock, ShieldAlert, Wrench } from "lucide-react";
+import { memo, useMemo, useState } from "react";
+import { Activity, AlertCircle, Check, ChevronRight, Clock, Copy, ShieldAlert, Wrench } from "lucide-react";
 import type { AiChatMessage, AiToolTrace } from "../api/client";
 import { extractToolErrorMessage, isPendingApprovalTrace, isRealToolError } from "./AssistantApprovalTray";
 import { HapticTapButton } from "./ui";
@@ -19,6 +19,7 @@ export interface TurnStepPoint {
     status: "ok" | "pending" | "error";
     summary: string | null;
     errorMessage: string | null;
+    result?: Record<string, unknown> | null;
 }
 
 export interface TurnActivityPoint {
@@ -69,6 +70,7 @@ export function extractTurnSteps(traces: AiToolTrace[] | undefined): TurnStepPoi
             status: isErr ? "error" : isPending ? "pending" : "ok",
             summary: typeof tr.summary === "string" && tr.summary.trim() ? tr.summary.trim() : null,
             errorMessage: isErr ? extractToolErrorMessage(tr) : null,
+            result: tr.result && typeof tr.result === "object" ? tr.result : null,
         });
     }
     return steps;
@@ -139,9 +141,38 @@ export function buildTurnActivitySeries(messages: AiChatMessage[]): TurnActivity
  * Compact proportional tool latency waterfall used both inside the Turn Activity Inspector
  * and inside an expanded `Thought for Xs >` bubble.
  */
-export function TurnWaterfallList({ steps, compact = false }: { steps: TurnStepPoint[]; compact?: boolean }) {
+export const TurnWaterfallList = memo(function TurnWaterfallList({
+    steps,
+    compact = false,
+}: {
+    steps: TurnStepPoint[];
+    compact?: boolean;
+}) {
+    const [openIndex, setOpenIndex] = useState<number | null>(null);
+    const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+
     if (steps.length === 0) return null;
     const maxStepMs = Math.max(1, ...steps.map((s) => s.durationMs));
+
+    const handleCopyPayload = (idx: number, step: TurnStepPoint) => {
+        if (typeof navigator === "undefined" || !navigator.clipboard) return;
+        const payload = JSON.stringify(
+            {
+                tool: step.tool,
+                status: step.status,
+                duration_ms: step.durationMs,
+                summary: step.summary,
+                error: step.errorMessage,
+                result: step.result ?? null,
+            },
+            null,
+            2,
+        );
+        void navigator.clipboard.writeText(payload).then(() => {
+            setCopiedIndex(idx);
+            window.setTimeout(() => setCopiedIndex((cur) => (cur === idx ? null : cur)), 1500);
+        });
+    };
 
     return (
         <div className="space-y-1.5">
@@ -154,10 +185,22 @@ export function TurnWaterfallList({ steps, compact = false }: { steps: TurnStepP
                         : step.status === "pending"
                           ? "bg-[var(--status-warn)]"
                           : "bg-[var(--status-ok)]";
+                const inspectable = Boolean(step.result || step.errorMessage || step.summary);
+                const isOpen = openIndex === i;
 
                 return (
-                    <div key={`${step.tool}-${i}`} className="space-y-0.5">
-                        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                    <div key={`${step.tool}-${i}`} className="space-y-1">
+                        <button
+                            type="button"
+                            disabled={!inspectable}
+                            onClick={() => inspectable && setOpenIndex((cur) => (cur === i ? null : i))}
+                            aria-expanded={inspectable ? isOpen : undefined}
+                            className={`flex w-full items-center justify-between gap-2 text-left text-[11.5px] ${
+                                inspectable
+                                    ? "cursor-pointer hover:text-[var(--text-primary)]"
+                                    : "cursor-default"
+                            }`}
+                        >
                             <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
                                 {step.status === "error" ? (
                                     <AlertCircle className="h-3 w-3 shrink-0 text-[var(--status-err)]" />
@@ -169,13 +212,20 @@ export function TurnWaterfallList({ steps, compact = false }: { steps: TurnStepP
                                 <span className="truncate font-medium text-[var(--text-primary)]">
                                     {step.label}
                                 </span>
+                                {inspectable && (
+                                    <ChevronRight
+                                        className={`h-3 w-3 shrink-0 text-[var(--text-muted)]/70 transition-transform duration-150 ${
+                                            isOpen ? "rotate-90" : ""
+                                        }`}
+                                    />
+                                )}
                             </span>
                             {step.durationMs > 0 && (
                                 <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                     {formatMsShort(step.durationMs)}
                                 </span>
                             )}
-                        </div>
+                        </button>
                         <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                             <div
                                 className={`h-full rounded-full ${barTone} transition-all duration-300`}
@@ -186,17 +236,53 @@ export function TurnWaterfallList({ steps, compact = false }: { steps: TurnStepP
                             <p className="text-[11px] leading-snug text-[var(--status-err)]">
                                 {step.errorMessage}
                             </p>
-                        ) : !compact && step.summary ? (
+                        ) : !compact && step.summary && !isOpen ? (
                             <p className="line-clamp-1 text-[10.5px] text-[var(--text-muted)]">
                                 {step.summary}
                             </p>
                         ) : null}
+                        {inspectable && isOpen && (
+                            <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/80 p-2 text-[11px]">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                        {step.tool}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleCopyPayload(i, step)}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    >
+                                        {copiedIndex === i ? (
+                                            <>
+                                                <Check className="h-2.5 w-2.5 text-[var(--status-ok)]" />
+                                                <span className="text-[var(--status-ok)]">Copied</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Copy className="h-2.5 w-2.5" />
+                                                <span>Copy JSON</span>
+                                            </>
+                                        )}
+                                    </button>
+                                </div>
+                                {step.summary && (
+                                    <p className="leading-snug text-[var(--text-secondary)]">
+                                        {step.summary}
+                                    </p>
+                                )}
+                                {step.result && (
+                                    <pre className="max-h-36 overflow-auto rounded-lg bg-[var(--bg-terminal)] px-2 py-1.5 font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                                        {JSON.stringify(step.result, null, 2).slice(0, 1400)}
+                                    </pre>
+                                )}
+                            </div>
+                        )}
                     </div>
                 );
             })}
         </div>
     );
-}
+});
 
 type ActivityMetric = "latency" | "tools" | "tokens";
 

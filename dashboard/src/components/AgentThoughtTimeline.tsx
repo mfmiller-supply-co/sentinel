@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookMarked, Check, ChevronRight, Link2, Sparkles } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { BookMarked, Check, ChevronRight, Link2, Loader2, Sparkles } from "lucide-react";
 import type { AiToolTrace, MemoryBankAssembledMeta, MemoryBankCitation } from "../api/client";
 import { Badge, HapticTapButton } from "./ui";
 import { extractTurnSteps, TurnWaterfallList } from "./TurnActivityGraph";
@@ -301,7 +301,7 @@ interface AgentThoughtTimelineProps {
     routedTier?: string | null;
 }
 
-export function AgentThoughtTimeline({
+export const AgentThoughtTimeline = memo(function AgentThoughtTimeline({
     isLive = false,
     hasReplyStarted = false,
     startedAtMs,
@@ -316,16 +316,43 @@ export function AgentThoughtTimeline({
 }: AgentThoughtTimelineProps) {
     // Always collapsed by default — tap/click the bubble or subtle label to inspect thought
     const [expanded, setExpanded] = useState(false);
+    const [nowMs, setNowMs] = useState(() => Date.now());
 
     const isActivelyThinking = isLive && !hasReplyStarted;
-    const stepTraces = completedTraces.filter((t) => !META_TOOLS.has(t.tool));
-    const turnSteps = extractTurnSteps(completedTraces.filter((t) => t.tool !== "memory_bank"));
-    const memoryBankSummary = extractMemoryBankSummary(completedTraces, memoryBankMeta);
+
+    // Calm 1s timer strictly while actively thinking so users see live progress without 60fps churn
+    useEffect(() => {
+        if (!isActivelyThinking || !startedAtMs) return;
+        const id = window.setInterval(() => {
+            setNowMs(Date.now());
+        }, 1000);
+        return () => window.clearInterval(id);
+    }, [isActivelyThinking, startedAtMs]);
+
+    const elapsedSecs =
+        isActivelyThinking && startedAtMs ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0;
+
+    const stepTraces = useMemo(
+        () => completedTraces.filter((t) => !META_TOOLS.has(t.tool)),
+        [completedTraces],
+    );
+    const turnSteps = useMemo(
+        () => extractTurnSteps(completedTraces.filter((t) => t.tool !== "memory_bank")),
+        [completedTraces],
+    );
+    const memoryBankSummary = useMemo(
+        () => extractMemoryBankSummary(completedTraces, memoryBankMeta),
+        [completedTraces, memoryBankMeta],
+    );
     const hasRealError = turnSteps.some((s) => s.status === "error");
-    const cleanThoughts = thoughts
-        .map(cleanHumanThought)
-        .filter((t): t is string => Boolean(t))
-        .slice(0, 4);
+    const cleanThoughts = useMemo(
+        () =>
+            thoughts
+                .map(cleanHumanThought)
+                .filter((t): t is string => Boolean(t))
+                .slice(0, 4),
+        [thoughts],
+    );
     const hasInspectableDetails =
         cleanThoughts.length > 0 ||
         stepTraces.length > 0 ||
@@ -343,15 +370,28 @@ export function AgentThoughtTimeline({
           ? status.replace(/^Round \d+\s*·\s*/i, "").replace(/…$/, "")
           : "Thinking";
 
-    const completedLabel =
+    const baseCompletedLabel =
         thinkingMs && thinkingMs >= 1500
             ? `Thought for ${formatCleanDuration(thinkingMs)}`
             : stepTraces.length > 0
               ? friendlyActionName(stepTraces[stepTraces.length - 1]?.tool ?? "")
               : "Thought for a moment";
 
-    // Keep signature backwards-compatible with callers passing startedAtMs
-    void startedAtMs;
+    const completedMetaParts: string[] = [];
+    if (stepTraces.length > 1) {
+        completedMetaParts.push(`${stepTraces.length} tools`);
+    } else if (stepTraces.length === 1 && thinkingMs && thinkingMs >= 1500) {
+        completedMetaParts.push(friendlyActionName(stepTraces[0]?.tool ?? ""));
+    }
+    if (memoryBankSummary && memoryBankSummary.memories_count > 0) {
+        completedMetaParts.push(
+            `${memoryBankSummary.memories_count} ${memoryBankSummary.memories_count === 1 ? "memory" : "memories"}`,
+        );
+    }
+    const completedLabel =
+        completedMetaParts.length > 0
+            ? `${baseCompletedLabel} · ${completedMetaParts.join(" · ")}`
+            : baseCompletedLabel;
 
     if (isActivelyThinking) {
         return (
@@ -381,6 +421,11 @@ export function AgentThoughtTimeline({
                     <span className="sentinel-thought-shimmer truncate text-[13.5px] font-medium text-[var(--text-secondary)]">
                         {liveLabel}
                     </span>
+                    {elapsedSecs >= 2 && (
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                            {elapsedSecs}s
+                        </span>
+                    )}
                     {hasInspectableDetails && (
                         <ChevronRight
                             className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/75 transition-transform duration-200 group-hover:text-[var(--text-primary)] ${
@@ -389,6 +434,51 @@ export function AgentThoughtTimeline({
                         />
                     )}
                 </HapticTapButton>
+
+                {/* Live hairline tool & Librarian activity strip (visible without expanding) */}
+                {(stepTraces.length > 0 || activeTool || memoryBankSummary) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {memoryBankSummary && memoryBankSummary.memories_count > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                                <BookMarked
+                                    className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                                    aria-hidden="true"
+                                />
+                                <span className="tabular-nums">
+                                    {memoryBankSummary.memories_count}{" "}
+                                    {memoryBankSummary.memories_count === 1 ? "memory" : "memories"}
+                                </span>
+                            </span>
+                        )}
+                        {stepTraces.slice(-4).map((tr, i) => (
+                            <span
+                                key={`pill-${i}-${tr.tool}`}
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                            >
+                                <Check
+                                    className="h-3 w-3 shrink-0 text-[var(--status-ok)]"
+                                    aria-hidden="true"
+                                />
+                                <span className="max-w-[160px] truncate">{friendlyActionName(tr.tool)}</span>
+                                {typeof tr.duration_ms === "number" && tr.duration_ms > 0 && (
+                                    <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                        {tr.duration_ms >= 1000
+                                            ? `${(tr.duration_ms / 1000).toFixed(1)}s`
+                                            : `${Math.round(tr.duration_ms)}ms`}
+                                    </span>
+                                )}
+                            </span>
+                        ))}
+                        {activeTool && (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/45 bg-[var(--accent-soft)]/50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                                <span className="max-w-[180px] truncate">
+                                    {activeTool.label.replace(/…$/, "")}
+                                </span>
+                            </span>
+                        )}
+                    </div>
+                )}
 
                 <div
                     className="sentinel-collapse"
@@ -518,7 +608,7 @@ export function AgentThoughtTimeline({
             )}
         </div>
     );
-}
+});
 
 /**
  * Advances along complete word boundaries so streaming replies never break words

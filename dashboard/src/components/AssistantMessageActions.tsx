@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
     BookOpen,
     Check,
@@ -16,7 +16,7 @@ import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import { toast } from "../store/toastStore";
 import { HapticTapButton } from "./ui";
 
-export function AssistantMessageActionBar({
+export const AssistantMessageActionBar = memo(function AssistantMessageActionBar({
     content,
     pinned,
     onTogglePin,
@@ -319,7 +319,7 @@ export function AssistantMessageActionBar({
             )}
         </div>
     );
-}
+});
 
 /**
  * Generates contextual 1-tap follow-up pills based on the tools Sentinel just ran.
@@ -429,7 +429,7 @@ export function buildContextualFollowUps(
     return [];
 }
 
-export function FollowUpSuggestionPills({
+export const FollowUpSuggestionPills = memo(function FollowUpSuggestionPills({
     traces,
     onSelect,
 }: {
@@ -455,4 +455,4 @@ export function FollowUpSuggestionPills({
             ))}
         </div>
     );
-}
+});

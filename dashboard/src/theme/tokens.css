@@ -2089,6 +2089,23 @@ select:focus-visible {
     transform: translate3d(0, 0, 0) scale(0.92);
 }
 
+/* Off-screen historical chat message paint deferral & layout/style/paint isolation */
+.sentinel-chat-msg-deferred {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 160px;
+}
+
+@supports not (content-visibility: auto) {
+    .sentinel-chat-msg-deferred {
+        contain: layout style paint;
+    }
+}
+
+/* Active / above-the-fold chat message containment (isolates reflow without deferring paint) */
+.sentinel-chat-msg-contain {
+    contain: layout style;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .sentinel-stream-word,
     .sentinel-stream-block,
@@ -2105,12 +2122,5 @@ select:focus-visible {
     .sentinel-jump-bubble {
         transition-duration: 120ms !important;
         transform: none !important;
-    }
-
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        transition-duration: 0.01ms !important;
     }
 }

@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import {
     AlertTriangle,
@@ -10,6 +10,7 @@ import {
     Lightbulb,
     ShieldAlert,
     Square,
+    WrapText,
 } from "lucide-react";
 import { HapticTapButton } from "./ui";
 
@@ -384,10 +385,19 @@ function highlightCodeTokens(segment: string, lang: string): ReactNode {
     return parts.length > 0 ? parts : segment;
 }
 
-function CodeBlock({ lang, code, streaming = false }: { lang: string; code: string; streaming?: boolean }) {
+const CodeBlock = memo(function CodeBlock({
+    lang,
+    code,
+    streaming = false,
+}: {
+    lang: string;
+    code: string;
+    streaming?: boolean;
+}) {
     const [copied, setCopied] = useState(false);
+    const [wrapLines, setWrapLines] = useState(false);
     const displayLang = normalizeLang(lang);
-    const lines = code.replace(/\n$/, "").split("\n");
+    const lines = useMemo(() => code.replace(/\n$/, "").split("\n"), [code]);
 
     const handleCopy = () => {
         if (typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -396,6 +406,10 @@ function CodeBlock({ lang, code, streaming = false }: { lang: string; code: stri
             window.setTimeout(() => setCopied(false), 1600);
         });
     };
+
+    const lineClass = wrapLines
+        ? "min-h-[1.25em] whitespace-pre-wrap break-words"
+        : "min-h-[1.25em] whitespace-pre";
 
     return (
         <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] shadow-xs">
@@ -410,32 +424,49 @@ function CodeBlock({ lang, code, streaming = false }: { lang: string; code: stri
                         </span>
                     )}
                 </div>
-                <HapticTapButton
-                    scrollSafe
-                    hapticStyle="light"
-                    onClick={handleCopy}
-                    ariaLabel={copied ? "Copied code" : "Copy code"}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95"
-                >
-                    {copied ? (
-                        <>
-                            <Check className="h-3 w-3 text-[var(--status-ok)]" />
-                            <span className="text-[var(--status-ok)]">Copied</span>
-                        </>
-                    ) : (
-                        <>
-                            <Copy className="h-3 w-3" />
-                            <span>Copy</span>
-                        </>
-                    )}
-                </HapticTapButton>
+                <div className="flex items-center gap-1.5">
+                    <HapticTapButton
+                        scrollSafe
+                        hapticStyle="light"
+                        onClick={() => setWrapLines((v) => !v)}
+                        ariaLabel={wrapLines ? "Disable line wrap" : "Wrap long lines"}
+                        title={wrapLines ? "Switch to horizontal scroll" : "Wrap long lines"}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition active:scale-95 ${
+                            wrapLines
+                                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                        }`}
+                    >
+                        <WrapText className="h-3 w-3" />
+                        <span className="hidden sm:inline">{wrapLines ? "Wrapped" : "Wrap"}</span>
+                    </HapticTapButton>
+                    <HapticTapButton
+                        scrollSafe
+                        hapticStyle="light"
+                        onClick={handleCopy}
+                        ariaLabel={copied ? "Copied code" : "Copy code"}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                        {copied ? (
+                            <>
+                                <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                                <span className="text-[var(--status-ok)]">Copied</span>
+                            </>
+                        ) : (
+                            <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copy</span>
+                            </>
+                        )}
+                    </HapticTapButton>
+                </div>
             </div>
             <pre className="overflow-x-auto px-3.5 py-3 font-mono text-[12px] leading-[1.6] text-[var(--text-primary)]">
                 <code>
                     {lines.map((line, i) => (
                         <div
                             key={i}
-                            className={`min-h-[1.25em] whitespace-pre ${streaming ? "sentinel-stream-word" : ""}`}
+                            className={`${lineClass}${streaming && i >= lines.length - 4 ? " sentinel-stream-word" : ""}`}
                         >
                             {highlightCodeLine(line, displayLang)}
                         </div>
@@ -444,7 +475,7 @@ function CodeBlock({ lang, code, streaming = false }: { lang: string; code: stri
             </pre>
         </div>
     );
-}
+});
 
 function renderLinkNode(label: string, href: string, key: string): ReactNode {
     if (href.startsWith("/")) {
@@ -482,7 +513,13 @@ function pushPlainText(out: ReactNode[], text: string, animateWords: boolean, ke
         return;
     }
     const parts = text.split(/(\s+)/);
-    for (let i = 0; i < parts.length; i++) {
+    // Keep DOM lean during long streaming paragraphs: render settled prefix as one text node
+    // and only animate the newest trailing words so 60/120fps streaming stays effortless.
+    const animateStartIdx = Math.max(0, parts.length - 24);
+    if (animateStartIdx > 0) {
+        out.push(parts.slice(0, animateStartIdx).join(""));
+    }
+    for (let i = animateStartIdx; i < parts.length; i++) {
         const part = parts[i];
         if (!part) continue;
         if (/^\s+$/.test(part)) {
@@ -788,7 +825,7 @@ function parseMarkdownBlocks(raw: string): Block[] {
     return blocks;
 }
 
-function MarkdownTable({
+const MarkdownTable = memo(function MarkdownTable({
     headers,
     rows,
     streaming = false,
@@ -915,13 +952,135 @@ function MarkdownTable({
             </div>
         </div>
     );
-}
+});
+
+const MarkdownBlockView = memo(
+    function MarkdownBlockView({
+        block,
+        compact,
+        isLiveBlock,
+    }: {
+        block: Block;
+        compact: boolean;
+        isLiveBlock: boolean;
+    }) {
+        if (block.kind === "code") {
+            return <CodeBlock lang={block.lang} code={block.code} streaming={isLiveBlock} />;
+        }
+        if (block.kind === "hr") {
+            return <hr className="my-2 border-0 border-t border-[var(--border-subtle)]/70" />;
+        }
+        if (block.kind === "table") {
+            return <MarkdownTable headers={block.headers} rows={block.rows} streaming={isLiveBlock} />;
+        }
+        if (block.kind === "heading") {
+            const cls =
+                block.level <= 2
+                    ? compact
+                        ? "pt-1 text-[13.5px] font-bold tracking-tight text-[var(--text-primary)]"
+                        : "pt-1.5 text-[15.5px] font-bold tracking-tight text-[var(--text-primary)]"
+                    : compact
+                      ? "pt-0.5 text-[13px] font-semibold text-[var(--text-primary)]"
+                      : "pt-1 text-[14px] font-semibold text-[var(--text-primary)]";
+            return <div className={cls}>{renderInline(block.text, false, isLiveBlock)}</div>;
+        }
+        if (block.kind === "quote") {
+            if (block.callout) {
+                const tone =
+                    block.callout === "CAUTION"
+                        ? "border-[var(--status-err)]/45 bg-[var(--status-err-bg)]/30 text-[var(--status-err)]"
+                        : block.callout === "WARNING"
+                          ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/30 text-[var(--status-warn)]"
+                          : block.callout === "TIP"
+                            ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)]/25 text-[var(--status-ok)]"
+                            : "border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 text-[var(--accent)]";
+                const CalloutIcon =
+                    block.callout === "CAUTION"
+                        ? ShieldAlert
+                        : block.callout === "WARNING"
+                          ? AlertTriangle
+                          : block.callout === "TIP"
+                            ? Lightbulb
+                            : Info;
+                return (
+                    <div className={`my-2 rounded-xl border px-3 py-2.5 ${tone}`}>
+                        <div className="mb-1 flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase tracking-wider">
+                            <CalloutIcon className="h-3.5 w-3.5 shrink-0" />
+                            <span>{block.callout}</span>
+                        </div>
+                        <div className="space-y-1 text-[13px] text-[var(--text-primary)]">
+                            {block.lines.map((ql, qi) => (
+                                <p key={qi} className="m-0">
+                                    {renderInline(ql, false, isLiveBlock && qi === block.lines.length - 1)}
+                                </p>
+                            ))}
+                        </div>
+                    </div>
+                );
+            }
+            return (
+                <blockquote className="border-l-2 border-[var(--accent)]/60 pl-3 text-[var(--text-secondary)] italic">
+                    {block.lines.map((ql, qi) => (
+                        <p key={qi} className="m-0">
+                            {renderInline(ql, false, isLiveBlock && qi === block.lines.length - 1)}
+                        </p>
+                    ))}
+                </blockquote>
+            );
+        }
+        if (block.kind === "ul") {
+            return (
+                <ul className="m-0 list-none space-y-1.5 pl-0">
+                    {block.items.map((item, ii) => (
+                        <li key={ii} className="flex items-start gap-2">
+                            {item.checked === true ? (
+                                <CheckSquare className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                            ) : item.checked === false ? (
+                                <Square className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            ) : (
+                                <span
+                                    aria-hidden="true"
+                                    className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]/85"
+                                />
+                            )}
+                            <span className="min-w-0 flex-1">
+                                {renderInline(item.text, false, isLiveBlock && ii === block.items.length - 1)}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            );
+        }
+        if (block.kind === "ol") {
+            return (
+                <ol className="m-0 list-none space-y-1.5 pl-0">
+                    {block.items.map((item, ii) => (
+                        <li key={ii} className="flex items-start gap-2">
+                            <span className="shrink-0 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent)]">
+                                {item.num}.
+                            </span>
+                            <span className="min-w-0 flex-1">
+                                {renderInline(item.text, false, isLiveBlock && ii === block.items.length - 1)}
+                            </span>
+                        </li>
+                    ))}
+                </ol>
+            );
+        }
+        return <p className="m-0">{renderInline(block.text, false, isLiveBlock)}</p>;
+    },
+    (prev, next) =>
+        prev.compact === next.compact &&
+        prev.isLiveBlock === next.isLiveBlock &&
+        !next.isLiveBlock &&
+        JSON.stringify(prev.block) === JSON.stringify(next.block),
+);
 
 /**
  * Rich Markdown renderer for Sentinel AI chat across AssistantPage, DesktopAiChatDock,
- * and HomeAgentInlineBar. Supports semantic syntax-highlighted code blocks with haptic Copy,
- * clickable external/internal links & bare URL autolinking, GFM tables, task lists, callouts,
- * inline code, strikethrough, and sculpted `<kbd>` keycaps.
+ * and HomeAgentInlineBar. Supports semantic syntax-highlighted code blocks with haptic Copy &
+ * line-wrap toggle, clickable external/internal links & bare URL autolinking, GFM tables,
+ * task lists, callouts, inline code, strikethrough, and sculpted `<kbd>` keycaps.
  */
 export const AgentMarkdownMessage = memo(function AgentMarkdownMessage({
     text,
@@ -932,7 +1091,7 @@ export const AgentMarkdownMessage = memo(function AgentMarkdownMessage({
     compact?: boolean;
     streaming?: boolean;
 }) {
-    const blocks = parseMarkdownBlocks(text);
+    const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
     const bodyTextClass = compact
         ? "space-y-2 text-[13px] leading-[1.58] text-[var(--text-primary)]"
         : "space-y-2.5 text-[15px] leading-[1.62] text-[var(--text-primary)] sm:text-[14px]";
@@ -940,140 +1099,14 @@ export const AgentMarkdownMessage = memo(function AgentMarkdownMessage({
 
     return (
         <div className={`${bodyTextClass} min-w-0 break-words`}>
-            {blocks.map((b, idx) => {
-                const isLiveBlock = streaming && idx === lastBlockIdx;
-                if (b.kind === "code") {
-                    return <CodeBlock key={idx} lang={b.lang} code={b.code} streaming={isLiveBlock} />;
-                }
-                if (b.kind === "hr") {
-                    return (
-                        <hr key={idx} className="my-2 border-0 border-t border-[var(--border-subtle)]/70" />
-                    );
-                }
-                if (b.kind === "table") {
-                    return (
-                        <MarkdownTable key={idx} headers={b.headers} rows={b.rows} streaming={isLiveBlock} />
-                    );
-                }
-                if (b.kind === "heading") {
-                    const cls =
-                        b.level <= 2
-                            ? compact
-                                ? "pt-1 text-[13.5px] font-bold tracking-tight text-[var(--text-primary)]"
-                                : "pt-1.5 text-[15.5px] font-bold tracking-tight text-[var(--text-primary)]"
-                            : compact
-                              ? "pt-0.5 text-[13px] font-semibold text-[var(--text-primary)]"
-                              : "pt-1 text-[14px] font-semibold text-[var(--text-primary)]";
-                    return (
-                        <div key={idx} className={cls}>
-                            {renderInline(b.text, false, isLiveBlock)}
-                        </div>
-                    );
-                }
-                if (b.kind === "quote") {
-                    if (b.callout) {
-                        const tone =
-                            b.callout === "CAUTION"
-                                ? "border-[var(--status-err)]/45 bg-[var(--status-err-bg)]/30 text-[var(--status-err)]"
-                                : b.callout === "WARNING"
-                                  ? "border-[var(--status-warn)]/45 bg-[var(--status-warn-bg)]/30 text-[var(--status-warn)]"
-                                  : b.callout === "TIP"
-                                    ? "border-[var(--status-ok)]/40 bg-[var(--status-ok-bg)]/25 text-[var(--status-ok)]"
-                                    : "border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 text-[var(--accent)]";
-                        const CalloutIcon =
-                            b.callout === "CAUTION"
-                                ? ShieldAlert
-                                : b.callout === "WARNING"
-                                  ? AlertTriangle
-                                  : b.callout === "TIP"
-                                    ? Lightbulb
-                                    : Info;
-                        return (
-                            <div key={idx} className={`my-2 rounded-xl border px-3 py-2.5 ${tone}`}>
-                                <div className="mb-1 flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase tracking-wider">
-                                    <CalloutIcon className="h-3.5 w-3.5 shrink-0" />
-                                    <span>{b.callout}</span>
-                                </div>
-                                <div className="space-y-1 text-[13px] text-[var(--text-primary)]">
-                                    {b.lines.map((ql, qi) => (
-                                        <p key={qi} className="m-0">
-                                            {renderInline(
-                                                ql,
-                                                false,
-                                                isLiveBlock && qi === b.lines.length - 1,
-                                            )}
-                                        </p>
-                                    ))}
-                                </div>
-                            </div>
-                        );
-                    }
-                    return (
-                        <blockquote
-                            key={idx}
-                            className="border-l-2 border-[var(--accent)]/60 pl-3 text-[var(--text-secondary)] italic"
-                        >
-                            {b.lines.map((ql, qi) => (
-                                <p key={qi} className="m-0">
-                                    {renderInline(ql, false, isLiveBlock && qi === b.lines.length - 1)}
-                                </p>
-                            ))}
-                        </blockquote>
-                    );
-                }
-                if (b.kind === "ul") {
-                    return (
-                        <ul key={idx} className="m-0 list-none space-y-1.5 pl-0">
-                            {b.items.map((item, ii) => (
-                                <li key={ii} className="flex items-start gap-2">
-                                    {item.checked === true ? (
-                                        <CheckSquare className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
-                                    ) : item.checked === false ? (
-                                        <Square className="mt-[3px] h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                                    ) : (
-                                        <span
-                                            aria-hidden="true"
-                                            className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]/85"
-                                        />
-                                    )}
-                                    <span className="min-w-0 flex-1">
-                                        {renderInline(
-                                            item.text,
-                                            false,
-                                            isLiveBlock && ii === b.items.length - 1,
-                                        )}
-                                    </span>
-                                </li>
-                            ))}
-                        </ul>
-                    );
-                }
-                if (b.kind === "ol") {
-                    return (
-                        <ol key={idx} className="m-0 list-none space-y-1.5 pl-0">
-                            {b.items.map((item, ii) => (
-                                <li key={ii} className="flex items-start gap-2">
-                                    <span className="shrink-0 font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent)]">
-                                        {item.num}.
-                                    </span>
-                                    <span className="min-w-0 flex-1">
-                                        {renderInline(
-                                            item.text,
-                                            false,
-                                            isLiveBlock && ii === b.items.length - 1,
-                                        )}
-                                    </span>
-                                </li>
-                            ))}
-                        </ol>
-                    );
-                }
-                return (
-                    <p key={idx} className="m-0">
-                        {renderInline(b.text, false, isLiveBlock)}
-                    </p>
-                );
-            })}
+            {blocks.map((b, idx) => (
+                <MarkdownBlockView
+                    key={idx}
+                    block={b}
+                    compact={compact}
+                    isLiveBlock={streaming && idx === lastBlockIdx}
+                />
+            ))}
         </div>
     );
 });

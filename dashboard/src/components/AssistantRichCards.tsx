@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SentinelQrCode } from "./SentinelQrCode";
@@ -2054,7 +2054,7 @@ function BatchApprovePendingBar({
     );
 }
 
-export function AssistantRichCards({
+export const AssistantRichCards = memo(function AssistantRichCards({
     traces,
     messageId,
     dockedApprovals = false,
@@ -2239,4 +2239,4 @@ export function AssistantRichCards({
             {cards}
         </div>
     );
-}
+});
