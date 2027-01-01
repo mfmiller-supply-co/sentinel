@@ -9,6 +9,7 @@ export interface AiDockTab {
 interface AiDockState {
     open: boolean;
     wide: boolean;
+    paneWidth: number;
     includePageContext: boolean;
     tabs: AiDockTab[];
     activeTabId: string;
@@ -17,6 +18,7 @@ interface AiDockState {
     closeChat: () => void;
     toggleChat: () => void;
     toggleWide: () => void;
+    setPaneWidth: (width: number) => void;
     setIncludePageContext: (v: boolean) => void;
     selectTab: (tabId: string) => void;
     openNewTab: (title?: string) => string;
@@ -27,6 +29,15 @@ interface AiDockState {
 }
 
 const STORAGE_KEY = "sentinel_desktop_ai_dock_v1";
+export const AI_PANE_MIN_WIDTH = 380;
+export const AI_PANE_DEFAULT_WIDTH = 460;
+export const AI_PANE_WIDE_WIDTH = 620;
+export const AI_PANE_MAX_WIDTH = 740;
+
+function clampPaneWidth(w: number): number {
+    if (!Number.isFinite(w)) return AI_PANE_DEFAULT_WIDTH;
+    return Math.max(AI_PANE_MIN_WIDTH, Math.min(AI_PANE_MAX_WIDTH, Math.round(w)));
+}
 
 function makeTabId(): string {
     return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -34,6 +45,7 @@ function makeTabId(): string {
 
 interface PersistedDock {
     wide?: boolean;
+    paneWidth?: number;
     includePageContext?: boolean;
     tabs?: AiDockTab[];
     activeTabId?: string;
@@ -41,19 +53,27 @@ interface PersistedDock {
 
 function loadInitial(): {
     wide: boolean;
+    paneWidth: number;
     includePageContext: boolean;
     tabs: AiDockTab[];
     activeTabId: string;
 } {
     const fallbackTab: AiDockTab = { id: "tab-default", sessionId: null, title: "New chat" };
     if (typeof window === "undefined") {
-        return { wide: false, includePageContext: true, tabs: [fallbackTab], activeTabId: fallbackTab.id };
+        return {
+            wide: false,
+            paneWidth: AI_PANE_DEFAULT_WIDTH,
+            includePageContext: true,
+            tabs: [fallbackTab],
+            activeTabId: fallbackTab.id,
+        };
     }
     try {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (!raw) {
             return {
                 wide: false,
+                paneWidth: AI_PANE_DEFAULT_WIDTH,
                 includePageContext: true,
                 tabs: [fallbackTab],
                 activeTabId: fallbackTab.id,
@@ -73,24 +93,40 @@ function loadInitial(): {
             typeof parsed.activeTabId === "string" && safeTabs.some((t) => t.id === parsed.activeTabId)
                 ? parsed.activeTabId
                 : (safeTabs[0]?.id ?? fallbackTab.id);
+        const paneWidth =
+            typeof parsed.paneWidth === "number"
+                ? clampPaneWidth(parsed.paneWidth)
+                : parsed.wide
+                  ? AI_PANE_WIDE_WIDTH
+                  : AI_PANE_DEFAULT_WIDTH;
         return {
-            wide: Boolean(parsed.wide),
+            wide: paneWidth >= 560,
+            paneWidth,
             includePageContext: parsed.includePageContext !== false,
             tabs: safeTabs,
             activeTabId,
         };
     } catch {
-        return { wide: false, includePageContext: true, tabs: [fallbackTab], activeTabId: fallbackTab.id };
+        return {
+            wide: false,
+            paneWidth: AI_PANE_DEFAULT_WIDTH,
+            includePageContext: true,
+            tabs: [fallbackTab],
+            activeTabId: fallbackTab.id,
+        };
     }
 }
 
-function persistState(state: Pick<AiDockState, "wide" | "includePageContext" | "tabs" | "activeTabId">) {
+function persistState(
+    state: Pick<AiDockState, "wide" | "paneWidth" | "includePageContext" | "tabs" | "activeTabId">,
+) {
     if (typeof window === "undefined") return;
     try {
         window.localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
                 wide: state.wide,
+                paneWidth: state.paneWidth,
                 includePageContext: state.includePageContext,
                 tabs: state.tabs,
                 activeTabId: state.activeTabId,
@@ -106,6 +142,7 @@ const initial = loadInitial();
 export const useAiDockStore = create<AiDockState>((set, get) => ({
     open: false,
     wide: initial.wide,
+    paneWidth: initial.paneWidth,
     includePageContext: initial.includePageContext,
     tabs: initial.tabs,
     activeTabId: initial.activeTabId,
@@ -116,9 +153,17 @@ export const useAiDockStore = create<AiDockState>((set, get) => ({
     toggleChat: () => set((s) => ({ open: !s.open })),
     toggleWide: () =>
         set((s) => {
-            const next = { ...s, wide: !s.wide };
+            const nextWidth = s.wide ? AI_PANE_DEFAULT_WIDTH : AI_PANE_WIDE_WIDTH;
+            const next = { ...s, wide: !s.wide, paneWidth: nextWidth };
             persistState(next);
-            return { wide: next.wide };
+            return { wide: next.wide, paneWidth: nextWidth };
+        }),
+    setPaneWidth: (width) =>
+        set((s) => {
+            const clamped = clampPaneWidth(width);
+            const next = { ...s, paneWidth: clamped, wide: clamped >= 560 };
+            persistState(next);
+            return { paneWidth: clamped, wide: next.wide };
         }),
     setIncludePageContext: (v) =>
         set((s) => {

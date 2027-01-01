@@ -2089,6 +2089,21 @@ select:focus-visible {
     transform: translate3d(0, 0, 0) scale(0.92);
 }
 
+@keyframes sentinelPaneIn {
+    from {
+        opacity: 0;
+        transform: translate3d(16px, 0, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+.sentinel-pane-in {
+    animation: sentinelPaneIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* Off-screen historical chat message paint deferral & layout/style/paint isolation */
 .sentinel-chat-msg-deferred {
     content-visibility: auto;
@@ -2110,6 +2125,7 @@ select:focus-visible {
     .sentinel-stream-word,
     .sentinel-stream-block,
     .sentinel-msg-enter,
+    .sentinel-pane-in,
     .sentinel-thought-dot,
     .sentinel-thought-shimmer {
         animation: none !important;

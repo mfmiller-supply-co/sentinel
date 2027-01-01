@@ -1,18 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import {
-    Compass,
-    Cpu,
-    ExternalLink,
-    HardDrive,
-    MemoryStick,
-    Plus,
-    Server,
-    Sparkles,
-    Thermometer,
-    X,
-} from "lucide-react";
+import { Compass, Cpu, HardDrive, MemoryStick, Plus, Server, Sparkles, Thermometer, X } from "lucide-react";
 import { api } from "../api/client";
 import { formatShortcutParts, resolveShortcutKey, type ShortcutOverrides } from "../hotkeys/registry";
 import { useAiDockStore } from "../store/aiDockStore";
@@ -325,7 +314,7 @@ export function DesktopAiFooterBar({
     pathname,
     shortcutLabel,
     overrides = {},
-    isAssistantRoute,
+    isAssistantRoute: _isAssistantRoute,
     connectedToSidebar = false,
     isRightSidebar = false,
     updateReady = false,
@@ -474,17 +463,6 @@ export function DesktopAiFooterBar({
                     <Compass className="h-3 w-3 text-[var(--accent)]" />
                     <span className="max-w-[140px] truncate">{pageCtx.label}</span>
                 </button>
-
-                {!isAssistantRoute && (
-                    <Link
-                        to="/assistant"
-                        title="Open full-page AI studio"
-                        className="inline-flex h-[24px] items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        <ExternalLink className="h-3 w-3" />
-                        <span className="hidden lg:inline">Full page</span>
-                    </Link>
-                )}
 
                 <KbdChord keys={assistantShortcutParts} size="xs" className="hidden xl:inline-flex" />
             </div>

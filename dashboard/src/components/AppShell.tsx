@@ -46,6 +46,9 @@ import {
 } from "./shell/navConstants";
 
 const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const DesktopAiChatWindow = lazy(() =>
+    import("./DesktopAiChatDock").then((m) => ({ default: m.DesktopAiChatWindow })),
+);
 const DailyBriefModal = lazy(() => import("./DailyBriefModal").then((m) => ({ default: m.DailyBriefModal })));
 const GuestWifiPassModal = lazy(() =>
     import("./GuestWifiCard").then((m) => ({ default: m.GuestWifiPassModal })),
@@ -378,7 +381,12 @@ export function AppShell({
     }, [navigate, onLogout]);
 
     const aiDockOpen = useAiDockStore((s) => s.open);
+    const aiPaneWidth = useAiDockStore((s) => s.paneWidth);
     const toggleAiDock = useAiDockStore((s) => s.toggleChat);
+    const [aiPaneLoaded, setAiPaneLoaded] = useState(aiDockOpen);
+    if (aiDockOpen && !aiPaneLoaded) {
+        setAiPaneLoaded(true);
+    }
 
     // Centralized keyboard shortcuts via @tanstack/react-hotkeys
     useHotkey(resolveShortcutKey("command_palette.open", overrides), () => togglePalette(), {
@@ -593,16 +601,20 @@ export function AppShell({
         <div
             data-skin-slot="shell"
             style={
-                isAssistantRoute && keyboardOpen && viewportHeight > 0
-                    ? {
-                          position: "fixed",
-                          top: `${viewportOffsetTop}px`,
-                          left: 0,
-                          right: 0,
-                          height: `${viewportHeight}px`,
-                          zIndex: 62,
-                      }
-                    : undefined
+                {
+                    ...(isAssistantRoute && keyboardOpen && viewportHeight > 0
+                        ? {
+                              position: "fixed",
+                              top: `${viewportOffsetTop}px`,
+                              left: 0,
+                              right: 0,
+                              height: `${viewportHeight}px`,
+                              zIndex: 62,
+                          }
+                        : {}),
+                    "--ai-pane-offset":
+                        aiDockOpen && showDesktopAiFooter && !isAssistantRoute ? `${aiPaneWidth}px` : "0px",
+                } as React.CSSProperties
             }
             className={`flex h-[var(--app-height)] w-full overflow-hidden bg-transparent text-[var(--text-primary)] ${
                 isRightSidebar ? "md:flex-row-reverse" : ""
@@ -655,107 +667,122 @@ export function AppShell({
 
             {/* Main Content Shell (transparent so glowing SVG background patterns shine through!) */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                {!isAssistantRoute && (
-                    <ShellHeaderAndPopovers
-                        session={session}
-                        householdName={householdName}
-                        pathname={pathname}
-                        kioskMode={kioskMode}
-                        showLcdMarquee={Boolean(showLcdMarquee)}
-                        showTopNavBar={showTopNavBar}
-                        headerStyle={headerStyle}
-                        showDesktopAiFooter={showDesktopAiFooter}
-                        activeSkin={activeSkin}
-                        allSkins={allSkins}
-                        activeTheme={activeTheme}
-                        allThemes={allThemes}
-                        appearance={appearance}
-                        selectSkin={selectSkin}
-                        selectTheme={selectTheme}
-                        currentNav={currentNav}
-                        primaryItems={topbarPrimaryItems}
-                        moreGroups={topbarMoreGroups}
-                        isItemActive={isItemActive}
-                        aiDockOpen={aiDockOpen}
-                        toggleAiDock={toggleAiDock}
-                        wsStatus={wsStatus}
-                        showWsBanner={showWsBanner}
-                        onReconnectWs={() => wsClient.reconnectNow()}
-                        clockText={clockText}
-                        weatherConfigured={weatherConfigured}
-                        weatherData={weatherData}
-                        weatherLoc={weatherLoc}
-                        WeatherIcon={WeatherIcon}
-                        weatherOpen={weatherOpen}
-                        setWeatherOpen={setWeatherOpen}
-                        themeMenuOpen={themeMenuOpen}
-                        setThemeMenuOpen={setThemeMenuOpen}
-                        updateReady={pwa.updateReady}
-                        onApplyUpdate={() => applyPwaUpdate()}
-                        overrides={overrides}
-                        unreadNotifCount={unreadNotifCount}
-                        workspaceEditMode={workspaceEditMode}
-                        toggleWorkspaceEditMode={toggleWorkspaceEditMode}
-                        setPaletteOpen={setPaletteOpen}
-                        setNotificationsOpen={setNotificationsOpen}
-                        setProfileOpen={setProfileOpen}
-                    />
-                )}
+                <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                        {!isAssistantRoute && (
+                            <ShellHeaderAndPopovers
+                                session={session}
+                                householdName={householdName}
+                                pathname={pathname}
+                                kioskMode={kioskMode}
+                                showLcdMarquee={Boolean(showLcdMarquee)}
+                                showTopNavBar={showTopNavBar}
+                                headerStyle={headerStyle}
+                                showDesktopAiFooter={showDesktopAiFooter}
+                                activeSkin={activeSkin}
+                                allSkins={allSkins}
+                                activeTheme={activeTheme}
+                                allThemes={allThemes}
+                                appearance={appearance}
+                                selectSkin={selectSkin}
+                                selectTheme={selectTheme}
+                                currentNav={currentNav}
+                                primaryItems={topbarPrimaryItems}
+                                moreGroups={topbarMoreGroups}
+                                isItemActive={isItemActive}
+                                aiDockOpen={aiDockOpen}
+                                toggleAiDock={toggleAiDock}
+                                wsStatus={wsStatus}
+                                showWsBanner={showWsBanner}
+                                onReconnectWs={() => wsClient.reconnectNow()}
+                                clockText={clockText}
+                                weatherConfigured={weatherConfigured}
+                                weatherData={weatherData}
+                                weatherLoc={weatherLoc}
+                                WeatherIcon={WeatherIcon}
+                                weatherOpen={weatherOpen}
+                                setWeatherOpen={setWeatherOpen}
+                                themeMenuOpen={themeMenuOpen}
+                                setThemeMenuOpen={setThemeMenuOpen}
+                                updateReady={pwa.updateReady}
+                                onApplyUpdate={() => applyPwaUpdate()}
+                                overrides={overrides}
+                                unreadNotifCount={unreadNotifCount}
+                                workspaceEditMode={workspaceEditMode}
+                                toggleWorkspaceEditMode={toggleWorkspaceEditMode}
+                                setPaletteOpen={setPaletteOpen}
+                                setNotificationsOpen={setNotificationsOpen}
+                                setProfileOpen={setProfileOpen}
+                            />
+                        )}
 
-                {isImpersonating && canImpersonate && (
-                    <Suspense fallback={null}>
-                        <RoleInspectionBanner
-                            hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"}
-                        />
-                    </Suspense>
-                )}
-                <PwaBanners hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
+                        {isImpersonating && canImpersonate && (
+                            <Suspense fallback={null}>
+                                <RoleInspectionBanner
+                                    hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"}
+                                />
+                            </Suspense>
+                        )}
+                        <PwaBanners hasDesktopRightRail={!showTopNavBar && headerStyle !== "minimal"} />
 
-                <main
-                    ref={mainRef}
-                    data-skin-slot="main"
-                    className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
-                        isRadarRoute || isAssistantRoute
-                            ? "flex flex-col overflow-hidden p-0"
-                            : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
-                                  keyboardOpen ? "pb-6" : "pb-28"
-                              } sm:px-6 md:pt-4 ${
-                                  showDesktopDock ? "md:pb-28" : showDesktopAiFooter ? "md:pb-20" : "md:pb-8"
-                              }`
-                    } ${
-                        isRadarRoute || isAssistantRoute
-                            ? ""
-                            : !showTopNavBar && headerStyle !== "minimal"
-                              ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
-                              : "lg:px-8"
-                    }`}
-                >
-                    <ShellGestureOverlays ptr={ptr} edgeBack={edgeBack} />
-
-                    <div
-                        data-skin-slot="main-inner"
-                        data-full-bleed={isRadarRoute || isAssistantRoute ? "true" : undefined}
-                        className={
-                            isRadarRoute || isAssistantRoute
-                                ? "flex h-full min-h-0 min-w-0 w-full flex-1 flex-col"
-                                : "mx-auto min-w-0 w-full max-w-[1600px]"
-                        }
-                    >
-                        {children}
-                    </div>
-                </main>
-
-                {/* Subtle Desktop Bottom Fade-Out Scrim behind the footer so scrolling cards vanish cleanly */}
-                {!isRadarRoute &&
-                    !isAssistantRoute &&
-                    (showDesktopAiFooter || (showDesktopDock && !kioskMode)) && (
-                        <div
-                            aria-hidden="true"
-                            className={`sentinel-desktop-footer-fade pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden md:block ${
-                                showDesktopAiFooter ? "h-[96px]" : "h-24"
+                        <main
+                            ref={mainRef}
+                            data-skin-slot="main"
+                            className={`relative min-h-0 min-w-0 flex-1 overflow-x-hidden ${
+                                isRadarRoute || isAssistantRoute
+                                    ? "flex flex-col overflow-hidden p-0"
+                                    : `overflow-y-auto overscroll-y-contain px-4 pt-3 ${
+                                          keyboardOpen ? "pb-6" : "pb-28"
+                                      } sm:px-6 md:pt-4 ${
+                                          showDesktopDock
+                                              ? "md:pb-28"
+                                              : showDesktopAiFooter
+                                                ? "md:pb-20"
+                                                : "md:pb-8"
+                                      }`
+                            } ${
+                                isRadarRoute || isAssistantRoute
+                                    ? ""
+                                    : !showTopNavBar && headerStyle !== "minimal"
+                                      ? "md:pr-[4.75rem] lg:pl-7 lg:pr-[5rem]"
+                                      : "lg:px-8"
                             }`}
-                        />
+                        >
+                            <ShellGestureOverlays ptr={ptr} edgeBack={edgeBack} />
+
+                            <div
+                                data-skin-slot="main-inner"
+                                data-full-bleed={isRadarRoute || isAssistantRoute ? "true" : undefined}
+                                className={
+                                    isRadarRoute || isAssistantRoute
+                                        ? "flex h-full min-h-0 min-w-0 w-full flex-1 flex-col"
+                                        : "mx-auto min-w-0 w-full max-w-[1600px]"
+                                }
+                            >
+                                {children}
+                            </div>
+                        </main>
+
+                        {/* Subtle Desktop Bottom Fade-Out Scrim behind the footer so scrolling cards vanish cleanly */}
+                        {!isRadarRoute &&
+                            !isAssistantRoute &&
+                            (showDesktopAiFooter || (showDesktopDock && !kioskMode)) && (
+                                <div
+                                    aria-hidden="true"
+                                    className={`sentinel-desktop-footer-fade pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden md:block ${
+                                        showDesktopAiFooter ? "h-[96px]" : "h-24"
+                                    }`}
+                                />
+                            )}
+                    </div>
+
+                    {/* Core Desktop Sentinel AI Side Pane (true side-by-side split on xl+, docked drawer on md–lg) */}
+                    {canAccessAssistant && !kioskMode && !isAssistantRoute && aiPaneLoaded && (
+                        <Suspense fallback={null}>
+                            <DesktopAiChatWindow pathname={pathname} />
+                        </Suspense>
                     )}
+                </div>
 
                 {!isAssistantRoute && (
                     <ShellCommandRailAndDocks

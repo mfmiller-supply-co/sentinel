@@ -1,33 +1,64 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     ArrowUp,
+    Bot,
+    Brain,
+    Check,
     ChevronDown,
     Compass,
-    ExternalLink,
+    Download,
+    FileText,
     History,
     Maximize2,
     Minimize2,
     Plus,
+    Search,
+    Settings2,
     Sparkles,
-    Square,
+    Trash2,
     X,
 } from "lucide-react";
+import { aiKnowledgeApi } from "../api/aiKnowledgeApi";
 import {
     api,
     type AiChatMessage,
+    type AiChatSession,
+    type AiMemoryRecord,
     type AiToolTrace,
     type LoadedModuleBadge,
     type MemoryBankAssembledMeta,
 } from "../api/client";
-import { useAiDockStore } from "../store/aiDockStore";
+import { hapticTap } from "../pwa/nativeCapabilities";
+import {
+    AI_PANE_DEFAULT_WIDTH,
+    AI_PANE_MAX_WIDTH,
+    AI_PANE_MIN_WIDTH,
+    useAiDockStore,
+} from "../store/aiDockStore";
 import { useAppContextStore } from "../store/appContextStore";
 import { toast } from "../store/toastStore";
 import { AgentMarkdownMessage } from "./AgentMarkdownMessage";
-import { AgentThoughtTimeline, SmoothStreamingReply, extractThinkingSummary } from "./AgentThoughtTimeline";
+import { AgentThoughtTimeline, SmoothStreamingReply } from "./AgentThoughtTimeline";
+import { AssistantApprovalTray, collectPendingApprovals } from "./AssistantApprovalTray";
+import {
+    AssistantComposer,
+    type AttachedContextChip,
+    type ComposerFocusMode,
+    type UploadedChatFileChip,
+} from "./AssistantComposer";
+import {
+    MemoryManagerModal,
+    ModelSettingsAndProfilesModal,
+    PROVIDER_PRESETS,
+} from "./AssistantMemoryAndProfiles";
+import { AssistantReplyMessageRow, AssistantUserMessageRow } from "./AssistantMessageRow";
 import { AssistantRichCards } from "./AssistantRichCards";
+import { AssistantTriageDrawer } from "./AssistantTriageDrawer";
+import { AssistantUsageRing } from "./AssistantUsageRing";
+import { ActiveTimersPillBar, AssistantLivePulseBar, LiveTaskPlanCard } from "./AssistantWidgetsExt";
 import { DesktopAiFooterBar, describePageAiContext, type PageAiContext } from "./DesktopAiFooterBar";
+import { HapticTapButton } from "./ui";
 
 export { DesktopAiFooterBar, describePageAiContext, type PageAiContext };
 
@@ -40,8 +71,15 @@ interface TabStreamState {
     activeTool: { tool: string; label: string } | null;
     loadedModules: LoadedModuleBadge[];
     memoryBankMeta: MemoryBankAssembledMeta | null;
+    learnedMemories: AiMemoryRecord[];
+    plan: { title: string; steps: Array<{ label: string; status: string }> } | null;
     traces: AiToolTrace[];
     deltaText: string;
+    finishingResponse: {
+        session: AiChatSession;
+        user_message: AiChatMessage;
+        assistant_message: AiChatMessage;
+    } | null;
 }
 
 function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
@@ -53,32 +91,43 @@ function dedupeMessages(list: AiChatMessage[]): AiChatMessage[] {
 }
 
 function stripContextPrefix(content: string): string {
-    return content.replace(/^\[Page context:[^\]]+\]\s*/i, "");
+    return content.replace(/^(\[(?:Page context|Attached [^\]]+):[^\]]+\]\s*)+/i, "");
+}
+
+function formatShortModelLabel(provider: string | undefined, chatModel: string | undefined): string {
+    if (!provider || provider === "local") return "Local";
+    const model = (chatModel ?? "").trim();
+    if (!model) {
+        const meta = PROVIDER_PRESETS.find((p) => p.id === provider);
+        return meta?.label ?? provider;
+    }
+    return model.replace(/-\d{8}$/, "");
+}
+
+function renderStreamingMarkdown(text: string, streaming = false) {
+    return <AgentMarkdownMessage text={text} streaming={streaming} />;
 }
 
 /**
- * Floating Persistent Desktop AI Chat Window anchored cleanly above the footer.
- * Persists across page navigation (auto-hidden when already on `/assistant`),
- * uses shared AgentThoughtTimeline + AgentMarkdownMessage + AssistantRichCards,
- * and deduplicates live user messages cleanly. Desktop only (`hidden md:flex`).
+ * Core Desktop Sentinel AI Side Pane.
+ * Docks full-height directly beside the active workspace on `xl+` (and overlays cleanly on
+ * `md–lg`), persists multi-tab chats in sync with the bottom toolbar, supports drag-resize,
+ * and delivers 100% feature parity (Brain / Living Memory Bank & Graph, Model Switcher,
+ * Usage Ring, Operator Triage, Approval Tray, Slash Commands, Uploads, and Memoized Feed)
+ * without forcing the user to leave the page they are working on.
  */
-export function DesktopAiChatWindow({
-    pathname,
-    sidebarOffsetClass,
-}: {
-    pathname: string;
-    sidebarOffsetClass: string;
-}) {
-    const navigate = useNavigate();
+export function DesktopAiChatWindow({ pathname }: { pathname: string; sidebarOffsetClass?: string }) {
     const qc = useQueryClient();
     const {
         open,
         wide,
+        paneWidth,
         includePageContext,
         tabs,
         activeTabId,
         closeChat,
         toggleWide,
+        setPaneWidth,
         setIncludePageContext,
         openNewTab,
         openSessionInTab,
@@ -97,52 +146,208 @@ export function DesktopAiChatWindow({
     }, [pageCtx.label, spatialEntity, spatialPageLabel]);
     const isOnAssistantPage = pathname.startsWith("/assistant");
 
+    // Composer & workspace state
     const [input, setInput] = useState("");
+    const [taskMode, setTaskMode] = useState(false);
+    const [focusMode, setFocusMode] = useState<ComposerFocusMode>(null);
+    const [pinnedModules, setPinnedModules] = useState<string[]>([]);
+    const [attachedContext, setAttachedContext] = useState<AttachedContextChip[]>([]);
+    const [uploadedFiles, setUploadedFiles] = useState<UploadedChatFileChip[]>([]);
+    const [isUploadingFile, setIsUploadingFile] = useState(false);
+    const [selectedProfileId, setSelectedProfileId] = useState<string | null>("auto");
+    const [modelMenuOpen, setModelMenuOpen] = useState(false);
+    const [memoryOpen, setMemoryOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [settingsKey, setSettingsKey] = useState(0);
     const [historyOpen, setHistoryOpen] = useState(false);
+    const [historySearch, setHistorySearch] = useState("");
     const [showJumpBottom, setShowJumpBottom] = useState(false);
+    const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
+    const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+    const [editingMessageText, setEditingMessageText] = useState("");
+    const [freshMessageIds, setFreshMessageIds] = useState<Set<string>>(() => new Set());
+    const [isResizing, setIsResizing] = useState(false);
     const [streamsByTab, setStreamsByTab] = useState<Record<string, TabStreamState>>({});
+
     const abortRefs = useRef<Record<string, AbortController>>({});
+    const finishTimersRef = useRef<Record<string, number>>({});
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const feedContentRef = useRef<HTMLDivElement | null>(null);
     const stickToBottomRef = useRef(true);
+    const showJumpBottomRef = useRef(false);
+    const scrollRafRef = useRef<number | null>(null);
     const programmaticScrollUntilRef = useRef(0);
-    const scrollEndRef = useRef<HTMLDivElement | null>(null);
+    const positionedSessionRef = useRef<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
+    const paneRef = useRef<HTMLElement | null>(null);
+
+    const enabled = open && !isOnAssistantPage;
+
+    const { data: aiConfig } = useQuery({
+        queryKey: ["ai-config"],
+        queryFn: () => api.getAiConfig(),
+        enabled,
+        staleTime: 60_000,
+    });
+
+    const { data: profiles = [] } = useQuery({
+        queryKey: ["ai-profiles"],
+        queryFn: () => api.listAiProfiles(),
+        enabled,
+        staleTime: 30_000,
+    });
+
+    const { data: memories = [] } = useQuery({
+        queryKey: ["ai-memories"],
+        queryFn: () => api.listAiMemories(),
+        enabled,
+        staleTime: 30_000,
+    });
+
+    const { data: actorPersona } = useQuery({
+        queryKey: ["ai-actor-persona"],
+        queryFn: () => aiKnowledgeApi.getPersona(),
+        enabled,
+        staleTime: 30_000,
+        retry: false,
+    });
+    const isHouseholdPersona = actorPersona?.persona === "household";
 
     const { data: sessions = [] } = useQuery({
         queryKey: ["ai-chat-sessions"],
         queryFn: api.listAiChatSessions,
-        enabled: open && !isOnAssistantPage,
+        enabled,
         staleTime: 20_000,
     });
 
-    const { data: messages = [], isLoading: messagesLoading } = useQuery({
+    const activeStream = activeTab ? streamsByTab[activeTab.id] : undefined;
+    const isStreamingActive = Boolean(activeStream);
+
+    const { data: rawMessages = [], isLoading: messagesLoading } = useQuery({
         queryKey: ["ai-chat-messages", activeSessionId],
         queryFn: () => (activeSessionId ? api.listAiChatMessages(activeSessionId) : Promise.resolve([])),
-        enabled: open && !isOnAssistantPage && Boolean(activeSessionId),
-        staleTime: 5_000,
+        enabled: enabled && Boolean(activeSessionId) && !isStreamingActive,
+        staleTime: 10_000,
+        refetchOnWindowFocus: false,
     });
 
-    const activeStream = activeTab ? streamsByTab[activeTab.id] : undefined;
+    const messages = useMemo(() => dedupeMessages(rawMessages), [rawMessages]);
 
-    const scrollTrigger = `${messages.length}:${activeStream?.traces.length ?? 0}:${activeStream?.thoughts.length ?? 0}`;
+    const activeProfile = useMemo(
+        () =>
+            selectedProfileId && selectedProfileId !== "auto"
+                ? (profiles.find((p) => p.id === selectedProfileId) ?? null)
+                : null,
+        [profiles, selectedProfileId],
+    );
 
+    const activeModelLabel = useMemo(() => {
+        if (selectedProfileId === "auto") return "Auto";
+        if (activeProfile) return activeProfile.name;
+        return formatShortModelLabel(aiConfig?.provider, aiConfig?.chat_model);
+    }, [selectedProfileId, activeProfile, aiConfig]);
+
+    const pendingApprovals = useMemo(() => collectPendingApprovals(messages), [messages]);
+    const approvalBatchKey = pendingApprovals.map((p) => `${p.messageId}:${p.traceIndex}`).join(",");
+    const approvalTrayMinimized = Boolean(approvalBatchKey) && dismissedApprovalKey === approvalBatchKey;
+
+    // Precompute previous user prompt per assistant message in O(N)
+    const prevUserContentById = useMemo(() => {
+        const map = new Map<string, string>();
+        let lastUser: string | null = null;
+        for (const msg of messages) {
+            if (msg.role === "user") {
+                lastUser = msg.content;
+            } else if (lastUser !== null) {
+                map.set(msg.id, lastUser);
+            }
+        }
+        return map;
+    }, [messages]);
+
+    const filteredSessions = useMemo(() => {
+        const q = historySearch.trim().toLowerCase();
+        if (!q) return sessions.slice(0, 20);
+        return sessions.filter((s) => (s.title || "").toLowerCase().includes(q)).slice(0, 20);
+    }, [historySearch, sessions]);
+
+    // Mutations for Pin, Fork, Delete Session
+    const togglePinMut = useMutation({
+        mutationFn: ({ messageId, pinned }: { messageId: string; pinned: boolean }) =>
+            aiKnowledgeApi.setMessagePinned(messageId, pinned),
+        onSuccess: (_res, vars) => {
+            toast.ok(vars.pinned ? "Message pinned" : "Message unpinned");
+            void qc.invalidateQueries({ queryKey: ["ai-chat-messages", activeSessionId] });
+            void qc.invalidateQueries({ queryKey: ["ai-chat-pinned"] });
+        },
+        onError: () => toast.err("Could not update pin"),
+    });
+
+    const forkFromMut = useMutation({
+        mutationFn: ({ sessionId, messageId }: { sessionId: string; messageId: string }) =>
+            aiKnowledgeApi.forkSessionFrom(sessionId, messageId),
+        onSuccess: (created) => {
+            openSessionInTab(created.id, created.title || "Forked chat");
+            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+            toast.ok("Forked into a new tab");
+        },
+        onError: () => toast.err("Could not fork conversation"),
+    });
+
+    const deleteSessionMut = useMutation({
+        mutationFn: (id: string) => api.deleteAiChatSession(id),
+        onSuccess: () => {
+            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+        },
+    });
+
+    // Clean up rAF handles on unmount
     useEffect(() => {
-        if (!open || isOnAssistantPage || !scrollTrigger || !stickToBottomRef.current) return;
-        programmaticScrollUntilRef.current = performance.now() + 700;
-        scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }, [open, isOnAssistantPage, scrollTrigger]);
+        const timers = finishTimersRef.current;
+        return () => {
+            if (scrollRafRef.current !== null) {
+                window.cancelAnimationFrame(scrollRafRef.current);
+                scrollRafRef.current = null;
+            }
+            for (const tid of Object.values(timers)) {
+                window.clearTimeout(tid);
+            }
+        };
+    }, []);
 
-    // Smoothly track bottom as thinking & streaming words grow height when user hasn't scrolled up
+    // Instant bottom positioning when opening or switching sessions
     useEffect(() => {
-        if (!open || isOnAssistantPage || !activeStream) return;
+        if (!enabled) return;
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const key = activeSessionId ?? activeTabId;
+        if (positionedSessionRef.current !== key) {
+            if (messages.length > 0 || !messagesLoading) {
+                programmaticScrollUntilRef.current = performance.now() + 250;
+                el.scrollTop = el.scrollHeight;
+                positionedSessionRef.current = key;
+                stickToBottomRef.current = true;
+                if (showJumpBottomRef.current) {
+                    showJumpBottomRef.current = false;
+                    setShowJumpBottom(false);
+                }
+            }
+        }
+    }, [enabled, activeSessionId, activeTabId, messages.length, messagesLoading]);
+
+    // Frame-rate-independent damped scroll-follow while streaming
+    useEffect(() => {
+        if (!enabled || !isStreamingActive) return;
         const container = scrollContainerRef.current;
         const content = feedContentRef.current;
         if (!container || !content || typeof ResizeObserver === "undefined") return;
 
         let rafId = 0;
-        const glideToBottom = () => {
+        let lastFrameAt = performance.now();
+        const glideToBottom = (now: number) => {
             if (!stickToBottomRef.current) return;
+            const dtSecs = Math.min(0.05, Math.max(0.004, (now - lastFrameAt) / 1000));
+            lastFrameAt = now;
             const target = container.scrollHeight - container.clientHeight;
             const gap = target - container.scrollTop;
             if (gap <= 1) {
@@ -151,17 +356,20 @@ export function DesktopAiChatWindow({
                 return;
             }
             programmaticScrollUntilRef.current = performance.now() + 220;
-            container.scrollTop += Math.max(2, gap * 0.28);
+            const step = Math.max(1.5, gap * (1 - Math.exp(-15 * dtSecs)));
+            container.scrollTop += Math.min(gap, step);
             rafId = window.requestAnimationFrame(glideToBottom);
         };
 
         if (stickToBottomRef.current) {
+            lastFrameAt = performance.now();
             rafId = window.requestAnimationFrame(glideToBottom);
         }
 
         const ro = new ResizeObserver(() => {
             if (!stickToBottomRef.current) return;
             window.cancelAnimationFrame(rafId);
+            lastFrameAt = performance.now();
             rafId = window.requestAnimationFrame(glideToBottom);
         });
         ro.observe(content);
@@ -169,27 +377,152 @@ export function DesktopAiChatWindow({
             ro.disconnect();
             window.cancelAnimationFrame(rafId);
         };
-    }, [open, isOnAssistantPage, activeStream]);
+    }, [enabled, isStreamingActive]);
 
+    // Focus composer when opening or switching tabs
     useEffect(() => {
-        if (!open || isOnAssistantPage || !activeTabId) return;
+        if (!enabled || !activeTabId) return;
         const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
         return () => window.clearTimeout(timer);
-    }, [open, isOnAssistantPage, activeTabId]);
+    }, [enabled, activeTabId]);
 
+    // Escape closes pane unless a modal is open
     useEffect(() => {
-        if (!open || isOnAssistantPage) return;
+        if (!enabled || memoryOpen || settingsOpen) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") closeChat();
+            if (e.key === "Escape") {
+                if (modelMenuOpen) {
+                    setModelMenuOpen(false);
+                } else if (historyOpen) {
+                    setHistoryOpen(false);
+                } else {
+                    closeChat();
+                }
+            }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, isOnAssistantPage, closeChat]);
+    }, [enabled, memoryOpen, settingsOpen, modelMenuOpen, historyOpen, closeChat]);
+
+    // Drag-to-resize handler on the left hairline edge
+    const handleResizePointerDown = useCallback(
+        (e: React.PointerEvent<HTMLDivElement>) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startWidth = paneWidth;
+            setIsResizing(true);
+            document.body.style.cursor = "col-resize";
+            document.body.style.userSelect = "none";
+
+            const shellEl = paneRef.current?.closest<HTMLElement>('[data-skin-slot="shell"]');
+
+            const onMove = (ev: PointerEvent) => {
+                const delta = startX - ev.clientX;
+                const clamped = Math.max(
+                    AI_PANE_MIN_WIDTH,
+                    Math.min(AI_PANE_MAX_WIDTH, Math.round(startWidth + delta)),
+                );
+                if (paneRef.current) {
+                    paneRef.current.style.width = `${clamped}px`;
+                }
+                if (shellEl) {
+                    shellEl.style.setProperty("--ai-pane-offset", `${clamped}px`);
+                }
+            };
+
+            const onUp = (ev: PointerEvent) => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                document.body.style.cursor = "";
+                document.body.style.userSelect = "";
+                setIsResizing(false);
+                const finalWidth = Math.max(
+                    AI_PANE_MIN_WIDTH,
+                    Math.min(AI_PANE_MAX_WIDTH, Math.round(startWidth + (startX - ev.clientX))),
+                );
+                setPaneWidth(finalWidth);
+            };
+
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+        },
+        [paneWidth, setPaneWidth],
+    );
+
+    const smoothScrollToBottom = useCallback(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        stickToBottomRef.current = true;
+        programmaticScrollUntilRef.current = performance.now() + 750;
+        if (showJumpBottomRef.current) {
+            showJumpBottomRef.current = false;
+            setShowJumpBottom(false);
+        }
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }, []);
+
+    const handleFeedScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+        const el = e.currentTarget;
+        if (scrollRafRef.current !== null) return;
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = null;
+            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const inProgrammaticScroll = performance.now() < programmaticScrollUntilRef.current;
+            if (distFromBottom < 56) {
+                stickToBottomRef.current = true;
+                if (showJumpBottomRef.current) {
+                    showJumpBottomRef.current = false;
+                    setShowJumpBottom(false);
+                }
+            } else if (!inProgrammaticScroll) {
+                stickToBottomRef.current = distFromBottom < 80;
+                const nextShow = showJumpBottomRef.current ? distFromBottom > 40 : distFromBottom > 110;
+                if (nextShow !== showJumpBottomRef.current) {
+                    showJumpBottomRef.current = nextShow;
+                    setShowJumpBottom(nextShow);
+                }
+            }
+        });
+    }, []);
+
+    const commitFinishedTabStream = useCallback(
+        (
+            tabId: string,
+            res: { session: AiChatSession; user_message: AiChatMessage; assistant_message: AiChatMessage },
+        ) => {
+            if (finishTimersRef.current[tabId] !== undefined) {
+                window.clearTimeout(finishTimersRef.current[tabId]);
+                delete finishTimersRef.current[tabId];
+            }
+            qc.setQueryData<AiChatMessage[]>(["ai-chat-messages", res.session.id], (prev = []) =>
+                dedupeMessages([...prev, res.user_message, res.assistant_message]),
+            );
+            setFreshMessageIds((prev) => {
+                const next = new Set(prev);
+                next.add(res.assistant_message.id);
+                return next;
+            });
+            setStreamsByTab((prev) => {
+                const copy = { ...prev };
+                delete copy[tabId];
+                return copy;
+            });
+            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+            void qc.invalidateQueries({ queryKey: ["resources"] });
+            void qc.invalidateQueries({ queryKey: ["ai-memories"] });
+            void qc.invalidateQueries({ queryKey: ["ai-memory-bank-health"] });
+        },
+        [qc],
+    );
 
     const handleStop = useCallback(
         (tabId: string) => {
             abortRefs.current[tabId]?.abort();
             delete abortRefs.current[tabId];
+            if (finishTimersRef.current[tabId] !== undefined) {
+                window.clearTimeout(finishTimersRef.current[tabId]);
+                delete finishTimersRef.current[tabId];
+            }
             setTabStreaming(tabId, false);
             setStreamsByTab((prev) => {
                 const copy = { ...prev };
@@ -200,27 +533,70 @@ export function DesktopAiChatWindow({
         [setTabStreaming],
     );
 
+    const handleUploadFiles = useCallback(async (rawFiles: FileList | File[]) => {
+        const list = Array.from(rawFiles);
+        if (list.length === 0) return;
+        setIsUploadingFile(true);
+        try {
+            for (const f of list.slice(0, 4)) {
+                const uploaded = await api.uploadAiChatFile(f);
+                setUploadedFiles((prev) => [...prev, uploaded]);
+            }
+        } catch (err) {
+            toast.err((err as Error)?.message || "Could not upload file");
+        } finally {
+            setIsUploadingFile(false);
+        }
+    }, []);
+
     const handleSend = useCallback(
         async (rawText?: string) => {
             if (!activeTab) return;
-            const text = (rawText ?? input).trim();
-            if (!text || streamsByTab[activeTab.id]) return;
+            const baseText = (rawText ?? input).trim();
+            if ((!baseText && uploadedFiles.length === 0) || streamsByTab[activeTab.id]) return;
 
             const tabId = activeTab.id;
+            const uploadTokens = uploadedFiles
+                .map((u) => `[[upload:${u.kind}|${u.upload_id}|${u.filename}]]`)
+                .join(" ");
+            const contextPrefix = attachedContext
+                .map((c) => `[Attached ${c.kind}: ${c.label}${c.slug ? ` (${c.slug})` : ""}]`)
+                .join(" ");
+            const focusPrefix =
+                focusMode === "sre"
+                    ? "[Focus: SRE & Infrastructure Diagnostics] "
+                    : focusMode === "home"
+                      ? "[Focus: Household & Smart Home Control] "
+                      : focusMode === "concise"
+                        ? "[Focus: Concise direct answer] "
+                        : "";
+            const composedText = [contextPrefix, uploadTokens, `${focusPrefix}${baseText}`]
+                .filter((part) => part.trim().length > 0)
+                .join(" ")
+                .trim();
+            const displayText = [uploadTokens, baseText].filter(Boolean).join(" ").trim() || baseText;
+
             setInput("");
+            setUploadedFiles([]);
+            setAttachedContext([]);
+            setHistoryOpen(false);
+            setModelMenuOpen(false);
             stickToBottomRef.current = true;
             programmaticScrollUntilRef.current = performance.now() + 900;
-            setShowJumpBottom(false);
-            if (inputRef.current) {
-                inputRef.current.style.height = "auto";
+            if (showJumpBottomRef.current) {
+                showJumpBottomRef.current = false;
+                setShowJumpBottom(false);
             }
-            setHistoryOpen(false);
+            if (inputRef.current) {
+                inputRef.current.style.height = "";
+            }
+
             setTabStreaming(tabId, true);
             const startedAtMs = Date.now();
             setStreamsByTab((prev) => ({
                 ...prev,
                 [tabId]: {
-                    userText: text,
+                    userText: displayText,
                     startedAtMs,
                     thinkingMs: null,
                     status: "Thinking…",
@@ -228,8 +604,11 @@ export function DesktopAiChatWindow({
                     activeTool: null,
                     loadedModules: [],
                     memoryBankMeta: null,
+                    learnedMemories: [],
+                    plan: null,
                     traces: [],
                     deltaText: "",
+                    finishingResponse: null,
                 },
             }));
 
@@ -238,7 +617,9 @@ export function DesktopAiChatWindow({
 
             try {
                 let sessionId = activeTab.sessionId;
-                const shortTitle = text.length > 32 ? `${text.slice(0, 32)}…` : text;
+                const cleanTitleSource = baseText || uploadedFiles[0]?.filename || "New chat";
+                const shortTitle =
+                    cleanTitleSource.length > 32 ? `${cleanTitleSource.slice(0, 32)}…` : cleanTitleSource;
                 if (!sessionId) {
                     const created = await api.createAiChatSession(shortTitle);
                     sessionId = created.id;
@@ -256,28 +637,39 @@ export function DesktopAiChatWindow({
                 const appContext = includePageContext
                     ? useAppContextStore.getState().getDockPayload(pathname, pageCtx.label)
                     : null;
+                const mergedPinned = Array.from(
+                    new Set([...pinnedModules, ...(includePageContext ? pageCtx.pinnedModules : [])]),
+                );
 
                 let receivedDone = false;
                 await api.streamAiChatMessage(
                     sessionId,
-                    text,
-                    null,
+                    composedText,
+                    selectedProfileId,
                     (ev) => {
                         if (ev.type === "done") {
                             receivedDone = true;
                             const res = ev.response;
-                            qc.setQueryData<AiChatMessage[]>(
-                                ["ai-chat-messages", res.session.id],
-                                (prev = []) =>
-                                    dedupeMessages([...prev, res.user_message, res.assistant_message]),
-                            );
-                            void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
-                            void qc.invalidateQueries({ queryKey: ["resources"] });
                             setStreamsByTab((prev) => {
-                                const copy = { ...prev };
-                                delete copy[tabId];
-                                return copy;
+                                const cur = prev[tabId];
+                                if (!cur) return prev;
+                                const finalText = res.assistant_message.content || cur.deltaText;
+                                return {
+                                    ...prev,
+                                    [tabId]: {
+                                        ...cur,
+                                        status: "",
+                                        activeTool: null,
+                                        deltaText: finalText,
+                                        traces: res.assistant_message.tool_calls ?? cur.traces,
+                                        finishingResponse: res,
+                                    },
+                                };
                             });
+                            // Fallback safety commit in case reply text is empty or SmoothStreamingReply already caught up
+                            finishTimersRef.current[tabId] = window.setTimeout(() => {
+                                commitFinishedTabStream(tabId, res);
+                            }, 1600);
                             return;
                         }
                         setStreamsByTab((prev) => {
@@ -312,6 +704,24 @@ export function DesktopAiChatWindow({
                                             source: ev.source,
                                             citations: ev.citations,
                                         },
+                                    },
+                                };
+                            }
+                            if (ev.type === "memory_learned") {
+                                return {
+                                    ...prev,
+                                    [tabId]: {
+                                        ...cur,
+                                        learnedMemories: [...cur.learnedMemories, ev.memory],
+                                    },
+                                };
+                            }
+                            if (ev.type === "plan") {
+                                return {
+                                    ...prev,
+                                    [tabId]: {
+                                        ...cur,
+                                        plan: { title: ev.title, steps: ev.steps },
                                     },
                                 };
                             }
@@ -353,10 +763,8 @@ export function DesktopAiChatWindow({
                         });
                     },
                     controller.signal,
-                    includePageContext && pageCtx.pinnedModules.length > 0
-                        ? pageCtx.pinnedModules
-                        : undefined,
-                    false,
+                    mergedPinned.length > 0 ? mergedPinned : undefined,
+                    taskMode,
                     undefined,
                     appContext,
                 );
@@ -364,38 +772,159 @@ export function DesktopAiChatWindow({
                 if (!receivedDone) {
                     await qc.invalidateQueries({ queryKey: ["ai-chat-messages", sessionId] });
                     void qc.invalidateQueries({ queryKey: ["ai-chat-sessions"] });
+                    setStreamsByTab((prev) => {
+                        const copy = { ...prev };
+                        delete copy[tabId];
+                        return copy;
+                    });
                 }
             } catch (err) {
                 if ((err as Error)?.name !== "AbortError") {
                     toast.err((err as Error)?.message || "Sentinel AI request failed");
                 }
-            } finally {
-                delete abortRefs.current[tabId];
-                setTabStreaming(tabId, false);
                 setStreamsByTab((prev) => {
                     const copy = { ...prev };
                     delete copy[tabId];
                     return copy;
                 });
+            } finally {
+                delete abortRefs.current[tabId];
+                setTabStreaming(tabId, false);
             }
         },
         [
             activeTab,
+            attachedContext,
             bindTabSession,
+            commitFinishedTabStream,
+            focusMode,
             includePageContext,
             input,
             pageCtx.label,
             pageCtx.pinnedModules,
             pathname,
+            pinnedModules,
             qc,
+            selectedProfileId,
             setTabStreaming,
             streamsByTab,
+            taskMode,
+            uploadedFiles,
         ],
     );
 
-    if (!open || !activeTab || isOnAssistantPage) return null;
+    const handleSaveEditAndRerun = useCallback(
+        async (messageId: string, nextText: string) => {
+            if (!activeSessionId || !nextText.trim()) return;
+            try {
+                await aiKnowledgeApi.truncateSessionFrom(activeSessionId, messageId);
+                setEditingMessageId(null);
+                setEditingMessageText("");
+                await qc.invalidateQueries({ queryKey: ["ai-chat-messages", activeSessionId] });
+                void handleSend(nextText.trim());
+            } catch {
+                toast.err("Could not edit and re-run message");
+            }
+        },
+        [activeSessionId, handleSend, qc],
+    );
 
-    // Prevent double-rendering the user's message if messages query already includes it
+    const handleExportMarkdown = useCallback(() => {
+        if (messages.length === 0) return;
+        const title = activeTab?.title || "Sentinel AI Conversation";
+        const md = [
+            `# ${title}`,
+            "",
+            ...messages.map((m) =>
+                m.role === "user"
+                    ? `## You\n\n${stripContextPrefix(m.content).trim()}\n`
+                    : `## Sentinel\n\n${m.content.trim()}\n`,
+            ),
+        ].join("\n");
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "sentinel-chat"}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.ok("Exported chat to Markdown");
+    }, [activeTab?.title, messages]);
+
+    const togglePinModule = useCallback((slug: string) => {
+        setPinnedModules((prev) => (prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]));
+    }, []);
+
+    const openSettings = useCallback(() => {
+        setSettingsKey((k) => k + 1);
+        setSettingsOpen(true);
+    }, []);
+
+    // Stable callbacks for memoized message rows
+    const handleOpenMemory = useCallback(() => setMemoryOpen(true), []);
+    const handleRefreshSession = useCallback(() => {
+        void qc.invalidateQueries({ queryKey: ["ai-chat-messages", activeSessionId] });
+        void qc.invalidateQueries({ queryKey: ["resources"] });
+    }, [qc, activeSessionId]);
+    const handleStartEdit = useCallback((id: string, seed: string) => {
+        setEditingMessageId(id);
+        setEditingMessageText(seed);
+    }, []);
+    const handleCancelEdit = useCallback(() => setEditingMessageId(null), []);
+    const handleSaveEdit = useCallback(
+        (id: string, nextText: string) => {
+            void handleSaveEditAndRerun(id, nextText);
+        },
+        [handleSaveEditAndRerun],
+    );
+    const handleTogglePin = useCallback(
+        (messageId: string, pinned: boolean) => {
+            togglePinMut.mutate({ messageId, pinned });
+        },
+        [togglePinMut],
+    );
+    const handleFork = useCallback(
+        (messageId: string) => {
+            if (!activeSessionId) return;
+            forkFromMut.mutate({ sessionId: activeSessionId, messageId });
+        },
+        [activeSessionId, forkFromMut],
+    );
+    const handleRegenerate = useCallback(
+        (prompt: string) => {
+            void handleSend(prompt);
+        },
+        [handleSend],
+    );
+    const handleSaveToRunbook = useCallback(() => {
+        void handleSend(
+            "Based on our last answer, check the relevant Infrastructure Runbook page and propose a clean update using runbook_upsert so our docs stay up to date.",
+        );
+    }, [handleSend]);
+
+    const canSend =
+        (input.trim().length > 0 || uploadedFiles.length > 0) && !isStreamingActive && !isUploadingFile;
+
+    if (!open || !activeTab || isOnAssistantPage) {
+        return (
+            <>
+                <MemoryManagerModal
+                    open={memoryOpen}
+                    onOpenChange={setMemoryOpen}
+                    pinnedSlugs={pinnedModules}
+                    onTogglePin={togglePinModule}
+                />
+                <ModelSettingsAndProfilesModal
+                    key={settingsKey}
+                    open={settingsOpen}
+                    onOpenChange={setSettingsOpen}
+                    aiConfig={aiConfig}
+                    profiles={profiles}
+                />
+            </>
+        );
+    }
+
     const lastMessage = messages[messages.length - 1];
     const hideLiveUserBubble =
         Boolean(activeStream) &&
@@ -403,363 +932,633 @@ export function DesktopAiChatWindow({
         stripContextPrefix(lastMessage.content).trim() === activeStream?.userText.trim();
 
     return (
-        <section
-            aria-label="Sentinel AI Chat"
-            className={`sentinel-modal-in fixed bottom-[46px] z-[65] hidden flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)]/80 bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-[0_20px_60px_rgba(0,0,0,0.45)] transition-[width] duration-200 md:flex ${sidebarOffsetClass} ${
-                wide ? "w-[min(580px,calc(100vw-6rem))]" : "w-[min(450px,calc(100vw-6rem))]"
-            } h-[min(640px,calc(100dvh-104px))] max-w-[calc(100vw-2rem)]`}
-        >
-            {/* Header */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-2.5">
-                <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Sparkles className="h-3.5 w-3.5" />
-                    </span>
-                    <div className="min-w-0">
-                        <div className="truncate text-[13px] font-bold leading-tight text-[var(--text-primary)]">
-                            {activeTab.title}
+        <>
+            <aside
+                ref={paneRef}
+                aria-label="Sentinel AI Side Pane"
+                data-testid="desktop-ai-side-pane"
+                style={{ width: `${paneWidth}px` }}
+                className={`sentinel-pane-in absolute inset-y-0 right-0 z-40 hidden max-w-[calc(100vw-4rem)] flex-col border-l border-[var(--border-subtle)]/90 bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-[-16px_0_48px_rgba(0,0,0,0.32)] md:flex xl:static xl:z-20 xl:h-full xl:shrink-0 xl:shadow-none ${
+                    isResizing ? "" : "transition-[width] duration-150"
+                }`}
+            >
+                {/* Drag-to-resize hairline handle on the left border */}
+                <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize Sentinel AI pane"
+                    title="Drag to resize · Double-click to reset width"
+                    onPointerDown={handleResizePointerDown}
+                    onDoubleClick={() => setPaneWidth(AI_PANE_DEFAULT_WIDTH)}
+                    className="group absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize"
+                >
+                    <span
+                        aria-hidden="true"
+                        className="mx-auto block h-full w-0.5 bg-transparent transition-colors group-hover:bg-[var(--accent)]/60"
+                    />
+                </div>
+
+                {/* Calm, Crisp Side-Pane Header */}
+                <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]">
+                            <Sparkles className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                            <div className="truncate text-[13px] font-bold leading-tight text-[var(--text-primary)]">
+                                {activeTab.title}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIncludePageContext(!includePageContext)}
+                                title={
+                                    includePageContext
+                                        ? `Sharing live context from ${dockContextLabel} — click to pause`
+                                        : "Page context paused — click to include live page context"
+                                }
+                                className={`mt-0.5 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full text-[10.5px] font-medium transition ${
+                                    includePageContext
+                                        ? "text-[var(--accent)] hover:brightness-110"
+                                        : "text-[var(--text-muted)] line-through opacity-75 hover:opacity-100"
+                                }`}
+                            >
+                                <Compass className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">{dockContextLabel}</span>
+                            </button>
                         </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
                         <button
                             type="button"
-                            onClick={() => setIncludePageContext(!includePageContext)}
-                            title="Toggle sending current page context to Sentinel AI"
-                            className={`mt-0.5 inline-flex cursor-pointer items-center gap-1 rounded-full text-[10.5px] font-medium transition ${
-                                includePageContext
-                                    ? "text-[var(--accent)]"
-                                    : "text-[var(--text-muted)] line-through opacity-75"
+                            onClick={() => setHistoryOpen((v) => !v)}
+                            title="Recent conversations"
+                            aria-label="Recent conversations"
+                            aria-expanded={historyOpen}
+                            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
+                                historyOpen
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             }`}
                         >
-                            <Compass className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{dockContextLabel}</span>
+                            <History className="h-3.5 w-3.5" />
                         </button>
-                    </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                        type="button"
-                        onClick={() => setHistoryOpen((v) => !v)}
-                        title="Recent conversations"
-                        aria-label="Recent conversations"
-                        className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
-                            historyOpen
-                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                    >
-                        <History className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => openNewTab()}
-                        title="New chat tab"
-                        aria-label="New chat tab"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        <Plus className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={toggleWide}
-                        title={wide ? "Compact width" : "Expand width"}
-                        aria-label={wide ? "Compact width" : "Expand width"}
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        {wide ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-                    </button>
-                    <Link
-                        to="/assistant"
-                        onClick={closeChat}
-                        title="Open full-page Assistant"
-                        aria-label="Open full-page Assistant"
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                    </Link>
-                    <button
-                        type="button"
-                        onClick={closeChat}
-                        title="Minimize to footer"
-                        aria-label="Minimize chat window"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                        <X className="h-4 w-4" />
-                    </button>
-                </div>
-            </div>
-
-            {/* Optional Recent Sessions Switcher */}
-            {historyOpen && (
-                <div className="max-h-48 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/70 p-2">
-                    <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                        Recent Conversations
-                    </div>
-                    {sessions.length === 0 ? (
-                        <p className="px-2 py-2 text-xs text-[var(--text-muted)]">
-                            No previous conversations yet.
-                        </p>
-                    ) : (
-                        <div className="space-y-0.5">
-                            {sessions.slice(0, 10).map((s) => (
-                                <button
-                                    key={s.id}
-                                    type="button"
-                                    onClick={() => {
-                                        openSessionInTab(s.id, s.title || "Chat");
-                                        setHistoryOpen(false);
-                                    }}
-                                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
-                                        activeSessionId === s.id
-                                            ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                >
-                                    <span className="truncate">{s.title || "Untitled conversation"}</span>
-                                </button>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            )}
-
-            {/* Message Feed */}
-            <div className="relative flex min-h-0 flex-1 flex-col">
-                <div
-                    ref={scrollContainerRef}
-                    onWheel={(e) => {
-                        if (e.deltaY < 0) {
-                            programmaticScrollUntilRef.current = 0;
-                            stickToBottomRef.current = false;
-                        }
-                    }}
-                    onScroll={(e) => {
-                        const el = e.currentTarget;
-                        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                        const inProgrammaticScroll = performance.now() < programmaticScrollUntilRef.current;
-                        if (distFromBottom < 56) {
-                            stickToBottomRef.current = true;
-                            setShowJumpBottom(false);
-                        } else if (!inProgrammaticScroll) {
-                            stickToBottomRef.current = distFromBottom < 80;
-                            setShowJumpBottom((prev) => (prev ? distFromBottom > 40 : distFromBottom > 110));
-                        }
-                    }}
-                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5"
-                >
-                    <div ref={feedContentRef} className="space-y-3.5">
-                        {messagesLoading && messages.length === 0 ? (
-                            <div className="space-y-2.5">
-                                <div className="h-12 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
-                                <div className="h-16 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/40" />
-                            </div>
-                        ) : messages.length === 0 && !activeStream ? (
-                            <div className="flex h-full flex-col justify-between py-2">
-                                <div className="space-y-1.5 pt-4 text-center">
-                                    <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                                        <Sparkles className="h-5 w-5" />
-                                    </span>
-                                    <h3 className="text-[14.5px] font-bold text-[var(--text-primary)]">
-                                        Sentinel AI
-                                    </h3>
-                                    <p className="mx-auto max-w-[300px] text-[12px] leading-relaxed text-[var(--text-muted)]">
-                                        Control devices, inspect live Telemetry, or reference and update your
-                                        Infrastructure Runbook.
-                                    </p>
-                                </div>
-
-                                <div className="space-y-1.5 pt-4">
-                                    {pageCtx.prompts.map((prompt) => (
-                                        <button
-                                            key={prompt}
-                                            type="button"
-                                            onClick={() => void handleSend(prompt)}
-                                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                        >
-                                            <span className="truncate">{prompt}</span>
-                                            <ArrowUp className="h-3.5 w-3.5 shrink-0 rotate-45 text-[var(--accent)]" />
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        ) : (
-                            <>
-                                {messages.map((msg: AiChatMessage) => {
-                                    const isUser = msg.role === "user";
-                                    const displayContent = isUser
-                                        ? stripContextPrefix(msg.content)
-                                        : msg.content;
-                                    if (isUser) {
-                                        return (
-                                            <div key={msg.id} className="flex justify-end">
-                                                <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
-                                                    {displayContent}
-                                                </div>
-                                            </div>
-                                        );
-                                    }
-                                    const thinkingSummary = extractThinkingSummary(msg.tool_calls);
-                                    return (
-                                        <div key={msg.id} className="space-y-2">
-                                            <AgentThoughtTimeline
-                                                thoughts={thinkingSummary.thoughts}
-                                                thinkingMs={thinkingSummary.thinkingMs}
-                                                completedTraces={msg.tool_calls ?? []}
-                                            />
-                                            {displayContent && (
-                                                <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
-                                                    <AgentMarkdownMessage text={displayContent} compact />
-                                                </div>
-                                            )}
-                                            {msg.tool_calls && msg.tool_calls.length > 0 && (
-                                                <AssistantRichCards
-                                                    traces={msg.tool_calls}
-                                                    messageId={msg.id}
-                                                    onOpenMemory={() => {
-                                                        closeChat();
-                                                        void navigate({ to: "/assistant" });
-                                                    }}
-                                                    onApproved={() =>
-                                                        void qc.invalidateQueries({
-                                                            queryKey: ["ai-chat-messages", activeSessionId],
-                                                        })
-                                                    }
-                                                />
-                                            )}
-                                        </div>
-                                    );
-                                })}
-
-                                {activeStream && (
-                                    <div className="space-y-2.5">
-                                        {!hideLiveUserBubble && (
-                                            <div className="flex justify-end">
-                                                <div className="max-w-[86%] rounded-2xl rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--accent-fg)]">
-                                                    {activeStream.userText}
-                                                </div>
-                                            </div>
-                                        )}
-                                        <div className="space-y-2">
-                                            <AgentThoughtTimeline
-                                                isLive
-                                                hasReplyStarted={activeStream.deltaText.length > 0}
-                                                startedAtMs={activeStream.startedAtMs}
-                                                thinkingMs={activeStream.thinkingMs}
-                                                status={activeStream.status}
-                                                thoughts={activeStream.thoughts}
-                                                activeTool={activeStream.activeTool}
-                                                completedTraces={activeStream.traces}
-                                                memoryBankMeta={activeStream.memoryBankMeta}
-                                            />
-                                            {activeStream.deltaText && (
-                                                <div className="rounded-2xl border border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]/65 px-3.5 py-2.5 text-[var(--text-primary)]">
-                                                    <SmoothStreamingReply
-                                                        text={activeStream.deltaText}
-                                                        render={(shown, isStreaming) => (
-                                                            <AgentMarkdownMessage
-                                                                text={shown}
-                                                                compact
-                                                                streaming={isStreaming}
-                                                            />
-                                                        )}
-                                                    />
-                                                </div>
-                                            )}
-                                            {activeStream.traces.length > 0 && (
-                                                <AssistantRichCards
-                                                    traces={activeStream.traces}
-                                                    onOpenMemory={() => {
-                                                        closeChat();
-                                                        void navigate({ to: "/assistant" });
-                                                    }}
-                                                />
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                            </>
-                        )}
-                    </div>
-                    <div ref={scrollEndRef} />
-                </div>
-
-                {/* Bottom-Right Circular Chevron-Down Jump Bubble */}
-                <div className="pointer-events-none absolute right-3.5 bottom-3 z-20">
-                    <button
-                        type="button"
-                        aria-label="Scroll to bottom"
-                        aria-hidden={!showJumpBottom}
-                        tabIndex={showJumpBottom ? 0 : -1}
-                        data-visible={showJumpBottom ? "true" : "false"}
-                        onClick={() => {
-                            stickToBottomRef.current = true;
-                            programmaticScrollUntilRef.current = performance.now() + 750;
-                            setShowJumpBottom(false);
-                            scrollContainerRef.current?.scrollTo({
-                                top: scrollContainerRef.current.scrollHeight,
-                                behavior: "smooth",
-                            });
-                        }}
-                        className="sentinel-jump-bubble relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-strong)]/70 bg-[var(--bg-surface-solid)]/95 text-[var(--text-primary)] shadow-[var(--shadow-md)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-                    >
-                        <ChevronDown className="h-4 w-4" strokeWidth={2.2} />
-                        {activeStream && (
-                            <span
-                                aria-hidden="true"
-                                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-surface-solid)]"
-                            />
-                        )}
-                    </button>
-                </div>
-            </div>
-
-            {/* Clean Single-Surface Composer */}
-            <div className="shrink-0 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-surface-solid)] px-3 py-2.5">
-                <form
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleSend();
-                    }}
-                    className="flex items-end gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 py-1.5 pr-1.5 pl-3.5 transition-colors focus-within:border-[var(--accent)]/65"
-                >
-                    <textarea
-                        ref={inputRef}
-                        rows={1}
-                        value={input}
-                        onChange={(e) => {
-                            setInput(e.target.value);
-                            e.target.style.height = "auto";
-                            e.target.style.height = `${Math.min(110, e.target.scrollHeight)}px`;
-                        }}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.shiftKey) {
-                                e.preventDefault();
-                                void handleSend();
-                            }
-                        }}
-                        placeholder={`Message Sentinel (${dockContextLabel})…`}
-                        className="max-h-28 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                    />
-                    {activeStream ? (
                         <button
                             type="button"
-                            onClick={() => handleStop(activeTab.id)}
-                            aria-label="Stop response"
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--status-err-bg)] text-[var(--status-err)] transition active:scale-95"
+                            onClick={() => openNewTab()}
+                            title="New chat tab"
+                            aria-label="New chat tab"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
-                            <Square className="h-3.5 w-3.5 fill-current" />
+                            <Plus className="h-3.5 w-3.5" />
                         </button>
-                    ) : (
                         <button
-                            type="submit"
-                            disabled={!input.trim()}
-                            aria-label="Send message"
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:cursor-default disabled:bg-[var(--bg-subtle)] disabled:text-[var(--text-muted)] disabled:opacity-55"
+                            type="button"
+                            onClick={toggleWide}
+                            title={wide ? "Standard width" : "Wide pane"}
+                            aria-label={wide ? "Standard width" : "Wide pane"}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
-                            <ArrowUp className="h-4 w-4" strokeWidth={2.3} />
+                            {wide ? (
+                                <Minimize2 className="h-3.5 w-3.5" />
+                            ) : (
+                                <Maximize2 className="h-3.5 w-3.5" />
+                            )}
                         </button>
-                    )}
-                </form>
-            </div>
-        </section>
+                        <button
+                            type="button"
+                            onClick={closeChat}
+                            title="Hide Sentinel AI pane"
+                            aria-label="Hide Sentinel AI pane"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                            <X className="h-4 w-4" />
+                        </button>
+                    </div>
+                </header>
+
+                {/* Searchable Recent Conversations Switcher */}
+                {historyOpen && (
+                    <div className="max-h-60 shrink-0 space-y-2 overflow-y-auto border-b border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/75 p-2.5">
+                        <div className="relative">
+                            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                            <input
+                                type="text"
+                                value={historySearch}
+                                onChange={(e) => setHistorySearch(e.target.value)}
+                                placeholder="Filter recent chats…"
+                                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2.5 pl-8 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                        </div>
+                        {filteredSessions.length === 0 ? (
+                            <p className="px-2 py-2 text-center text-xs text-[var(--text-muted)]">
+                                {historySearch.trim()
+                                    ? "No matching chats."
+                                    : "No previous conversations yet."}
+                            </p>
+                        ) : (
+                            <div className="space-y-0.5">
+                                {filteredSessions.map((s) => (
+                                    <div
+                                        key={s.id}
+                                        className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-xs transition ${
+                                            activeSessionId === s.id
+                                                ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                openSessionInTab(s.id, s.title || "Chat");
+                                                setHistoryOpen(false);
+                                            }}
+                                            className="min-w-0 flex-1 cursor-pointer truncate text-left"
+                                        >
+                                            {s.title || "Untitled conversation"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            aria-label={`Delete ${s.title || "conversation"}`}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                deleteSessionMut.mutate(s.id);
+                                            }}
+                                            className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err)] group-hover:opacity-100"
+                                        >
+                                            <Trash2 className="h-3 w-3" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Active Timers & Live Event Pulse */}
+                <ActiveTimersPillBar />
+                <AssistantLivePulseBar onInvestigate={handleRegenerate} />
+
+                {/* Memoized, Smooth-Scrolling Message Feed */}
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                    <div
+                        ref={scrollContainerRef}
+                        onWheel={(e) => {
+                            if (e.deltaY < 0) {
+                                programmaticScrollUntilRef.current = 0;
+                                stickToBottomRef.current = false;
+                            }
+                        }}
+                        onScroll={handleFeedScroll}
+                        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5"
+                    >
+                        <div ref={feedContentRef} className="space-y-4 pb-2">
+                            {messagesLoading && messages.length === 0 ? (
+                                <div className="space-y-2.5">
+                                    <div className="h-12 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/60" />
+                                    <div className="h-16 animate-pulse rounded-2xl bg-[var(--bg-subtle)]/40" />
+                                </div>
+                            ) : messages.length === 0 && !activeStream ? (
+                                <div className="flex flex-col justify-between gap-5 py-4">
+                                    <div className="space-y-1.5 pt-2 text-center">
+                                        <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]">
+                                            <Sparkles className="h-5 w-5" />
+                                        </span>
+                                        <h3 className="text-[14.5px] font-bold tracking-tight text-[var(--text-primary)]">
+                                            Sentinel AI
+                                        </h3>
+                                        <p className="mx-auto max-w-[300px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+                                            Control devices, inspect live Telemetry &amp; Loki logs, query
+                                            your Living Memory Bank, or update your Runbook right beside{" "}
+                                            <span className="font-medium text-[var(--text-secondary)]">
+                                                {dockContextLabel}
+                                            </span>
+                                            .
+                                        </p>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        {pageCtx.prompts.map((prompt) => (
+                                            <button
+                                                key={prompt}
+                                                type="button"
+                                                onClick={() => void handleSend(prompt)}
+                                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                            >
+                                                <span className="truncate">{prompt}</span>
+                                                <ArrowUp className="h-3.5 w-3.5 shrink-0 rotate-45 text-[var(--accent)]" />
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            ) : (
+                                <>
+                                    {messages.map((m, msgIdx) => {
+                                        const deferred = msgIdx < messages.length - 4;
+                                        if (m.role === "user") {
+                                            const isEditingThis = editingMessageId === m.id;
+                                            return (
+                                                <AssistantUserMessageRow
+                                                    key={m.id}
+                                                    message={m}
+                                                    deferred={deferred}
+                                                    isHighlighted={false}
+                                                    isStreamingActive={isStreamingActive}
+                                                    isEditing={isEditingThis}
+                                                    editingText={isEditingThis ? editingMessageText : ""}
+                                                    onStartEdit={handleStartEdit}
+                                                    onChangeEditingText={setEditingMessageText}
+                                                    onCancelEdit={handleCancelEdit}
+                                                    onSaveEdit={handleSaveEdit}
+                                                />
+                                            );
+                                        }
+                                        return (
+                                            <AssistantReplyMessageRow
+                                                key={m.id}
+                                                message={m}
+                                                deferred={deferred}
+                                                isFresh={freshMessageIds.has(m.id)}
+                                                isHighlighted={false}
+                                                isLatestAssistant={
+                                                    msgIdx === messages.length - 1 && !isStreamingActive
+                                                }
+                                                isStreamingActive={isStreamingActive}
+                                                canFork={Boolean(activeSessionId)}
+                                                prevUserContent={prevUserContentById.get(m.id) ?? null}
+                                                onOpenMemory={handleOpenMemory}
+                                                onRefreshSession={handleRefreshSession}
+                                                onTogglePin={handleTogglePin}
+                                                onFork={handleFork}
+                                                onRegenerate={handleRegenerate}
+                                                onSaveToRunbook={handleSaveToRunbook}
+                                                onFollowUp={handleRegenerate}
+                                            />
+                                        );
+                                    })}
+
+                                    {/* Real-Time Streaming Turn */}
+                                    {activeStream && (
+                                        <div className="space-y-3">
+                                            {!hideLiveUserBubble && (
+                                                <div className="sentinel-msg-enter flex justify-end">
+                                                    <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-[1.45] whitespace-pre-wrap text-[var(--accent-fg)] shadow-xs">
+                                                        {activeStream.userText.replace(
+                                                            /\[\[upload:([a-z]+)\|([^|\]]+)\|([^\]]+)\]\]\s*/g,
+                                                            "",
+                                                        ) || (
+                                                            <span className="inline-flex items-center gap-1.5">
+                                                                <FileText className="h-3.5 w-3.5" />
+                                                                Attached file
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            <div className="space-y-2.5">
+                                                <AgentThoughtTimeline
+                                                    isLive
+                                                    hasReplyStarted={activeStream.deltaText.length > 0}
+                                                    startedAtMs={activeStream.startedAtMs}
+                                                    thinkingMs={activeStream.thinkingMs}
+                                                    status={activeStream.status}
+                                                    thoughts={activeStream.thoughts}
+                                                    activeTool={activeStream.activeTool}
+                                                    completedTraces={activeStream.traces}
+                                                    memoryBankMeta={activeStream.memoryBankMeta}
+                                                />
+
+                                                {activeStream.plan && activeStream.plan.steps.length > 0 && (
+                                                    <LiveTaskPlanCard
+                                                        title={activeStream.plan.title}
+                                                        steps={activeStream.plan.steps}
+                                                    />
+                                                )}
+
+                                                {activeStream.deltaText && (
+                                                    <div className="rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3.5 py-3">
+                                                        <SmoothStreamingReply
+                                                            text={activeStream.deltaText}
+                                                            isDone={activeStream.finishingResponse !== null}
+                                                            onCatchUp={() => {
+                                                                if (activeStream.finishingResponse) {
+                                                                    commitFinishedTabStream(
+                                                                        activeTab.id,
+                                                                        activeStream.finishingResponse,
+                                                                    );
+                                                                }
+                                                            }}
+                                                            render={renderStreamingMarkdown}
+                                                        />
+                                                    </div>
+                                                )}
+
+                                                {activeStream.traces.length > 0 && (
+                                                    <AssistantRichCards
+                                                        traces={activeStream.traces}
+                                                        dockedApprovals
+                                                        onOpenMemory={handleOpenMemory}
+                                                    />
+                                                )}
+
+                                                {activeStream.learnedMemories.map((mem) => (
+                                                    <button
+                                                        key={mem.id}
+                                                        type="button"
+                                                        onClick={handleOpenMemory}
+                                                        className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)]/45 px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[var(--accent)]"
+                                                    >
+                                                        <Brain className="h-3.5 w-3.5 shrink-0" />
+                                                        <span className="truncate">
+                                                            Remembered: {mem.content}
+                                                        </span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Floating Bottom-Right Jump-to-Latest Chevron */}
+                    <div className="pointer-events-none absolute right-3.5 bottom-3 z-20">
+                        <button
+                            type="button"
+                            aria-label="Jump to latest messages"
+                            aria-hidden={!showJumpBottom}
+                            tabIndex={showJumpBottom ? 0 : -1}
+                            data-visible={showJumpBottom ? "true" : "false"}
+                            onClick={() => {
+                                hapticTap("light");
+                                smoothScrollToBottom();
+                            }}
+                            className="sentinel-jump-bubble relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--border-strong)]/75 bg-[var(--bg-surface-solid)]/95 text-[var(--text-primary)] shadow-[var(--shadow-md)] hover:border-[var(--accent)]/65 hover:text-[var(--accent)]"
+                        >
+                            <ChevronDown className="h-4 w-4" strokeWidth={2.2} />
+                            {activeStream && (
+                                <span
+                                    aria-hidden="true"
+                                    className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-surface-solid)]"
+                                />
+                            )}
+                        </button>
+                    </div>
+                </div>
+
+                {/* Docked Action Approval Tray rising directly off the composer */}
+                {!isStreamingActive && pendingApprovals.length > 0 && (
+                    <AssistantApprovalTray
+                        items={pendingApprovals}
+                        minimized={approvalTrayMinimized}
+                        onSetMinimized={(next) => setDismissedApprovalKey(next ? approvalBatchKey : null)}
+                        onApproved={() => {
+                            setDismissedApprovalKey(null);
+                            handleRefreshSession();
+                        }}
+                    />
+                )}
+
+                {/* Flagship Agentic Composer + Integrated Pane Controls Strip */}
+                <AssistantComposer
+                    inputText={input}
+                    onChangeInput={setInput}
+                    textareaRef={inputRef}
+                    canSend={canSend}
+                    isStreaming={isStreamingActive}
+                    taskMode={taskMode}
+                    onToggleTaskMode={() => {
+                        hapticTap("light");
+                        setTaskMode((v) => !v);
+                    }}
+                    pinnedModules={pinnedModules}
+                    onTogglePinModule={togglePinModule}
+                    attachedContext={attachedContext}
+                    onAddContext={(chip) =>
+                        setAttachedContext((prev) =>
+                            prev.some((c) => c.id === chip.id) ? prev : [...prev, chip],
+                        )
+                    }
+                    onRemoveContext={(id) => setAttachedContext((prev) => prev.filter((c) => c.id !== id))}
+                    speechSupported={false}
+                    isListening={false}
+                    isTranscribing={false}
+                    recordingSecs={0}
+                    onVoicePointerDown={() => {}}
+                    onVoicePointerUp={() => {}}
+                    onToggleVoice={() => {}}
+                    onStopVoice={() => {}}
+                    onStopStream={() => handleStop(activeTab.id)}
+                    onSubmit={(override) => void handleSend(override)}
+                    uploadedFiles={uploadedFiles}
+                    isUploadingFile={isUploadingFile}
+                    onUploadFiles={(files) => void handleUploadFiles(files)}
+                    onRemoveUpload={(id) =>
+                        setUploadedFiles((prev) => prev.filter((u) => u.upload_id !== id))
+                    }
+                    focusMode={focusMode}
+                    onSetFocusMode={(mode) => {
+                        hapticTap("light");
+                        setFocusMode(mode);
+                    }}
+                    usageSlot={
+                        <AssistantUsageRing
+                            sessionId={activeSessionId}
+                            messages={messages}
+                            aiConfig={aiConfig}
+                            activeModelLabel={activeModelLabel}
+                            activeProvider={activeProfile?.provider ?? aiConfig?.provider}
+                            activeModelId={activeProfile?.chat_model ?? aiConfig?.chat_model}
+                            memoriesCount={memories.length}
+                            pinnedModulesCount={pinnedModules.length}
+                            onOpenBrain={handleOpenMemory}
+                            onNewChat={() => openNewTab()}
+                        />
+                    }
+                    paneControlsSlot={
+                        <>
+                            {/* Model Switcher */}
+                            <div className="relative min-w-0 max-w-full">
+                                <HapticTapButton
+                                    hapticStyle="light"
+                                    onClick={() => setModelMenuOpen((v) => !v)}
+                                    ariaExpanded={modelMenuOpen}
+                                    ariaLabel="Switch AI model"
+                                    className="inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.98]"
+                                >
+                                    <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                    <span className="max-w-[130px] truncate">{activeModelLabel}</span>
+                                    <ChevronDown
+                                        className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
+                                            modelMenuOpen ? "rotate-180" : ""
+                                        }`}
+                                    />
+                                </HapticTapButton>
+
+                                {modelMenuOpen && (
+                                    <>
+                                        <div
+                                            className="fixed inset-0 z-40"
+                                            onClick={() => setModelMenuOpen(false)}
+                                        />
+                                        <div className="sentinel-elevated-panel sentinel-popover-in absolute bottom-full left-0 z-50 mb-2 w-72 rounded-2xl border border-[var(--border-subtle)] p-1.5 shadow-2xl">
+                                            <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                                Switch Model
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSelectedProfileId("auto");
+                                                    setModelMenuOpen(false);
+                                                    toast.info("Smart Auto Routing enabled");
+                                                }}
+                                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                    selectedProfileId === "auto"
+                                                        ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                }`}
+                                            >
+                                                <div className="min-w-0">
+                                                    <div className="truncate">Auto (Smart Routing)</div>
+                                                    <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                                        Fast for home ops · Deep for SRE &amp; diffs
+                                                    </div>
+                                                </div>
+                                                {selectedProfileId === "auto" && (
+                                                    <Check className="h-3.5 w-3.5 shrink-0" />
+                                                )}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSelectedProfileId(null);
+                                                    setModelMenuOpen(false);
+                                                }}
+                                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                    selectedProfileId === null
+                                                        ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                }`}
+                                            >
+                                                <span className="truncate">
+                                                    Active Default (
+                                                    {formatShortModelLabel(
+                                                        aiConfig?.provider,
+                                                        aiConfig?.chat_model,
+                                                    )}
+                                                    )
+                                                </span>
+                                                {selectedProfileId === null && (
+                                                    <Check className="h-3.5 w-3.5 shrink-0" />
+                                                )}
+                                            </button>
+                                            {profiles.map((p) => (
+                                                <button
+                                                    key={p.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setSelectedProfileId(p.id);
+                                                        setModelMenuOpen(false);
+                                                        toast.info(`Switched model to ${p.name}`);
+                                                    }}
+                                                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
+                                                        selectedProfileId === p.id
+                                                            ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                                    }`}
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="truncate">{p.name}</div>
+                                                        <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                                            {p.provider} · {p.chat_model}
+                                                        </div>
+                                                    </div>
+                                                    {selectedProfileId === p.id && (
+                                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                                    )}
+                                                </button>
+                                            ))}
+                                            <div className="mt-1 border-t border-[var(--border-subtle)]/70 pt-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setModelMenuOpen(false);
+                                                        openSettings();
+                                                    }}
+                                                    className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                                                >
+                                                    <Settings2 className="h-3.5 w-3.5" />
+                                                    <span>Configure / Upgrade Models…</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+
+                            {/* Right Controls: Operator Triage, Living Memory Brain, Export, Settings */}
+                            <div className="flex min-w-0 items-center gap-1">
+                                <AssistantTriageDrawer
+                                    hiddenInHouseholdMode={isHouseholdPersona}
+                                    onInvestigateInChat={handleRegenerate}
+                                />
+
+                                <HapticTapButton
+                                    hapticStyle="light"
+                                    onClick={handleOpenMemory}
+                                    title="Living Memory Bank, Graph & Vector DB"
+                                    ariaLabel="Living Memory Bank, Graph and Vector DB"
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                    <span>Brain</span>
+                                </HapticTapButton>
+
+                                {messages.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={handleExportMarkdown}
+                                        title="Export conversation as Markdown"
+                                        aria-label="Export conversation as Markdown"
+                                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                                    >
+                                        <Download className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+
+                                <button
+                                    type="button"
+                                    onClick={openSettings}
+                                    title="Model & Prompt Settings"
+                                    aria-label="Model & Prompt Settings"
+                                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                                >
+                                    <Settings2 className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        </>
+                    }
+                />
+            </aside>
+
+            {/* Living Memory Bank, Graph & Vector DB Modal */}
+            <MemoryManagerModal
+                open={memoryOpen}
+                onOpenChange={setMemoryOpen}
+                pinnedSlugs={pinnedModules}
+                onTogglePin={togglePinModule}
+            />
+
+            {/* Model Profiles & Prompt Settings Modal */}
+            <ModelSettingsAndProfilesModal
+                key={settingsKey}
+                open={settingsOpen}
+                onOpenChange={setSettingsOpen}
+                aiConfig={aiConfig}
+                profiles={profiles}
+            />
+        </>
     );
 }

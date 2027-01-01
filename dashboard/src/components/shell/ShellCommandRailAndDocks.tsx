@@ -15,7 +15,7 @@ import {
     Sparkles,
     type LucideIcon,
 } from "lucide-react";
-import { Suspense, lazy, useState, type Dispatch, type SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import type { AuthSessionInfo } from "../../api/client";
 import type { WsStatusSnapshot } from "../../api/wsClient";
 import type { WeatherForecastData } from "../../hooks/useLocalWeather";
@@ -28,10 +28,6 @@ import { UserAvatar } from "../UserAvatar";
 import { StatusDot } from "../shellPrimitives";
 import { NavMorePopoverPanel } from "./ShellHeaderAndPopovers";
 import type { GroupedNavSection } from "./navConstants";
-
-const DesktopAiChatWindow = lazy(() =>
-    import("../DesktopAiChatDock").then((m) => ({ default: m.DesktopAiChatWindow })),
-);
 
 export interface ShellCommandRailAndDocksProps {
     session: AuthSessionInfo;
@@ -92,7 +88,7 @@ export function ShellCommandRailAndDocks({
     isAssistantRoute,
     desktopAiShortcutLabel,
     overrides,
-    aiWindowOffsetClass,
+    aiWindowOffsetClass: _aiWindowOffsetClass,
     updateReady,
     isStandalone,
     onApplyUpdate,
@@ -130,13 +126,6 @@ export function ShellCommandRailAndDocks({
     isItemActive,
     setProfileOpen,
 }: ShellCommandRailAndDocksProps) {
-    // Load the heavy AI chat window (rich cards, QR, streaming UI) only after the user first opens it,
-    // then keep it mounted so active chat streams continue cleanly if minimized.
-    const [aiWindowLoaded, setAiWindowLoaded] = useState(aiDockOpen);
-    if (aiDockOpen && !aiWindowLoaded) {
-        setAiWindowLoaded(true);
-    }
-
     const [dockMoreOpen, setDockMoreOpen] = useState(false);
     const [lastPathname, setLastPathname] = useState(pathname);
     if (lastPathname !== pathname) {
@@ -189,16 +178,9 @@ export function ShellCommandRailAndDocks({
                 />
             )}
 
-            {/* Floating Persistent Desktop AI Chat Window (lazy-loaded on first open) */}
-            {showDesktopAiFooter && aiWindowLoaded && (
-                <Suspense fallback={null}>
-                    <DesktopAiChatWindow pathname={pathname} sidebarOffsetClass={aiWindowOffsetClass} />
-                </Suspense>
-            )}
-
             {/* Floating Right-Gutter Liquid-Glass Command Rail (zero top vertical space lost!) */}
             {!showTopNavBar && headerStyle !== "minimal" && (
-                <div className="pointer-events-none fixed top-4 right-3 z-30 hidden md:flex">
+                <div className="pointer-events-none fixed top-4 right-3 z-30 hidden transition-[right] duration-150 md:flex xl:right-[calc(var(--ai-pane-offset,0px)+0.75rem)]">
                     <div className="sentinel-glass-bar pointer-events-auto flex w-[50px] flex-col items-center gap-1 rounded-2xl px-1.5 py-2.5 shadow-[var(--shadow-md)]">
                         {/* Live Status + Compact Stacked Clock */}
                         <div
