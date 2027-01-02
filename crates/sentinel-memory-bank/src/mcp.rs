@@ -341,16 +341,53 @@ impl ServerHandler for MemoryMcpServer {
     }
 }
 
+/// Builds `rmcp` Streamable HTTP allowed hosts from loopback defaults plus optional
+/// `SENTINEL_MEMORY_ALLOWED_HOSTS` / `SENTINEL_MCP_ALLOWED_HOSTS` / `SENTINEL_VAPID_SUBJECT`.
+fn resolve_mcp_allowed_hosts() -> Vec<String> {
+    let mut hosts = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "[::1]".to_string(),
+    ];
+    for env_key in ["SENTINEL_MEMORY_ALLOWED_HOSTS", "SENTINEL_MCP_ALLOWED_HOSTS"] {
+        if let Ok(raw) = std::env::var(env_key) {
+            for item in raw.split(',') {
+                let clean = item.trim();
+                if !clean.is_empty() && !hosts.iter().any(|h| h.eq_ignore_ascii_case(clean)) {
+                    hosts.push(clean.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(subject) = std::env::var("SENTINEL_VAPID_SUBJECT") {
+        let stripped = subject
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !stripped.is_empty() && !hosts.iter().any(|h| h.eq_ignore_ascii_case(stripped)) {
+            hosts.push(stripped.to_string());
+        }
+    }
+    hosts
+}
+
 /// Instantiates a single shared [`StreamableHttpService`] backed by a persistent [`LocalSessionManager`].
 #[must_use]
 pub fn build_streamable_mcp_service(
     engine: MemoryBankEngine,
 ) -> StreamableHttpService<MemoryMcpServer, LocalSessionManager> {
     let session_manager = Arc::new(LocalSessionManager::default());
+    let mut cfg = StreamableHttpServerConfig::default();
+    cfg.allowed_hosts = resolve_mcp_allowed_hosts();
+    cfg.json_response = true;
     StreamableHttpService::new(
         move || Ok(MemoryMcpServer::new(engine.clone())),
         session_manager,
-        StreamableHttpServerConfig::default(),
+        cfg,
     )
 }
 

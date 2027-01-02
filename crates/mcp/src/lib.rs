@@ -1775,10 +1775,46 @@ pub fn build_streamable_http_handler(app: AppService) -> axum::Router {
                     }
                 };
 
+                let mut cfg = StreamableHttpServerConfig::default();
+                let mut allowed_hosts = vec![
+                    "localhost".to_string(),
+                    "127.0.0.1".to_string(),
+                    "[::1]".to_string(),
+                ];
+                for env_key in ["SENTINEL_MCP_ALLOWED_HOSTS", "SENTINEL_MEMORY_ALLOWED_HOSTS"] {
+                    if let Ok(raw) = std::env::var(env_key) {
+                        for item in raw.split(',') {
+                            let clean = item.trim();
+                            if !clean.is_empty()
+                                && !allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(clean))
+                            {
+                                allowed_hosts.push(clean.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Ok(subject) = std::env::var("SENTINEL_VAPID_SUBJECT") {
+                    let stripped = subject
+                        .trim()
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .split('/')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !stripped.is_empty()
+                        && !allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(stripped))
+                    {
+                        allowed_hosts.push(stripped.to_string());
+                    }
+                }
+                cfg.allowed_hosts = allowed_hosts;
+                cfg.json_response = true;
+
                 let service = StreamableHttpService::new(
                     move || Ok(SentinelMcpServer::new(app.clone(), actor.clone())),
                     sm,
-                    StreamableHttpServerConfig::default(),
+                    cfg,
                 );
                 match service.oneshot(req).await {
                     Ok(resp) => resp.map(Body::new),
